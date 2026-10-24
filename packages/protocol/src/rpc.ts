@@ -1,0 +1,226 @@
+import type { AgentCapabilities, HealthStatus } from './agent.ts';
+import type { ReviewDecision, RunKind, RunState, SubtaskState, TaskMode, TaskState } from './states.ts';
+import type { AgentRole, ConfigV1, PlanV1, ReviewV1 } from './types.ts';
+
+/** Bumped only on breaking changes to this file. */
+export const PROTOCOL_VERSION = 1;
+
+export const EVENT_TYPES = [
+  'task.created',
+  'task.state_changed',
+  'plan.proposed',
+  'plan.approved',
+  'subtask.state_changed',
+  'run.started',
+  'run.output',
+  'run.ended',
+  'permission.requested',
+  'permission.resolved',
+  'review.completed',
+  'integration.result',
+  'budget.warning',
+  'budget.exceeded',
+  'agent.health_changed',
+  'ui.reveal_requested',
+] as const;
+export type EventType = (typeof EVENT_TYPES)[number];
+
+/** Params of the single JSON-RPC notification `event`. */
+export type CoreEvent = {
+  seq: number;
+  taskId: string | null;
+  runId?: string;
+  type: EventType;
+  ts: number;
+  payload: unknown;
+};
+
+export type TaskBudget = { maxUsd?: number; maxTokens?: number; maxDurationSec?: number };
+
+export type TaskRecord = {
+  id: string;
+  title: string;
+  description: string;
+  state: TaskState;
+  mode: TaskMode;
+  baseCommit: string;
+  integrationBranch: string;
+  scope?: string[];
+  budget?: TaskBudget;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type PlanRecord = {
+  id: string;
+  taskId: string;
+  version: number;
+  authorAgent: string;
+  body: PlanV1;
+  status: 'proposed' | 'approved' | 'superseded';
+  createdAt: number;
+};
+
+export type SubtaskRecord = {
+  id: string;
+  taskId: string;
+  planId: string;
+  key: string;
+  title: string;
+  spec: { description: string; paths: string[]; acceptance: string[] };
+  dependsOn: string[];
+  state: SubtaskState;
+  assignedAgent?: string;
+  branch?: string;
+  worktreePath?: string;
+  reviewRound: number;
+  headCommit?: string;
+};
+
+export type RunRecord = {
+  id: string;
+  taskId: string;
+  subtaskId?: string;
+  kind: RunKind;
+  agentId: string;
+  sessionId?: string;
+  state: RunState;
+  stopReason?: string;
+  finalText?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+  startedAt?: number;
+  endedAt?: number;
+};
+
+export type ReviewRecord = {
+  id: string;
+  subtaskId: string;
+  runId: string;
+  round: number;
+  verdict: ReviewV1['verdict'];
+  body: ReviewV1;
+};
+
+export type TaskDetail = {
+  task: TaskRecord;
+  plans: PlanRecord[];
+  subtasks: SubtaskRecord[];
+  runs: RunRecord[];
+  reviews: ReviewRecord[];
+};
+
+export type AgentInfo = {
+  id: string;
+  transport: 'acp' | 'headless';
+  roles: AgentRole[];
+  health: HealthStatus;
+  capabilities?: AgentCapabilities;
+  version?: string;
+};
+
+export type DiffEntry = {
+  path: string;
+  status: 'added' | 'modified' | 'deleted' | 'renamed';
+  leftRef: string;
+  rightRef: string;
+};
+
+export type UiView = 'board' | 'plan' | 'timeline' | 'diff';
+
+export type RpcMethods = {
+  hello: {
+    params: {
+      token: string;
+      clientName: string;
+      clientVersion: string;
+      protocolVersion: number;
+      workspaceRoot: string;
+    };
+    result: { coreVersion: string; protocolVersion: number; capabilities: string[] };
+  };
+  'agents.list': { params: Record<string, never>; result: AgentInfo[] };
+  'agents.check': { params: { agentId: string }; result: HealthStatus };
+  'task.create': {
+    params: {
+      title: string;
+      description: string;
+      mode: TaskMode;
+      scope?: string[];
+      budget?: TaskBudget;
+      plannerAgent?: string;
+      /** Idempotency key: a retry with the same value returns the original taskId. */
+      clientRequestId?: string;
+    };
+    result: { taskId: string };
+  };
+  'task.list': {
+    params: { state?: TaskState; limit?: number; cursor?: string };
+    result: { items: TaskRecord[]; nextCursor: string | null };
+  };
+  'task.get': { params: { taskId: string }; result: TaskDetail };
+  'task.pause': { params: { taskId: string }; result: null };
+  'task.resume': { params: { taskId: string }; result: null };
+  'task.cancel': { params: { taskId: string }; result: null };
+  'plan.update': {
+    params: { taskId: string; baseVersion: number; body: PlanV1 };
+    result: { version: number };
+  };
+  'plan.approve': { params: { taskId: string; version: number }; result: null };
+  'subtask.retry': { params: { subtaskId: string; agentId?: string }; result: { runId: string } };
+  'subtask.reassign': { params: { subtaskId: string; agentId: string }; result: null };
+  'subtask.skip': { params: { subtaskId: string; reason: string }; result: null };
+  'run.cancel': { params: { runId: string }; result: null };
+  'permission.respond': { params: { requestId: string; optionId: string }; result: null };
+  'review.decide': {
+    params: { taskId: string; decision: ReviewDecision; feedback?: string; targetBranch?: string };
+    result: null;
+  };
+  'diff.list': { params: { taskId: string; subtaskId?: string }; result: DiffEntry[] };
+  'file.readAtRef': { params: { ref: string; path: string }; result: { content: string } };
+  'events.subscribe': {
+    params: { taskId?: string; sinceSeq?: number };
+    result: { subscriptionId: string };
+  };
+  'transcript.get': {
+    params: { runId: string; offset?: number; limit?: number };
+    result: { lines: string[] };
+  };
+  'config.get': { params: Record<string, never>; result: { config: ConfigV1; errors: string[] } };
+  'config.reload': { params: Record<string, never>; result: { config: ConfigV1; errors: string[] } };
+  'ui.reveal': { params: { taskId: string; view?: UiView }; result: null };
+};
+
+export type RpcMethodName = keyof RpcMethods;
+export type RpcParams<M extends RpcMethodName> = RpcMethods[M]['params'];
+export type RpcResult<M extends RpcMethodName> = RpcMethods[M]['result'];
+
+// Record keys force this list to stay in sync with RpcMethods at compile time.
+const methodNames: Record<RpcMethodName, true> = {
+  hello: true,
+  'agents.list': true,
+  'agents.check': true,
+  'task.create': true,
+  'task.list': true,
+  'task.get': true,
+  'task.pause': true,
+  'task.resume': true,
+  'task.cancel': true,
+  'plan.update': true,
+  'plan.approve': true,
+  'subtask.retry': true,
+  'subtask.reassign': true,
+  'subtask.skip': true,
+  'run.cancel': true,
+  'permission.respond': true,
+  'review.decide': true,
+  'diff.list': true,
+  'file.readAtRef': true,
+  'events.subscribe': true,
+  'transcript.get': true,
+  'config.get': true,
+  'config.reload': true,
+  'ui.reveal': true,
+};
+export const RPC_METHODS = Object.keys(methodNames) as RpcMethodName[];

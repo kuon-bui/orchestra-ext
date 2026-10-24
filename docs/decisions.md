@@ -7,3 +7,8 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
 - Code và comment viết tiếng Anh; tài liệu trong `docs/` có thể viết tiếng Việt.
 - Làm trực tiếp trên nhánh `main` của repo mới (chưa có remote), mỗi task là commit có mã task — theo handover đã thống nhất.
 - `tsc -b` chạy với `composite` + `noEmit` (TS >=5.6 cho phép, chỉ ghi `*.tsbuildinfo`, đã gitignore) và `rewriteRelativeImportExtensions` chỉ có tác dụng khi emit — giữ đủ cờ của conventions; TypeScript ghim `^6.0` vì `typescript-eslint@8` khai báo peer `typescript <6.1` (TS 7 không tương thích).
+- `@orchestra/protocol` dùng ajv 8.20.0 (ghim chính xác), lớp `Ajv` mặc định (draft-07) với `allErrors: true`; không dùng `ajv-formats` vì schema §8/§12 không có `format` — schema §8 không có `$schema` và không cần tính năng 2020-12.
+- Schema giữ ở `packages/protocol/src/schemas/*.json` (một nguồn duy nhất), nạp bằng `import x from './x.json' with { type: 'json' }` — chạy được trong Node 25 (không build), Vitest và `tsc` (`resolveJsonModule` đặt trong tsconfig của package protocol); không cần phương án `.ts`.
+- `PROTOCOL_VERSION` là số nguyên `1` (đặc tả §9: `protocolVersion` là số nguyên), thay cho chuỗi `'0.0.0'` của khung P0.1; hai test đang kiểm chuỗi cũ (core, e2e) được cập nhật theo.
+- `config.v1.json`: `additionalProperties: false` ở cấp cao nhất và mọi mục con đã biết (bắt lỗi gõ sai khóa); chỉ `version` bắt buộc ở gốc (file cá nhân/repo là lớp một phần), mỗi agent bắt buộc `transport` và `command`; thêm `agents.<id>.hardTimeoutSec` cạnh `idleTimeoutSec` vì §5 nhắc cả hai.
+- `SubtaskState` thêm `blocked`, `skipped`, `cancelled`, `failed` (không có `paused` cấp subtask — tạm dừng là cấp task).

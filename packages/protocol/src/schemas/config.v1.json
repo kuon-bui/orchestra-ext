@@ -1,0 +1,80 @@
+{
+  "$id": "orchestra/config.v1",
+  "type": "object",
+  "required": ["version"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1 },
+    "agents": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["transport", "command"],
+        "additionalProperties": false,
+        "properties": {
+          "transport": { "enum": ["acp", "headless"] },
+          "command": { "type": "string", "minLength": 1 },
+          "args": { "type": "array", "items": { "type": "string" } },
+          "env": { "type": "object", "additionalProperties": { "type": "string" } },
+          "output": { "enum": ["json", "stream-json", "text"] },
+          "roles": { "type": "array", "items": { "enum": ["planner", "implementer", "reviewer"] } },
+          "maxConcurrent": { "type": "integer", "minimum": 1 },
+          "model": { "type": "string" },
+          "idleTimeoutSec": { "type": "integer", "minimum": 1 },
+          "hardTimeoutSec": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "planner": { "type": "string" },
+        "implementers": { "type": "array", "items": { "type": "string" } },
+        "reviewers": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "orchestration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "enum": ["auto", "step"] },
+        "maxParallelRuns": { "type": "integer", "minimum": 1 },
+        "maxReviewRounds": { "type": "integer", "minimum": 0 },
+        "maxIntegrationFixes": { "type": "integer", "minimum": 0 },
+        "requireDifferentReviewer": { "type": "boolean" }
+      }
+    },
+    "verify": { "type": "array", "items": { "type": "string" } },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runHardTimeoutSec": { "type": "integer", "minimum": 1 },
+        "runIdleTimeoutSec": { "type": "integer", "minimum": 1 },
+        "taskBudgetUsd": { "type": "number", "minimum": 0 },
+        "taskMaxTokens": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "defaultMode": { "enum": ["ask", "allow_listed", "read_only"] },
+        "allowCommands": { "type": "array", "items": { "type": "string" } },
+        "denyCommands": { "type": "array", "items": { "type": "string" } },
+        "network": { "enum": ["ask", "allow", "deny"] }
+      }
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "branchPrefix": { "type": "string" },
+        "keepBranches": { "type": "boolean" },
+        "defaultOnApprove": { "enum": ["keep_branch", "merge"] }
+      }
+    },
+    "retentionDays": { "type": "integer", "minimum": 0 }
+  }
+}

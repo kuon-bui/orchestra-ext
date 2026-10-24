@@ -1,0 +1,84 @@
+export type PlanSubtaskV1 = {
+  /** `S1`, `S2`, ... */
+  key: string;
+  title: string;
+  description: string;
+  paths: string[];
+  acceptance: string[];
+  dependsOn: string[];
+  preferredAgent?: string;
+  size?: 'S' | 'M' | 'L';
+};
+
+export type PlanV1 = {
+  summary: string;
+  assumptions?: string[];
+  subtasks: PlanSubtaskV1[];
+  verify?: string[];
+};
+
+export type ReportV1 = {
+  status: 'done' | 'partial' | 'blocked';
+  summary: string;
+  changedFiles: string[];
+  testsRun?: string[];
+  openQuestions?: string[];
+};
+
+export type ReviewIssueV1 = {
+  severity: 'blocker' | 'major' | 'minor' | 'nit';
+  path?: string;
+  line?: number;
+  message: string;
+  suggestion?: string;
+};
+
+export type ReviewV1 = {
+  verdict: 'approve' | 'request_changes' | 'reject';
+  summary: string;
+  issues: ReviewIssueV1[];
+  acceptanceCheck: { criterion: string; met: boolean; evidence?: string }[];
+};
+
+export type AgentRole = 'planner' | 'implementer' | 'reviewer';
+
+export type AgentConfigV1 = {
+  transport: 'acp' | 'headless';
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  output?: 'json' | 'stream-json' | 'text';
+  roles?: AgentRole[];
+  maxConcurrent?: number;
+  model?: string;
+  idleTimeoutSec?: number;
+  hardTimeoutSec?: number;
+};
+
+export type ConfigV1 = {
+  version: 1;
+  agents?: Record<string, AgentConfigV1>;
+  roles?: { planner?: string; implementers?: string[]; reviewers?: string[] };
+  orchestration?: {
+    mode?: 'auto' | 'step';
+    maxParallelRuns?: number;
+    maxReviewRounds?: number;
+    maxIntegrationFixes?: number;
+    requireDifferentReviewer?: boolean;
+  };
+  verify?: string[];
+  limits?: {
+    runHardTimeoutSec?: number;
+    runIdleTimeoutSec?: number;
+    taskBudgetUsd?: number;
+    taskMaxTokens?: number;
+  };
+  permissions?: {
+    defaultMode?: 'ask' | 'allow_listed' | 'read_only';
+    allowCommands?: string[];
+    denyCommands?: string[];
+    network?: 'ask' | 'allow' | 'deny';
+  };
+  git?: { branchPrefix?: string; keepBranches?: boolean; defaultOnApprove?: 'keep_branch' | 'merge' };
+  retentionDays?: number;
+};

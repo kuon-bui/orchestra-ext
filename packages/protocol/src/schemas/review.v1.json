@@ -1,0 +1,35 @@
+{
+  "$id": "orchestra/review.v1",
+  "type": "object",
+  "required": ["verdict", "summary", "issues", "acceptanceCheck"],
+  "properties": {
+    "verdict": { "enum": ["approve", "request_changes", "reject"] },
+    "summary": { "type": "string" },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "message"],
+        "properties": {
+          "severity": { "enum": ["blocker", "major", "minor", "nit"] },
+          "path": { "type": "string" },
+          "line": { "type": "integer" },
+          "message": { "type": "string" },
+          "suggestion": { "type": "string" }
+        }
+      }
+    },
+    "acceptanceCheck": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["criterion", "met"],
+        "properties": {
+          "criterion": { "type": "string" },
+          "met": { "type": "boolean" },
+          "evidence": { "type": "string" }
+        }
+      }
+    }
+  }
+}

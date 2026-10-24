@@ -4,7 +4,7 @@ import { CORE_VERSION } from './index.ts';
 
 describe('@orchestra/core', () => {
   it('imports @orchestra/protocol without a build step', () => {
-    expect(PROTOCOL_VERSION).toBe('0.0.0');
+    expect(PROTOCOL_VERSION).toBe(1);
     expect(CORE_VERSION).toBe('0.0.0');
   });
 });

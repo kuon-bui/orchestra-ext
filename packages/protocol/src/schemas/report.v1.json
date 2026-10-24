@@ -1,0 +1,12 @@
+{
+  "$id": "orchestra/report.v1",
+  "type": "object",
+  "required": ["status", "summary", "changedFiles"],
+  "properties": {
+    "status": { "enum": ["done", "partial", "blocked"] },
+    "summary": { "type": "string" },
+    "changedFiles": { "type": "array", "items": { "type": "string" } },
+    "testsRun": { "type": "array", "items": { "type": "string" } },
+    "openQuestions": { "type": "array", "items": { "type": "string" } }
+  }
+}

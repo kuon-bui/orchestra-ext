@@ -1,0 +1,29 @@
+{
+  "$id": "orchestra/plan.v1",
+  "type": "object",
+  "required": ["summary", "subtasks"],
+  "properties": {
+    "summary": { "type": "string" },
+    "assumptions": { "type": "array", "items": { "type": "string" } },
+    "subtasks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "required": ["key", "title", "description", "paths", "acceptance", "dependsOn"],
+        "properties": {
+          "key": { "type": "string", "pattern": "^S[0-9]+$" },
+          "title": { "type": "string", "maxLength": 120 },
+          "description": { "type": "string" },
+          "paths": { "type": "array", "items": { "type": "string" } },
+          "acceptance": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "dependsOn": { "type": "array", "items": { "type": "string" } },
+          "preferredAgent": { "type": "string" },
+          "size": { "enum": ["S", "M", "L"] }
+        }
+      }
+    },
+    "verify": { "type": "array", "items": { "type": "string" } }
+  }
+}
