@@ -7,6 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@orchestra/protocol": "workspace:*"
+    "@orchestra/protocol": "workspace:*",
+    "ulid": "3.0.2"
   }
 }
