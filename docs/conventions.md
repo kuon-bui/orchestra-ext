@@ -48,5 +48,5 @@ When something is ambiguous, pick the simplest option consistent with the spec a
 
 ## Git
 - Work happens on the current branch; commit per task with message prefix = task code, e.g. `P0.3: store + migrations`. End commit messages with:
-  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
+  `Co-Authored-By: <the model that wrote the commit> <noreply@anthropic.com>` (follow your session attribution instruction).
 - Never push, never create remotes, never rewrite history.
