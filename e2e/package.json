@@ -1,0 +1,11 @@
+{
+  "name": "@orchestra/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@orchestra/core": "workspace:*",
+    "@orchestra/mock-agent": "workspace:*",
+    "@orchestra/protocol": "workspace:*"
+  }
+}
