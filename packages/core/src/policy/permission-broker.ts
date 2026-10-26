@@ -176,8 +176,12 @@ function classifyToolCall(detail: unknown): Classified {
     command = commandLineOf(first!, rest);
   }
   if (command !== undefined || d.kind === 'execute') return { tool: 'terminal', command, paths };
-  if (d.kind === 'read' || d.kind === 'search') return { tool: 'fs_read', paths };
-  if (d.kind === 'edit' || d.kind === 'delete' || d.kind === 'move') return { tool: 'fs_write', paths };
+  // Auto-allow needs paths the core can check: with none, the agent's claim is unplaceable. `move` and
+  // `delete` may touch paths (a destination) that `locations` does not list, so they always go to the user.
+  if (paths.length > 0) {
+    if (d.kind === 'read' || d.kind === 'search') return { tool: 'fs_read', paths };
+    if (d.kind === 'edit') return { tool: 'fs_write', paths };
+  }
   return { tool: 'other', paths };
 }
 

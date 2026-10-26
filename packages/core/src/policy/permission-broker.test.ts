@@ -382,6 +382,50 @@ describe('broker hooks', () => {
       expect(await h.onPermission(read, noAbort)).toEqual({ optionId: 'o-allow' });
     });
 
+    describe('requests whose paths the core cannot check', () => {
+      const inside = () => path.join(fx.worktree, 'a.ts');
+      const cases: [string, () => Record<string, unknown>][] = [
+        ['edit without locations', () => ({ kind: 'edit' })],
+        ['edit with empty locations', () => ({ kind: 'edit', locations: [] })],
+        ['read without locations', () => ({ kind: 'read' })],
+        ['move, even with an inside location', () => ({ kind: 'move', locations: [{ path: inside() }] })],
+        ['delete, even with an inside location', () => ({ kind: 'delete', locations: [{ path: inside() }] })],
+      ];
+
+      it.each(cases)('asks the user for %s', async (_name, makeDetail) => {
+        const detail = makeDetail();
+        asker.mockResolvedValue('o-allow');
+        const { hooks: h } = hooks();
+        expect(await h.onPermission(permissionRequest({ detail }), noAbort)).toEqual({ optionId: 'o-allow' });
+        expect(asker).toHaveBeenCalledTimes(1);
+        expect(fx.store.permissions.get('req-1')).toMatchObject({ decidedBy: 'user' });
+      });
+
+      it.each(cases)('rejects %s in read_only mode without asking', async (_name, makeDetail) => {
+        const detail = makeDetail();
+        const { hooks: h } = hooks('read_only');
+        expect(await h.onPermission(permissionRequest({ detail }), noAbort)).toEqual({
+          optionId: 'o-reject',
+        });
+        expect(asker).not.toHaveBeenCalled();
+        expect(fx.store.permissions.get('req-1')).toMatchObject({ decision: 'reject', decidedBy: 'policy' });
+      });
+
+      it('still auto-allows an edit whose every location is inside the worktree', async () => {
+        const detail = {
+          kind: 'edit',
+          locations: [{ path: inside() }, { path: path.join(fx.worktree, 'src', 'b.ts') }],
+        };
+        const { hooks: h } = hooks();
+        expect(await h.onPermission(permissionRequest({ detail }), noAbort)).toEqual({ optionId: 'o-allow' });
+        expect(asker).not.toHaveBeenCalled();
+        expect(fx.store.permissions.get('req-1')).toMatchObject({
+          decision: 'allow_once',
+          decidedBy: 'policy',
+        });
+      });
+    });
+
     it('applies the deny list to an execute request, whatever its declared kind', async () => {
       const { hooks: h } = hooks();
       const exec = permissionRequest({
