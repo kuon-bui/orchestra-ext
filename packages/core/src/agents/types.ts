@@ -20,6 +20,8 @@ export type StartSessionOptions = SessionOptions & {
    * supports it (`capabilities.loadSession`); otherwise a fresh session is opened.
    */
   resumeSessionId?: string;
+  /** Per-run overrides of the adapter's prompt timeouts (milliseconds). */
+  timeouts?: { idleTimeoutMs?: number; hardTimeoutMs?: number };
 };
 
 /**

@@ -305,6 +305,16 @@ describe('timeouts', () => {
     expect(isAlive(session.pid)).toBe(true);
   });
 
+  it('per-session timeouts override the adapter defaults', async () => {
+    const session = await mockAdapter('hang', scratch.path, { cancelGraceMs: 5000 }).startSession(
+      { cwd: worktree.path, mode: 'edit', timeouts: { idleTimeoutMs: 300 } },
+      recordingHooks(),
+    );
+    sessions.push(session);
+    const { error } = await run(session);
+    expect(error).toMatchObject({ kind: 'idle', timeoutMs: 300 });
+  });
+
   it('idle timeout on an agent that ignores cancel: kills the process tree', async () => {
     const session = await start('core:hang-ignore-cancel', recordingHooks(), {
       idleTimeoutMs: 300,

@@ -123,7 +123,7 @@ export class AcpAdapter implements AgentAdapter {
       });
     }
     const root = realpathSync.native(opts.cwd);
-    const session = await this.launch(command, root, hooks, opts.cwd);
+    const session = await this.launch(command, root, hooks, opts.cwd, opts.timeouts);
     try {
       hooks.onProcess?.(session.pid);
       const init = await session.initialize();
@@ -200,6 +200,7 @@ export class AcpAdapter implements AgentAdapter {
     root: string,
     hooks: SessionHooks,
     cwd: string = root,
+    overrides: StartSessionOptions['timeouts'] = {},
   ): Promise<AcpSession> {
     let proc: AgentProcess;
     try {
@@ -212,6 +213,13 @@ export class AcpAdapter implements AgentAdapter {
     } catch (e) {
       throw unavailable('spawn_failed', { command: command.file, message: (e as Error).message });
     }
-    return new AcpSession(proc, { ...this.timeouts, root, hooks, platform: this.options.platform });
+    return new AcpSession(proc, {
+      ...this.timeouts,
+      idleTimeoutMs: overrides.idleTimeoutMs ?? this.timeouts.idleTimeoutMs,
+      hardTimeoutMs: overrides.hardTimeoutMs ?? this.timeouts.hardTimeoutMs,
+      root,
+      hooks,
+      platform: this.options.platform,
+    });
   }
 }

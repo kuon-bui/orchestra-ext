@@ -9,10 +9,12 @@
   "dependencies": {
     "@agentclientprotocol/sdk": "2.0.2",
     "@orchestra/protocol": "workspace:*",
+    "picomatch": "4.0.7",
     "ulid": "3.0.2",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@orchestra/mock-agent": "workspace:*"
+    "@orchestra/mock-agent": "workspace:*",
+    "@types/picomatch": "4.0.3"
   }
 }

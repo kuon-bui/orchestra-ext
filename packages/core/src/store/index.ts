@@ -25,3 +25,5 @@ export function openStore(repoPath: string): Store {
 export type { Db } from './db.ts';
 export type { EventStore } from './event-store.ts';
 export type * from './repos.ts';
+export { createEventPublisher } from './event-publisher.ts';
+export type { EventPublisher, NewEvent } from './event-publisher.ts';

@@ -47,6 +47,9 @@ importers:
       '@orchestra/protocol':
         specifier: workspace:*
         version: link:../protocol
+      picomatch:
+        specifier: 4.0.7
+        version: 4.0.7
       ulid:
         specifier: 3.0.2
         version: 3.0.2
@@ -57,6 +60,9 @@ importers:
       '@orchestra/mock-agent':
         specifier: workspace:*
         version: link:../mock-agent
+      '@types/picomatch':
+        specifier: 4.0.3
+        version: 4.0.3
 
   packages/mock-agent:
     dependencies:
@@ -277,6 +283,9 @@ packages:
 
   '@types/node@26.6.5':
     resolution: {integrity: sha512-uMzsv9stDdofIZBx4UGh4Z9ZgXnGC9seRDscilBcTHAeOFk67MZg/k9bWVfO+bk4qZmG+l52hRnLwUiH2LnJTg==}
+
+  '@types/picomatch@4.0.3':
+    resolution: {integrity: sha512-iG0T6+nYJ9FAPmx9SsUlnwcq1ZVRuCXcVEvWnntoPlrOpwtSTKNDC9uVAxTsC3PUvJ+99n4RpAcNgBbHX3JSnQ==}
 
   '@typescript-eslint/eslint-plugin@8.72.0':
     resolution: {integrity: sha512-aysKgysPX9XOv/dk95UkvUDe++Q3n3dJPG9CEWT3RUccxfkPJ+Qn6nhKPDhZXU6Ofo9kgwGWwKyQCnZIXTgngg==}
@@ -1026,6 +1035,8 @@ snapshots:
   '@types/node@26.6.5':
     dependencies:
       undici-types: 8.9.0
+
+  '@types/picomatch@4.0.3': {}
 
   '@typescript-eslint/eslint-plugin@8.72.0(@typescript-eslint/parser@8.72.0(eslint@10.13.0)(typescript@6.0.3))(eslint@10.13.0)(typescript@6.0.3)':
     dependencies:

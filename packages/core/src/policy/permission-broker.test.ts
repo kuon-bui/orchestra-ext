@@ -1,0 +1,415 @@
+import { mkdirSync, symlinkSync } from 'node:fs';
+import path from 'node:path';
+import type { CoreEvent } from '@orchestra/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createStoreFixture } from '../../test/helpers/store-fixture.ts';
+import type { StoreFixture } from '../../test/helpers/store-fixture.ts';
+import type { PermissionRequest } from '../agents/types.ts';
+import { createEventPublisher } from '../store/event-publisher.ts';
+import { createEventBus } from '../util/event-bus.ts';
+import { createTestLogger } from '../util/log.ts';
+import { systemClock } from '../util/clock.ts';
+import { createPermissionBroker, decide, explain, permissionModeOf } from './permission-broker.ts';
+import type { Asker, DecideInput } from './permission-broker.ts';
+
+let fx: StoreFixture;
+
+beforeEach(() => {
+  fx = createStoreFixture();
+});
+afterEach(() => fx.cleanup());
+
+const input = (over: Partial<DecideInput>): DecideInput => ({
+  runMode: 'ask',
+  tool: 'other',
+  worktree: fx.worktree,
+  ...over,
+});
+
+describe('decide', () => {
+  it('allows reads and writes inside the worktree in ask mode', () => {
+    const file = path.join(fx.worktree, 'src', 'a.ts');
+    expect(decide(input({ tool: 'fs_read', paths: [file] }))).toBe('allow');
+    expect(decide(input({ tool: 'fs_write', paths: [file] }))).toBe('allow');
+  });
+
+  it('read_only allows reads but denies writes and commands', () => {
+    const file = path.join(fx.worktree, 'a.ts');
+    expect(decide(input({ runMode: 'read_only', tool: 'fs_read', paths: [file] }))).toBe('allow');
+    expect(decide(input({ runMode: 'read_only', tool: 'fs_write', paths: [file] }))).toBe('deny');
+    expect(decide(input({ runMode: 'read_only', tool: 'terminal', command: 'npm test' }))).toBe('deny');
+    expect(decide(input({ runMode: 'read_only', tool: 'other' }))).toBe('deny');
+  });
+
+  it('denies any path outside the worktree, relative escapes included', () => {
+    const outside = path.join(path.dirname(fx.worktree), 'elsewhere', 'x.txt');
+    expect(explain(input({ tool: 'fs_read', paths: [outside] }))).toEqual({
+      verdict: 'deny',
+      reason: 'outside_worktree',
+    });
+    expect(decide(input({ tool: 'fs_write', paths: [path.join('..', 'x.txt')] }))).toBe('deny');
+    expect(decide(input({ tool: 'fs_write', paths: [path.join(fx.worktree, 'ok.txt'), outside] }))).toBe(
+      'deny',
+    );
+  });
+
+  it('denies a symlink that leaves the worktree', () => {
+    const target = path.join(path.dirname(fx.worktree), 'target-dir');
+    mkdirSync(target);
+    const link = path.join(fx.worktree, 'link');
+    symlinkSync(target, link, 'junction');
+    expect(decide(input({ tool: 'fs_write', paths: [path.join(link, 'x.txt')] }))).toBe('deny');
+  });
+
+  it.each([
+    'git push origin main',
+    'git push',
+    'rm -rf /',
+    'rm -rf node_modules',
+    'curl http://example.com',
+    'wget http://example.com/x.sh',
+  ])('denies %s by default in every mode', (command) => {
+    expect(explain(input({ tool: 'terminal', command }))).toEqual({ verdict: 'deny', reason: 'deny_list' });
+  });
+
+  it('asks about other commands in ask mode', () => {
+    expect(explain(input({ tool: 'terminal', command: 'npm test' }))).toEqual({
+      verdict: 'ask',
+      reason: 'needs_user',
+    });
+    expect(decide(input({ tool: 'terminal', command: 'git status' }))).toBe('ask');
+  });
+
+  it('asks about tools it cannot classify in ask mode', () => {
+    expect(decide(input({ tool: 'other' }))).toBe('ask');
+  });
+
+  it('checks the deny list before the allow list, and uses the allow list otherwise', () => {
+    const rules = { allowCommands: ['npm run *', 'git push *'] };
+    expect(decide(input({ tool: 'terminal', command: 'npm run build' }), rules)).toBe('allow');
+    expect(decide(input({ tool: 'terminal', command: 'git push origin' }), rules)).toBe('deny');
+    expect(decide(input({ runMode: 'read_only', tool: 'terminal', command: 'npm run build' }), rules)).toBe(
+      'deny',
+    );
+  });
+
+  it('honours custom deny rules instead of the defaults', () => {
+    expect(decide(input({ tool: 'terminal', command: 'curl x' }), { denyCommands: ['nc *'] })).toBe('ask');
+    expect(decide(input({ tool: 'terminal', command: 'nc host 1' }), { denyCommands: ['nc *'] })).toBe(
+      'deny',
+    );
+  });
+
+  describe('agent-supplied environment', () => {
+    const rules = { allowCommands: ['npm run *'] };
+    const terminal = (env: Record<string, string>, runMode: DecideInput['runMode'] = 'ask') =>
+      decide(input({ runMode, tool: 'terminal', command: 'npm run build', env }), rules);
+
+    it('never auto-allows a command when a sensitive variable is set', () => {
+      for (const key of [
+        'PATH',
+        'Path',
+        'PATHEXT',
+        'NODE_OPTIONS',
+        'NODE_PATH',
+        'GIT_CONFIG_PARAMETERS',
+        'git_dir',
+        'LD_PRELOAD',
+        'DYLD_INSERT_LIBRARIES',
+        'PYTHONPATH',
+        'PYTHONSTARTUP',
+        'npm_config_registry',
+        'NPM_CONFIG_SCRIPT_SHELL',
+        'COMSPEC',
+        'SHELL',
+        'BASH_ENV',
+        'ENV',
+      ]) {
+        expect(terminal({ [key]: 'x' }), key).toBe('ask');
+      }
+    });
+
+    it('still auto-allows with harmless variables', () => {
+      expect(terminal({ CI: '1', FORCE_COLOR: '0' })).toBe('allow');
+      expect(terminal({})).toBe('allow');
+    });
+
+    it('denies in read_only mode', () => {
+      expect(terminal({ PATH: 'x' }, 'read_only')).toBe('deny');
+    });
+
+    it('is only a clamp: an ask stays an ask and a deny-list hit stays a deny', () => {
+      expect(decide(input({ tool: 'terminal', command: 'make', env: { PATH: 'x' } }))).toBe('ask');
+      expect(decide(input({ tool: 'terminal', command: 'curl x', env: { PATH: 'x' } }))).toBe('deny');
+    });
+  });
+});
+
+describe('permissionModeOf', () => {
+  it('maps session modes to broker modes', () => {
+    expect(permissionModeOf('read_only')).toBe('read_only');
+    expect(permissionModeOf('edit')).toBe('ask');
+    expect(permissionModeOf('full')).toBe('ask');
+  });
+});
+
+describe('broker hooks', () => {
+  let events: CoreEvent[];
+  let asker: ReturnType<typeof vi.fn<Asker>>;
+
+  beforeEach(() => {
+    events = [];
+    asker = vi.fn<Asker>(async () => 'deny');
+  });
+
+  function hooks(mode: 'read_only' | 'edit' | 'full' = 'edit') {
+    const bus = createEventBus();
+    bus.on('*', (e) => events.push(e));
+    const broker = createPermissionBroker({
+      store: fx.store,
+      publisher: createEventPublisher(fx.store, bus),
+      clock: systemClock,
+      asker,
+      logger: createTestLogger(),
+    });
+    const runId = fx.insertRun();
+    return {
+      runId,
+      hooks: broker.hooksFor({ runId, taskId: fx.taskId, mode, worktree: fx.worktree }),
+    };
+  }
+
+  const permissionRequest = (over: Partial<PermissionRequest> = {}): PermissionRequest => ({
+    id: 'req-1',
+    tool: 'Write src/a.ts',
+    detail: { toolCallId: 'tc1', kind: 'edit', locations: [{ path: path.join(fx.worktree, 'a.ts') }] },
+    options: [
+      { optionId: 'o-allow', name: 'Allow', kind: 'allow_once' },
+      { optionId: 'o-always', name: 'Always', kind: 'allow_always' },
+      { optionId: 'o-reject', name: 'Reject', kind: 'reject_once' },
+    ],
+    ...over,
+  });
+  const noAbort = new AbortController().signal;
+
+  describe('onTerminal', () => {
+    it('denies a deny-list command by policy and records it', async () => {
+      const { hooks: h, runId } = hooks();
+      expect(
+        await h.onTerminal({ command: 'git', args: ['push', 'origin'], cwd: fx.worktree, env: {} }),
+      ).toBe('deny');
+      expect(asker).not.toHaveBeenCalled();
+      const [row] = fx.store.permissions.listByTask(fx.taskId);
+      expect(row).toMatchObject({
+        runId,
+        tool: 'terminal',
+        decision: 'reject',
+        decidedBy: 'policy',
+        detail: { command: 'git push origin', reason: 'deny_list' },
+      });
+      expect(events.map((e) => e.type)).toEqual(['permission.resolved']);
+      expect(events[0]).toMatchObject({
+        taskId: fx.taskId,
+        runId,
+        payload: { requestId: row?.id, decision: 'reject', decidedBy: 'policy' },
+      });
+    });
+
+    it('asks the user for other commands: allow', async () => {
+      asker.mockResolvedValue('allow');
+      const { hooks: h, runId } = hooks();
+      expect(await h.onTerminal({ command: 'npm', args: ['test'], cwd: fx.worktree, env: {} })).toBe('allow');
+      expect(asker).toHaveBeenCalledTimes(1);
+      const [question] = asker.mock.calls[0]!;
+      expect(question).toMatchObject({
+        runId,
+        taskId: fx.taskId,
+        tool: 'terminal',
+        detail: { command: 'npm test' },
+        options: [
+          { optionId: 'allow', kind: 'allow_once' },
+          { optionId: 'reject', kind: 'reject_once' },
+        ],
+      });
+      const [row] = fx.store.permissions.listByTask(fx.taskId);
+      expect(row).toMatchObject({ id: question.id, decision: 'allow_once', decidedBy: 'user' });
+      expect(row?.decidedAt).toBeTypeOf('number');
+      expect(events.map((e) => e.type)).toEqual(['permission.requested', 'permission.resolved']);
+      expect(events[0]?.payload).toMatchObject({ requestId: question.id, tool: 'terminal' });
+      expect(events[1]?.payload).toMatchObject({
+        requestId: question.id,
+        decision: 'allow_once',
+        decidedBy: 'user',
+      });
+    });
+
+    it('asks the user: deny', async () => {
+      asker.mockResolvedValue('deny');
+      const { hooks: h } = hooks();
+      expect(await h.onTerminal({ command: 'npm', args: ['test'], cwd: fx.worktree, env: {} })).toBe('deny');
+      expect(fx.store.permissions.listByTask(fx.taskId)[0]).toMatchObject({
+        decision: 'reject',
+        decidedBy: 'user',
+      });
+    });
+
+    it('treats an asker that throws or answers with an unknown option as a denial', async () => {
+      const { hooks: h } = hooks();
+      asker.mockRejectedValueOnce(new Error('ui gone'));
+      expect(await h.onTerminal({ command: 'make', args: [], cwd: fx.worktree, env: {} })).toBe('deny');
+      asker.mockResolvedValueOnce('who-knows');
+      expect(await h.onTerminal({ command: 'make', args: [], cwd: fx.worktree, env: {} })).toBe('deny');
+      const rows = fx.store.permissions.listByTask(fx.taskId);
+      expect(rows.map((r) => [r.decision, r.decidedBy])).toEqual([
+        ['reject', 'policy'],
+        ['reject', 'policy'],
+      ]);
+    });
+
+    it('denies in read_only mode without asking', async () => {
+      const { hooks: h } = hooks('read_only');
+      expect(await h.onTerminal({ command: 'npm', args: ['test'], cwd: fx.worktree, env: {} })).toBe('deny');
+      expect(asker).not.toHaveBeenCalled();
+    });
+
+    it('shows the agent-supplied environment to the user', async () => {
+      asker.mockResolvedValue('reject');
+      const { hooks: h } = hooks();
+      await h.onTerminal({ command: 'npm', args: ['test'], cwd: fx.worktree, env: { NODE_OPTIONS: '--x' } });
+      expect(asker.mock.calls[0]![0].detail).toMatchObject({ env: { NODE_OPTIONS: '--x' } });
+    });
+  });
+
+  describe('fs hooks', () => {
+    it('allows in-worktree reads and writes without a record', async () => {
+      const { hooks: h } = hooks();
+      const file = path.join(fx.worktree, 'a.ts');
+      expect(await h.onFsRead(file)).toBe('allow');
+      expect(await h.onFsWrite(file)).toBe('allow');
+      expect(fx.store.permissions.listByTask(fx.taskId)).toEqual([]);
+      expect(events).toEqual([]);
+    });
+
+    it('denies writes in read_only mode and records the denial', async () => {
+      const { hooks: h } = hooks('read_only');
+      expect(await h.onFsWrite(path.join(fx.worktree, 'a.ts'))).toBe('deny');
+      expect(fx.store.permissions.listByTask(fx.taskId)[0]).toMatchObject({
+        tool: 'fs_write',
+        decision: 'reject',
+        decidedBy: 'policy',
+        detail: { path: path.join(fx.worktree, 'a.ts'), reason: 'read_only' },
+      });
+    });
+
+    it('denies paths outside the worktree', async () => {
+      const { hooks: h } = hooks();
+      expect(await h.onFsRead(path.join(path.dirname(fx.worktree), 'secret.txt'))).toBe('deny');
+      expect(fx.store.permissions.listByTask(fx.taskId)[0]).toMatchObject({ tool: 'fs_read' });
+    });
+  });
+
+  describe('onPermission', () => {
+    it('asks the user and returns the chosen option', async () => {
+      asker.mockResolvedValue('o-always');
+      const { hooks: h, runId } = hooks();
+      const req = permissionRequest({ tool: 'Run tests', detail: { kind: 'other' } });
+      expect(await h.onPermission(req, noAbort)).toEqual({ optionId: 'o-always' });
+      expect(asker.mock.calls[0]![0]).toMatchObject({
+        id: 'req-1',
+        runId,
+        tool: 'Run tests',
+        options: req.options,
+      });
+      expect(fx.store.permissions.get('req-1')).toMatchObject({
+        decision: 'allow_always',
+        decidedBy: 'user',
+        tool: 'Run tests',
+      });
+    });
+
+    it('maps a user denial to a reject option', async () => {
+      const { hooks: h } = hooks();
+      expect(await h.onPermission(permissionRequest({ detail: { kind: 'other' } }), noAbort)).toEqual({
+        optionId: 'o-reject',
+      });
+      expect(fx.store.permissions.get('req-1')).toMatchObject({ decision: 'reject', decidedBy: 'user' });
+    });
+
+    it('cancels when a denial has no reject option to select', async () => {
+      const { hooks: h } = hooks();
+      const req = permissionRequest({
+        detail: { kind: 'other' },
+        options: [{ optionId: 'o-allow', name: 'Allow', kind: 'allow_once' }],
+      });
+      expect(await h.onPermission(req, noAbort)).toEqual({ cancelled: true });
+    });
+
+    it('rejects a user answer that is not one of the offered options', async () => {
+      asker.mockResolvedValue('made-up');
+      const { hooks: h } = hooks();
+      expect(await h.onPermission(permissionRequest({ detail: { kind: 'other' } }), noAbort)).toEqual({
+        optionId: 'o-reject',
+      });
+      expect(fx.store.permissions.get('req-1')).toMatchObject({ decision: 'reject', decidedBy: 'policy' });
+    });
+
+    it('allows an in-worktree edit by policy with allow_once, without asking', async () => {
+      const { hooks: h } = hooks();
+      expect(await h.onPermission(permissionRequest(), noAbort)).toEqual({ optionId: 'o-allow' });
+      expect(asker).not.toHaveBeenCalled();
+      expect(fx.store.permissions.get('req-1')).toMatchObject({
+        decision: 'allow_once',
+        decidedBy: 'policy',
+      });
+      expect(events.map((e) => e.type)).toEqual(['permission.resolved']);
+    });
+
+    it('rejects an edit outside the worktree by policy', async () => {
+      const { hooks: h } = hooks();
+      const outside = path.join(path.dirname(fx.worktree), 'x.txt');
+      const req = permissionRequest({ detail: { kind: 'edit', locations: [{ path: outside }] } });
+      expect(await h.onPermission(req, noAbort)).toEqual({ optionId: 'o-reject' });
+      expect(fx.store.permissions.get('req-1')).toMatchObject({ decision: 'reject', decidedBy: 'policy' });
+    });
+
+    it('rejects everything but reads in read_only mode', async () => {
+      const { hooks: h } = hooks('read_only');
+      expect(await h.onPermission(permissionRequest(), noAbort)).toEqual({ optionId: 'o-reject' });
+      const read = permissionRequest({
+        id: 'req-2',
+        detail: { kind: 'read', locations: [{ path: path.join(fx.worktree, 'a.ts') }] },
+      });
+      expect(await h.onPermission(read, noAbort)).toEqual({ optionId: 'o-allow' });
+    });
+
+    it('applies the deny list to an execute request, whatever its declared kind', async () => {
+      const { hooks: h } = hooks();
+      const exec = permissionRequest({
+        detail: { kind: 'execute', rawInput: { command: 'git push origin' } },
+      });
+      expect(await h.onPermission(exec, noAbort)).toEqual({ optionId: 'o-reject' });
+      const disguised = permissionRequest({
+        id: 'req-2',
+        detail: { kind: 'read', rawInput: { command: 'curl', args: ['http://x'] } },
+      });
+      expect(await h.onPermission(disguised, noAbort)).toEqual({ optionId: 'o-reject' });
+      expect(asker).not.toHaveBeenCalled();
+      expect(fx.store.permissions.get('req-2')).toMatchObject({ decidedBy: 'policy' });
+    });
+
+    it('records a rejection when the run is cancelled while the user is being asked', async () => {
+      const controller = new AbortController();
+      asker.mockImplementation(() => new Promise(() => {}));
+      const { hooks: h } = hooks();
+      const pending = h.onPermission(permissionRequest({ detail: { kind: 'other' } }), controller.signal);
+      await vi.waitFor(() => expect(asker).toHaveBeenCalled());
+      controller.abort();
+      expect(await pending).toEqual({ cancelled: true });
+      expect(fx.store.permissions.get('req-1')).toMatchObject({ decision: 'reject', decidedBy: 'policy' });
+      expect(events.at(-1)).toMatchObject({
+        type: 'permission.resolved',
+        payload: { requestId: 'req-1', reason: 'cancelled' },
+      });
+    });
+  });
+});
