@@ -16,6 +16,8 @@ export type AgentConfig = {
   maxConcurrent: number;
   /** Shown with a failed health check when the agent is installed but did not answer `initialize`. */
   hint?: string;
+  /** True when repo layer configured command/args/env without trust approval. */
+  untrusted?: boolean;
 };
 
 /** Spec §5: the adapter probe is bounded so a hung agent cannot stall the workspace opening. */
@@ -97,6 +99,15 @@ export class AgentRegistry {
         authenticated: 'unknown',
         detail: `unknown agent: ${id}`,
         hint: 'Add the agent to the Orchestra config.',
+      };
+    }
+    if (config.untrusted) {
+      return {
+        ready: false,
+        installed: true,
+        authenticated: 'unknown',
+        detail: `agent '${id}' configured by repository is untrusted`,
+        hint: 'run `orchestra trust`',
       };
     }
     // A dedicated adapter so the short startup bound does not apply to real sessions.

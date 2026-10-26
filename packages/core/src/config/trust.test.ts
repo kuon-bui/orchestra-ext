@@ -1,0 +1,154 @@
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { repoHash } from '../util/paths.ts';
+import {
+  canonicalJson,
+  checkRepoTrust,
+  computeAgentTrustHash,
+  getRepoTrustMap,
+  saveRepoTrustMap,
+  trustRepoAgent,
+} from './trust.ts';
+
+const TMP_ROOT = path.join(process.cwd(), '.tmp', 'test-trust');
+let testDir: string;
+let homeDir: string;
+let repoDir: string;
+
+beforeEach(() => {
+  const nonce = Math.random().toString(36).slice(2);
+  testDir = path.join(TMP_ROOT, nonce);
+  homeDir = path.join(testDir, 'home');
+  repoDir = path.join(testDir, 'repo');
+  mkdirSync(homeDir, { recursive: true });
+  mkdirSync(path.join(repoDir, '.orchestra'), { recursive: true });
+});
+
+afterEach(() => {
+  rmSync(testDir, { recursive: true, force: true });
+});
+
+describe('trust', () => {
+  describe('canonicalJson and computeAgentTrustHash', () => {
+    it('produces deterministic key ordering', () => {
+      const json1 = canonicalJson({ command: 'cmd', args: ['-a'], env: { B: '2', A: '1' } });
+      const json2 = canonicalJson({ env: { A: '1', B: '2' }, args: ['-a'], command: 'cmd' });
+      expect(json1).toBe(json2);
+      expect(json1).toBe('{"args":["-a"],"command":"cmd","env":{"A":"1","B":"2"}}');
+    });
+
+    it('omits undefined fields', () => {
+      const json = canonicalJson({ command: 'cmd', args: undefined, env: undefined });
+      expect(json).toBe('{"command":"cmd"}');
+    });
+
+    it('computes sha256 hash of canonical JSON', () => {
+      const hash1 = computeAgentTrustHash({ command: 'claude-agent-acp' });
+      const hash2 = computeAgentTrustHash({ command: 'claude-agent-acp', args: undefined });
+      expect(hash1).toBe(hash2);
+      expect(hash1).toMatch(/^[0-9a-f]{64}$/);
+    });
+  });
+
+  describe('getRepoTrustMap and saveRepoTrustMap', () => {
+    it('returns empty object when trust.json does not exist', () => {
+      const map = getRepoTrustMap(homeDir);
+      expect(map).toEqual({});
+    });
+
+    it('saves and re-reads trust map', () => {
+      const hash = repoHash(repoDir);
+      saveRepoTrustMap({ [hash]: { myagent: 'abc123' } }, homeDir);
+      const reloaded = getRepoTrustMap(homeDir);
+      expect(reloaded[hash]).toEqual({ myagent: 'abc123' });
+    });
+  });
+
+  describe('checkRepoTrust', () => {
+    it('reports notApplicable if repo agent defines no command, args, or env', () => {
+      const res = checkRepoTrust(repoDir, {
+        claude: { maxConcurrent: 4 },
+      }, homeDir);
+      expect(res.notApplicable).toEqual(['claude']);
+      expect(res.untrusted).toEqual([]);
+      expect(res.trusted).toEqual([]);
+    });
+
+    it('reports untrusted when agent defines command and has no entry in trust.json', () => {
+      const res = checkRepoTrust(repoDir, {
+        custom: { transport: 'acp', command: 'custom-bin' },
+      }, homeDir);
+      expect(res.untrusted).toEqual(['custom']);
+      expect(res.trusted).toEqual([]);
+    });
+
+    it('reports trusted when hash matches trust.json', () => {
+      const expectedHash = computeAgentTrustHash({ command: 'custom-bin' });
+      const hash = repoHash(repoDir);
+      saveRepoTrustMap({ [hash]: { custom: expectedHash } }, homeDir);
+
+      const res = checkRepoTrust(repoDir, {
+        custom: { transport: 'acp', command: 'custom-bin' },
+      }, homeDir);
+      expect(res.trusted).toEqual(['custom']);
+      expect(res.untrusted).toEqual([]);
+    });
+
+    it('reports untrusted when hash does not match (command/args/env changed)', () => {
+      const oldHash = computeAgentTrustHash({ command: 'old-bin' });
+      const hash = repoHash(repoDir);
+      saveRepoTrustMap({ [hash]: { custom: oldHash } }, homeDir);
+
+      const res = checkRepoTrust(repoDir, {
+        custom: { transport: 'acp', command: 'new-bin' },
+      }, homeDir);
+      expect(res.untrusted).toEqual(['custom']);
+      expect(res.trusted).toEqual([]);
+    });
+  });
+
+  describe('trustRepoAgent', () => {
+    it('approves a specific agent from repo config', () => {
+      const repoConfig = {
+        version: 1,
+        agents: {
+          myagent: { transport: 'acp' as const, command: 'my-bin', args: ['--flag'] },
+        },
+      };
+      writeFileSync(
+        path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+        JSON.stringify(repoConfig),
+      );
+
+      const res = trustRepoAgent({ repoPath: repoDir, agentId: 'myagent', homeDir });
+      expect(res.approved).toEqual(['myagent']);
+
+      const check = checkRepoTrust(repoDir, repoConfig.agents, homeDir);
+      expect(check.trusted).toEqual(['myagent']);
+      expect(check.untrusted).toEqual([]);
+    });
+
+    it('approves all repo agents requiring trust when agentId is omitted', () => {
+      const repoConfig = {
+        version: 1,
+        agents: {
+          agent1: { transport: 'acp' as const, command: 'bin-1' },
+          agent2: { transport: 'acp' as const, command: 'bin-2' },
+          agent3: { maxConcurrent: 3 }, // no command/args/env -> not applicable
+        },
+      };
+      writeFileSync(
+        path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+        JSON.stringify(repoConfig),
+      );
+
+      const res = trustRepoAgent({ repoPath: repoDir, homeDir });
+      expect(res.approved).toEqual(['agent1', 'agent2']);
+
+      const check = checkRepoTrust(repoDir, repoConfig.agents, homeDir);
+      expect(check.trusted).toEqual(['agent1', 'agent2']);
+      expect(check.notApplicable).toEqual(['agent3']);
+    });
+  });
+});

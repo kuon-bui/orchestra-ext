@@ -61,6 +61,17 @@ describe('AgentRegistry.healthCheck', () => {
     expect(await new AgentRegistry([]).healthCheck('nope')).toMatchObject({ ready: false, installed: false });
   });
 
+  it('reports an untrusted agent as not ready with orchestra trust hint', async () => {
+    const registry = new AgentRegistry([mock({ id: 'untrusted-agent', untrusted: true })]);
+    const health = await registry.healthCheck('untrusted-agent');
+    expect(health).toMatchObject({
+      ready: false,
+      installed: true,
+      authenticated: 'unknown',
+      hint: 'run `orchestra trust`',
+    });
+  });
+
   it('rejects duplicate ids', () => {
     expect(() => new AgentRegistry([mock(), mock()])).toThrow(/duplicate/);
   });

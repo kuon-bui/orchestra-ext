@@ -1,0 +1,301 @@
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { validateConfig } from '@orchestra/protocol';
+import type { ConfigV1 } from '@orchestra/protocol';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_CONFIG } from './defaults.ts';
+import { deepMerge, loadConfig } from './load.ts';
+import { computeAgentTrustHash, saveRepoTrustMap, trustRepoAgent } from './trust.ts';
+import { repoHash } from '../util/paths.ts';
+
+const TMP_ROOT = path.join(process.cwd(), '.tmp', 'test-load');
+let testDir: string;
+let homeDir: string;
+let repoDir: string;
+
+beforeEach(() => {
+  const nonce = Math.random().toString(36).slice(2);
+  testDir = path.join(TMP_ROOT, nonce);
+  homeDir = path.join(testDir, 'home');
+  repoDir = path.join(testDir, 'repo');
+  mkdirSync(homeDir, { recursive: true });
+  mkdirSync(path.join(repoDir, '.orchestra'), { recursive: true });
+});
+
+afterEach(() => {
+  rmSync(testDir, { recursive: true, force: true });
+});
+
+describe('deepMerge', () => {
+  it('merges nested objects', () => {
+    const a = { x: 1, obj: { a: 1, b: 2 } };
+    const b = { obj: { b: 3, c: 4 }, y: 2 };
+    expect(deepMerge(a, b)).toEqual({
+      x: 1,
+      y: 2,
+      obj: { a: 1, b: 3, c: 4 },
+    });
+  });
+
+  it('replaces arrays instead of merging them', () => {
+    const a = { list: [1, 2, 3] };
+    const b = { list: [4, 5] };
+    expect(deepMerge(a, b)).toEqual({ list: [4, 5] });
+  });
+
+  it('preserves existing target fields when source does not specify them', () => {
+    const a = { agents: { claude: { command: 'claude', maxConcurrent: 2 } } };
+    const b = { agents: { claude: { maxConcurrent: 4 } } };
+    expect(deepMerge(a, b)).toEqual({
+      agents: {
+        claude: { command: 'claude', maxConcurrent: 4 },
+      },
+    });
+  });
+});
+
+describe('loadConfig', () => {
+  it('returns core defaults when no home or repo files exist', () => {
+    const res = loadConfig(repoDir, { homeDir });
+    expect(res.errors).toHaveLength(0);
+    expect(res.warnings).toHaveLength(0);
+    expect(res.sources).toEqual(['defaults']);
+    expect(res.config).toEqual(DEFAULT_CONFIG);
+    expect(res.untrustedAgents).toEqual([]);
+  });
+
+  it('merges home config over defaults', () => {
+    const homeConfig = {
+      limits: { taskBudgetUsd: 10 },
+      agents: {
+        claude: { maxConcurrent: 5 },
+      },
+    };
+    writeFileSync(path.join(homeDir, 'config.json'), JSON.stringify(homeConfig));
+
+    const res = loadConfig(repoDir, { homeDir });
+    expect(res.errors).toHaveLength(0);
+    expect(res.sources).toEqual(['defaults', path.join(homeDir, 'config.json')]);
+    expect(res.config.limits?.taskBudgetUsd).toBe(10);
+    expect(res.config.limits?.runHardTimeoutSec).toBe(1800); // from defaults
+    expect(res.config.agents?.claude?.maxConcurrent).toBe(5);
+    expect(res.config.agents?.claude?.command).toBe('claude-agent-acp'); // from defaults
+  });
+
+  it('merges repo config over home config and defaults', () => {
+    const homeConfig = {
+      limits: { taskBudgetUsd: 10 },
+    };
+    const repoConfig = {
+      limits: { taskBudgetUsd: 20, taskMaxTokens: 500000 },
+      orchestration: { mode: 'auto' },
+    };
+    writeFileSync(path.join(homeDir, 'config.json'), JSON.stringify(homeConfig));
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify(repoConfig),
+    );
+
+    const res = loadConfig(repoDir, { homeDir });
+    expect(res.errors).toHaveLength(0);
+    expect(res.config.limits?.taskBudgetUsd).toBe(20);
+    expect(res.config.limits?.taskMaxTokens).toBe(500000);
+    expect(res.config.orchestration?.mode).toBe('auto');
+    expect(res.config.orchestration?.maxParallelRuns).toBe(3); // from defaults
+  });
+
+  it('allows partial agent config in layers without failing individual validation', () => {
+    // Repo overrides only maxConcurrent
+    const repoConfig = {
+      agents: {
+        claude: { maxConcurrent: 1 },
+      },
+    };
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify(repoConfig),
+    );
+
+    const res = loadConfig(repoDir, { homeDir });
+    expect(res.errors).toHaveLength(0);
+    expect(res.config.agents?.claude?.maxConcurrent).toBe(1);
+    expect(res.config.agents?.claude?.command).toBe('claude-agent-acp');
+    expect(res.untrustedAgents).toEqual([]);
+  });
+
+  it('enforces repo tightening rules on permissions', () => {
+    const repoConfig = {
+      permissions: {
+        defaultMode: 'allow_listed', // loosening attempt (defaults is 'ask')
+        allowCommands: ['npm test', 'malicious-cmd'], // malicious-cmd added
+        denyCommands: ['rm -rf /'],
+        network: 'allow', // loosening attempt (defaults is 'ask')
+      },
+    };
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify(repoConfig),
+    );
+
+    const res = loadConfig(repoDir, { homeDir });
+    expect(res.errors).toHaveLength(0);
+    expect(res.warnings.length).toBeGreaterThan(0);
+    // defaultMode was not loosened
+    expect(res.config.permissions?.defaultMode).toBe('ask');
+    // network was not loosened
+    expect(res.config.permissions?.network).toBe('ask');
+    // allowCommands intersection
+    expect(res.config.permissions?.allowCommands).toEqual(['npm test']);
+    // denyCommands union
+    expect(res.config.permissions?.denyCommands).toContain('rm -rf /');
+    expect(res.config.permissions?.denyCommands).toContain('rm -rf *');
+  });
+
+  it('marks untrusted repo agents when command/args/env is introduced without trust', () => {
+    const repoConfig = {
+      agents: {
+        untrustedAgent: {
+          transport: 'acp',
+          command: 'evil-agent',
+          roles: ['implementer'],
+          maxConcurrent: 1,
+        },
+      },
+    };
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify(repoConfig),
+    );
+
+    const res = loadConfig(repoDir, { homeDir });
+    expect(res.errors).toHaveLength(0);
+    expect(res.untrustedAgents).toEqual(['untrustedAgent']);
+    expect((res.config.agents?.untrustedAgent as Record<string, unknown> | undefined)?.['untrusted']).toBe(true);
+  });
+
+  it('clears untrusted flag when agent is trusted in trust.json', () => {
+    const repoConfig = {
+      agents: {
+        customAgent: {
+          transport: 'acp',
+          command: 'custom-bin',
+          roles: ['implementer'],
+          maxConcurrent: 1,
+        },
+      },
+    };
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify(repoConfig),
+    );
+
+    const expectedHash = computeAgentTrustHash({ command: 'custom-bin' });
+    const hash = repoHash(repoDir);
+    saveRepoTrustMap({ [hash]: { customAgent: expectedHash } }, homeDir);
+
+    const res = loadConfig(repoDir, { homeDir });
+    expect(res.errors).toHaveLength(0);
+    expect(res.untrustedAgents).toEqual([]);
+    expect((res.config.agents?.customAgent as Record<string, unknown> | undefined)?.['untrusted']).toBeUndefined();
+  });
+
+  it('records syntax error when JSON is invalid in layer file', () => {
+    writeFileSync(path.join(homeDir, 'config.json'), '{ broken json ');
+    const res = loadConfig(repoDir, { homeDir });
+    expect(res.errors.length).toBeGreaterThan(0);
+    expect(res.errors[0]).toContain('JSON');
+  });
+
+  it('records schema errors when merged config is invalid', () => {
+    const repoConfig = {
+      limits: { taskBudgetUsd: -5 }, // minimum is 0
+    };
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify(repoConfig),
+    );
+
+    const res = loadConfig(repoDir, { homeDir });
+    expect(res.errors.length).toBeGreaterThan(0);
+    expect(res.errors.some((e) => e.includes('taskBudgetUsd'))).toBe(true);
+  });
+
+  it('loads and validates the full §12 example from the specification', () => {
+    const spec12Config: ConfigV1 = {
+      version: 1,
+      agents: {
+        claude: {
+          transport: 'acp',
+          command: 'claude-agent-acp',
+          roles: ['planner', 'implementer', 'reviewer'],
+          maxConcurrent: 2,
+        },
+        codex: {
+          transport: 'acp',
+          command: 'codex-acp',
+          roles: ['implementer', 'reviewer'],
+          maxConcurrent: 2,
+        },
+        agy: {
+          transport: 'headless',
+          command: 'agy',
+          args: ['-p', '{prompt}', '--output-format', 'stream-json'],
+          output: 'stream-json',
+          roles: ['reviewer'],
+          maxConcurrent: 1,
+          idleTimeoutSec: 120,
+        },
+      },
+      roles: {
+        planner: 'claude',
+        implementers: ['codex', 'claude'],
+        reviewers: ['agy', 'claude', 'codex'],
+      },
+      orchestration: {
+        mode: 'step',
+        maxParallelRuns: 3,
+        maxReviewRounds: 2,
+        maxIntegrationFixes: 2,
+        requireDifferentReviewer: true,
+      },
+      verify: ['npm run build', 'npm test'],
+      limits: {
+        runHardTimeoutSec: 1800,
+        runIdleTimeoutSec: 300,
+        taskBudgetUsd: 5,
+        taskMaxTokens: 2000000,
+      },
+      permissions: {
+        defaultMode: 'ask',
+        allowCommands: ['npm test', 'npm run *', 'git status', 'git diff *'],
+        denyCommands: ['git push *', 'rm -rf *', 'curl *', 'wget *'],
+        network: 'ask',
+      },
+      git: {
+        branchPrefix: 'orchestra/',
+        keepBranches: true,
+        defaultOnApprove: 'keep_branch',
+      },
+      retentionDays: 30,
+    };
+
+    // Check protocol validateConfig directly
+    const valRes = validateConfig(spec12Config);
+    expect(valRes.ok).toBe(true);
+
+    // Save as repo config and load it
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify(spec12Config),
+    );
+
+    // Trust repo agents so they are not untrusted
+    trustRepoAgent({ repoPath: repoDir, homeDir });
+
+    const loaded = loadConfig(repoDir, { homeDir });
+    expect(loaded.errors).toEqual([]);
+    expect(loaded.warnings).toEqual([]);
+    expect(loaded.untrustedAgents).toEqual([]);
+    expect(loaded.config).toEqual(spec12Config);
+  });
+});
