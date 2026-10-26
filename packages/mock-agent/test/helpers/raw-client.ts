@@ -24,7 +24,8 @@ export class RawClient {
     this.child = child;
     lines(child.stdout!, (line) => this.onMessage(JSON.parse(line) as Json));
     lines(child.stderr!, (line) => this.stderrLines.push(line));
-    this.exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal })));
+    // 'close' (not 'exit') fires after stdout/stderr are drained, so buffers are complete once this resolves.
+    this.exited = new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal })));
   }
 
   // `scenario` is a name under packages/mock-agent/scenarios, an absolute path, or an inline scenario object.
