@@ -48,6 +48,12 @@ export type TerminalRequest = {
   args: string[];
   /** Real path inside the worktree (already checked). */
   cwd: string;
+  /**
+   * Environment entries the agent asked for, as given (empty when none). They are merged over core's
+   * env for the spawned process only; the command itself is always resolved with core's PATH.
+   * Keys such as PATH, NODE_OPTIONS or GIT_CONFIG_PARAMETERS can change what an allowed command does.
+   */
+  env: Record<string, string>;
 };
 
 /**

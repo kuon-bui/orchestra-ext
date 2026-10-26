@@ -33,3 +33,20 @@ export function killTree(pid: number, platform: NodeJS.Platform = process.platfo
   }
   return Promise.resolve();
 }
+
+/**
+ * Kills what is left of the process group led by `pid` after the leader itself has exited (POSIX
+ * only; the pid alone is never signalled, since it may have been reused). On Windows this is a
+ * no-op: `taskkill /T` cannot find descendants once their parent is gone (that would need a Job
+ * Object). Never throws.
+ */
+export function killOrphanedGroup(pid: number, platform: NodeJS.Platform = process.platform): Promise<void> {
+  if (platform !== 'win32') {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      // ESRCH: nothing left in the group.
+    }
+  }
+  return Promise.resolve();
+}

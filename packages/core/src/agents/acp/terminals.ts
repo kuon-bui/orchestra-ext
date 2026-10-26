@@ -8,7 +8,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 import type { AgentEvent } from '@orchestra/protocol';
 import { ensureInside, PathOutsideRootError } from '../../util/path-guard.ts';
-import { killTree } from '../../util/process-tree.ts';
+import { killOrphanedGroup, killTree } from '../../util/process-tree.ts';
 import { CommandResolutionError, resolveCommand } from '../../util/which.ts';
 import type { PolicyVerdict, TerminalRequest } from '../types.ts';
 
@@ -80,9 +80,11 @@ export class TerminalManager {
       throw e;
     }
     const args = params.args ?? [];
+    const requestEnv: Record<string, string> = {};
+    for (const v of params.env ?? []) requestEnv[v.name] = v.value;
     let verdict: PolicyVerdict;
     try {
-      verdict = await this.options.onTerminal({ command: params.command, args, cwd });
+      verdict = await this.options.onTerminal({ command: params.command, args, cwd, env: { ...requestEnv } });
     } catch {
       verdict = 'deny';
     }
@@ -90,11 +92,12 @@ export class TerminalManager {
       throw RequestError.invalidRequest(undefined, `command denied by policy: ${params.command}`);
     }
 
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const v of params.env ?? []) env[v.name] = v.value;
+    // Resolved with core's own PATH/PATHEXT: an agent-supplied PATH must not choose which binary an
+    // approved command name runs. The request env only reaches the spawned process.
+    const env: NodeJS.ProcessEnv = { ...process.env, ...requestEnv };
     let resolved;
     try {
-      resolved = resolveCommand(params.command, args, { env, cwd, platform });
+      resolved = resolveCommand(params.command, args, { env: process.env, cwd, platform });
     } catch (e) {
       if (e instanceof CommandResolutionError) throw RequestError.invalidParams(undefined, e.message);
       throw e;
@@ -175,9 +178,14 @@ export class TerminalManager {
   }
 
   private async stop(t: Terminal): Promise<void> {
-    if (t.status !== undefined || t.child.pid === undefined) return;
-    await killTree(t.child.pid, this.options.platform);
-    await t.exited;
+    const pid = t.child.pid;
+    if (pid === undefined) return;
+    if (t.status === undefined) {
+      await killTree(pid, this.options.platform);
+      await t.exited;
+    }
+    // A command that already exited may have left descendants behind (POSIX only, see helper).
+    await killOrphanedGroup(pid, this.options.platform);
   }
 
   private get(terminalId: string): Terminal {

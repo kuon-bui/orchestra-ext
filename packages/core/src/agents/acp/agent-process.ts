@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { Readable, Writable } from 'node:stream';
-import { killTree } from '../../util/process-tree.ts';
+import { killOrphanedGroup, killTree } from '../../util/process-tree.ts';
 import type { ResolvedCommand } from '../../util/which.ts';
 
 export type ExitInfo = { exitCode: number | null; signal: string | null };
@@ -85,10 +85,15 @@ export class AgentProcess {
     return [...this.tail];
   }
 
-  /** Kills the whole tree if still running and waits until it is gone. */
+  /**
+   * Kills the whole tree and waits until the agent is gone. If the agent already exited, its
+   * leftover descendants are still killed on POSIX (process group); see `killOrphanedGroup`.
+   */
   async kill(): Promise<ExitInfo> {
     if (this.alive) await killTree(this.pid, this.platform);
-    return this.ended;
+    const info = await this.ended;
+    await killOrphanedGroup(this.pid, this.platform);
+    return info;
   }
 
   private captureStderr(onStderr: ((line: string) => void) | undefined): void {

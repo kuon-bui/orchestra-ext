@@ -271,7 +271,7 @@ describe('terminal/*', () => {
     const { events, error } = await run(session);
     expect(error).toBeUndefined();
     expect(hooks.terminals).toEqual([
-      { command: process.execPath, args: ['-e', script], cwd: worktree.path },
+      { command: process.execPath, args: ['-e', script], cwd: worktree.path, env: {} },
     ]);
     expect(readFileSync(path.join(worktree.path, 'term-out.txt'), 'utf8')).toBe(worktree.path);
     const terminalEvents = events.filter((e) => e.kind === 'terminal');
