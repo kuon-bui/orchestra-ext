@@ -1,0 +1,354 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createTempRepo, type TempRepo } from '../../test/helpers/temp-repo.ts';
+import { GitError } from './git.ts';
+import { WORKTREE_EXCLUDES, WorkspaceManager } from './workspace-manager.ts';
+
+let repo: TempRepo;
+let dataDir: string;
+let wm: WorkspaceManager;
+
+function setup(name?: string): void {
+  repo = createTempRepo({ name });
+  dataDir = path.join(path.dirname(repo.path), 'data dir');
+  wm = new WorkspaceManager({ repoPath: repo.path, dataDir, sleep: async () => {} });
+}
+
+beforeEach(() => setup());
+
+afterEach(() => {
+  repo.cleanup();
+});
+
+async function worktree(key: string, branch = `orchestra/T1-${key}`): Promise<string> {
+  return wm.createWorktree({ taskId: 'T1', key, branch, startPoint: 'main' });
+}
+
+function write(dir: string, rel: string, content: string): void {
+  writeFileSync(path.join(dir, rel), content);
+}
+
+describe('branches', () => {
+  it('reports HEAD, creates and deletes branches', async () => {
+    const head = await wm.headCommit();
+    expect(head).toBe(repo.git(['rev-parse', 'HEAD']));
+    expect(await wm.branchExists('feature')).toBe(false);
+    await wm.createBranch('feature', head);
+    expect(await wm.branchExists('feature')).toBe(true);
+    await wm.deleteBranch('feature');
+    expect(await wm.branchExists('feature')).toBe(false);
+  });
+
+  it('rejects creating a branch that exists', async () => {
+    await wm.createBranch('feature', 'main');
+    await expect(wm.createBranch('feature', 'main')).rejects.toBeInstanceOf(GitError);
+  });
+});
+
+describe('worktrees', () => {
+  it('creates a worktree under dataDir/worktrees/<task>/<key> and its branch', async () => {
+    const dir = await worktree('k1');
+    expect(dir).toBe(path.resolve(dataDir, 'worktrees', 'T1', 'k1'));
+    expect(existsSync(path.join(dir, 'README.md'))).toBe(true);
+    expect(repo.git(['branch', '--show-current'], dir)).toBe('orchestra/T1-k1');
+    expect(repo.git(['rev-parse', 'HEAD'], dir)).toBe(await wm.headCommit());
+  });
+
+  it('allows the plan and integration keys', async () => {
+    expect(await worktree('plan')).toBe(path.resolve(dataDir, 'worktrees', 'T1', 'plan'));
+    expect(await worktree('integration')).toBe(path.resolve(dataDir, 'worktrees', 'T1', 'integration'));
+  });
+
+  it('reuses an existing branch and ignores startPoint', async () => {
+    repo.write('later.txt', 'x');
+    repo.git(['add', '-A']);
+    repo.git(['commit', '-q', '-m', 'later']);
+    await wm.createBranch('existing', 'HEAD~1');
+    const dir = await wm.createWorktree({ taskId: 'T1', key: 'k1', branch: 'existing', startPoint: 'main' });
+    expect(existsSync(path.join(dir, 'later.txt'))).toBe(false);
+  });
+
+  it('rejects keys and task ids that could escape the worktree root', async () => {
+    for (const key of ['..', '../x', 'a/b', 'a\\b', '', '.hidden']) {
+      await expect(wm.createWorktree({ taskId: 'T1', key, branch: 'b', startPoint: 'main' })).rejects.toThrow(
+        /invalid key/,
+      );
+    }
+    await expect(
+      wm.createWorktree({ taskId: '../T', key: 'k', branch: 'b', startPoint: 'main' }),
+    ).rejects.toThrow(/invalid taskId/);
+  });
+
+  it('commits, diffs and removes a worktree', async () => {
+    const base = await wm.headCommit();
+    const dir = await worktree('k1');
+    write(dir, 'new.txt', 'hello\n');
+    write(dir, 'README.md', '# changed\n');
+
+    const sha = await wm.commitAll(dir, '[orchestra] k1: demo (mock)');
+    expect(sha).toBe(repo.git(['rev-parse', 'orchestra/T1-k1']));
+    expect(repo.git(['log', '-1', '--format=%an <%ae>|%s'], dir)).toBe(
+      'Orchestra <orchestra@localhost>|[orchestra] k1: demo (mock)',
+    );
+
+    const patch = await wm.diff(base, 'orchestra/T1-k1');
+    expect(patch).toContain('+++ b/new.txt');
+    expect(patch).toContain('+# changed');
+    expect(await wm.diffNameStatus(base, 'orchestra/T1-k1')).toEqual([
+      { status: 'M', path: 'README.md' },
+      { status: 'A', path: 'new.txt' },
+    ]);
+    expect(await wm.diff(base, 'orchestra/T1-k1', { cwd: dir })).toBe(patch);
+
+    await wm.removeWorktree(dir);
+    expect(existsSync(dir)).toBe(false);
+    expect(repo.git(['worktree', 'list', '--porcelain'])).not.toContain('k1');
+    expect(await wm.branchExists('orchestra/T1-k1')).toBe(true);
+  });
+
+  it('returns null when there is nothing to commit', async () => {
+    const dir = await worktree('k1');
+    const before = repo.git(['rev-parse', 'HEAD'], dir);
+    expect(await wm.commitAll(dir, 'noop')).toBeNull();
+    expect(repo.git(['rev-parse', 'HEAD'], dir)).toBe(before);
+  });
+
+  it('commits regardless of the user git identity and signing config', async () => {
+    repo.git(['config', 'user.useConfigOnly', 'true']);
+    repo.git(['config', '--unset', 'user.name']);
+    repo.git(['config', '--unset', 'user.email']);
+    repo.git(['config', 'commit.gpgsign', 'true']);
+    const dir = await worktree('k1');
+    write(dir, 'a.txt', 'a');
+    expect(await wm.commitAll(dir, 'msg')).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it('removes a dirty worktree only with force', async () => {
+    const dir = await worktree('k1');
+    write(dir, 'dirty.txt', 'x');
+    await expect(wm.removeWorktree(dir)).rejects.toBeInstanceOf(GitError);
+    expect(existsSync(dir)).toBe(true);
+    await wm.removeWorktree(dir, { force: true });
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it('removes a worktree that holds only excluded Orchestra files without force', async () => {
+    const dir = await worktree('k1');
+    for (const name of WORKTREE_EXCLUDES) write(dir, name, 'x');
+    await wm.removeWorktree(dir);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it('prunes registrations whose directory vanished', async () => {
+    const dir = await worktree('k1');
+    const { rmSync } = await import('node:fs');
+    rmSync(dir, { recursive: true, force: true });
+    expect(repo.git(['worktree', 'list', '--porcelain'])).toContain('k1');
+    await wm.pruneWorktrees();
+    expect(repo.git(['worktree', 'list', '--porcelain'])).not.toContain('k1');
+  });
+
+  it('works when the repo and data dir paths contain spaces', async () => {
+    repo.cleanup();
+    setup('my repo');
+    const base = await wm.headCommit();
+    const dir = await worktree('k1');
+    expect(dir).toContain('data dir');
+    write(dir, 'file with space.txt', 'x');
+    await wm.commitAll(dir, 'spaces');
+    expect(await wm.diffNameStatus(base, 'orchestra/T1-k1')).toEqual([
+      { status: 'A', path: 'file with space.txt' },
+    ]);
+    await wm.removeWorktree(dir);
+  });
+
+  it('reports non-ASCII paths verbatim', async () => {
+    const base = await wm.headCommit();
+    const dir = await worktree('k1');
+    write(dir, 'tệp-é.txt', 'x');
+    await wm.commitAll(dir, 'unicode');
+    expect(await wm.diffNameStatus(base, 'orchestra/T1-k1')).toEqual([{ status: 'A', path: 'tệp-é.txt' }]);
+  });
+});
+
+describe('excluded files', () => {
+  it('never commits the Orchestra files', async () => {
+    const dir = await worktree('k1');
+    for (const name of WORKTREE_EXCLUDES) write(dir, name, 'secret');
+    expect(await wm.commitAll(dir, 'only excluded')).toBeNull();
+
+    write(dir, 'real.txt', 'real');
+    await wm.commitAll(dir, 'real');
+    const tracked = repo.git(['ls-tree', '-r', '--name-only', 'orchestra/T1-k1']).split('\n');
+    expect(tracked).toContain('real.txt');
+    for (const name of WORKTREE_EXCLUDES) expect(tracked).not.toContain(name);
+  });
+
+  it('writes each name once even across several worktrees', async () => {
+    await worktree('k1');
+    await worktree('k2');
+    const exclude = readFileSync(path.join(repo.path, '.git', 'info', 'exclude'), 'utf8');
+    for (const name of WORKTREE_EXCLUDES) {
+      expect(exclude.split(/\r?\n/).filter((line) => line === name)).toHaveLength(1);
+    }
+  });
+
+  it('keeps the user exclude entries and fixes a missing trailing newline', async () => {
+    const excludeFile = path.join(repo.path, '.git', 'info', 'exclude');
+    writeFileSync(excludeFile, '*.log');
+    await worktree('k1');
+    const lines = readFileSync(excludeFile, 'utf8').split('\n');
+    expect(lines).toContain('*.log');
+    expect(lines).toContain('ORCHESTRA_TASK.md');
+  });
+
+  it('resolves info/exclude of a linked worktree to the repo-wide file', async () => {
+    const dir = await worktree('k1');
+    const raw = repo.git(['rev-parse', '--git-path', 'info/exclude'], dir);
+    expect(path.resolve(dir, raw).toLowerCase()).toBe(
+      path.join(repo.path, '.git', 'info', 'exclude').toLowerCase(),
+    );
+  });
+});
+
+describe('merging', () => {
+  async function branchWith(key: string, file: string, content: string): Promise<string> {
+    const dir = await worktree(key);
+    write(dir, file, content);
+    await wm.commitAll(dir, `work ${key}`);
+    return `orchestra/T1-${key}`;
+  }
+
+  it('reports a clean merge with the resulting tree', async () => {
+    const integration = 'orchestra/T1';
+    await wm.createBranch(integration, 'main');
+    const source = await branchWith('k1', 'a.txt', 'a');
+    const result = await wm.checkMerge(integration, source);
+    expect(result.clean).toBe(true);
+    if (result.clean) expect(result.tree).toBe(repo.git(['rev-parse', `${source}^{tree}`]));
+  });
+
+  it('lists conflicting paths', async () => {
+    const integration = await branchWith('int', 'a.txt', 'one\n');
+    const source = await branchWith('k1', 'a.txt', 'two\n');
+    await branchWith('k2', 'b.txt', 'fine\n');
+    const result = await wm.checkMerge(integration, source);
+    expect(result).toEqual({ clean: false, conflicts: ['a.txt'] });
+  });
+
+  it('lists conflicting paths with spaces and non-ASCII characters', async () => {
+    const integration = await branchWith('int', 'sp ace é.txt', 'one\n');
+    const source = await branchWith('k1', 'sp ace é.txt', 'two\n');
+    expect(await wm.checkMerge(integration, source)).toEqual({ clean: false, conflicts: ['sp ace é.txt'] });
+  });
+
+  it('throws on an unknown ref instead of reporting a conflict', async () => {
+    await expect(wm.checkMerge('main', 'no-such-branch')).rejects.toBeInstanceOf(GitError);
+  });
+
+  it('mergeNoFf creates a merge commit with two parents', async () => {
+    const integration = await worktree('integration', 'orchestra/T1');
+    const source = await branchWith('k1', 'a.txt', 'a');
+    const before = repo.git(['rev-parse', 'HEAD'], integration);
+
+    const sha = await wm.mergeNoFf(integration, source, '[orchestra] merge k1');
+    expect(repo.git(['rev-parse', 'HEAD'], integration)).toBe(sha);
+    expect(repo.git(['rev-list', '--parents', '-n', '1', sha]).split(' ')).toEqual([
+      sha,
+      before,
+      repo.git(['rev-parse', source]),
+    ]);
+    expect(repo.git(['log', '-1', '--format=%s|%an', sha])).toBe('[orchestra] merge k1|Orchestra');
+    expect(existsSync(path.join(integration, 'a.txt'))).toBe(true);
+  });
+
+  it('mergeNoFf aborts and rethrows on conflict, leaving the worktree clean', async () => {
+    const integration = await worktree('integration', 'orchestra/T1');
+    write(integration, 'a.txt', 'one\n');
+    await wm.commitAll(integration, 'int');
+    const source = await branchWith('k1', 'a.txt', 'two\n');
+    const before = repo.git(['rev-parse', 'HEAD'], integration);
+
+    await expect(wm.mergeNoFf(integration, source, 'merge')).rejects.toBeInstanceOf(GitError);
+    expect(repo.git(['rev-parse', 'HEAD'], integration)).toBe(before);
+    expect(repo.git(['status', '--porcelain'], integration)).toBe('');
+  });
+});
+
+describe('readFileAtRef', () => {
+  it('reads a file at a ref, including nested and spaced paths', async () => {
+    repo.write('docs/my file.md', 'nested\n');
+    repo.git(['add', '-A']);
+    repo.git(['commit', '-q', '-m', 'docs']);
+    expect(await wm.readFileAtRef('main', 'docs/my file.md')).toBe('nested\n');
+    expect(await wm.readFileAtRef('main', 'docs\\my file.md')).toBe('nested\n');
+    expect(await wm.readFileAtRef('main~1', 'README.md')).toBe('# temp repo\n');
+    await expect(wm.readFileAtRef('main~1', 'docs/my file.md')).rejects.toBeInstanceOf(GitError);
+  });
+});
+
+describe('stashUncommitted', () => {
+  it('stashes tracked and untracked changes but not the excluded files', async () => {
+    const dir = await worktree('k1');
+    write(dir, 'README.md', '# edited\n');
+    write(dir, 'untracked.txt', 'u');
+    write(dir, 'ORCHESTRA_RESULT.json', '{}');
+
+    const sha = await wm.stashUncommitted(dir, 'orchestra: run crashed');
+    expect(sha).toBe(repo.git(['rev-parse', 'refs/stash']));
+    expect(repo.git(['stash', 'list'], dir)).toContain('orchestra: run crashed');
+    expect(existsSync(path.join(dir, 'untracked.txt'))).toBe(false);
+    expect(readFileSync(path.join(dir, 'README.md'), 'utf8')).toBe('# temp repo\n');
+    expect(existsSync(path.join(dir, 'ORCHESTRA_RESULT.json'))).toBe(true);
+  });
+
+  it('returns null for a clean worktree', async () => {
+    const dir = await worktree('k1');
+    expect(await wm.stashUncommitted(dir, 'nothing')).toBeNull();
+    expect(repo.git(['stash', 'list'])).toBe('');
+  });
+
+  it('returns null for a clean worktree even when an older stash exists', async () => {
+    const dir = await worktree('k1');
+    write(dir, 'x.txt', 'x');
+    expect(await wm.stashUncommitted(dir, 'first')).not.toBeNull();
+    expect(await wm.stashUncommitted(dir, 'second')).toBeNull();
+  });
+});
+
+describe('main repo snapshot', () => {
+  it('is unchanged while work happens only in worktrees', async () => {
+    const before = await wm.statusSnapshot();
+    const dir = await worktree('k1');
+    write(dir, 'a.txt', 'a');
+    await wm.commitAll(dir, 'in worktree');
+    expect(await wm.mainRepoUnchanged(before)).toBe(true);
+  });
+
+  it('detects a modified tracked file', async () => {
+    const before = await wm.statusSnapshot();
+    expect(before.status).toBe('');
+    writeFileSync(path.join(repo.path, 'README.md'), 'tampered\n');
+    expect(await wm.mainRepoUnchanged(before)).toBe(false);
+  });
+
+  it('detects a new untracked file and a moved HEAD', async () => {
+    const before = await wm.statusSnapshot();
+    repo.write('new.txt', 'n');
+    expect(await wm.mainRepoUnchanged(before)).toBe(false);
+    repo.git(['add', '-A']);
+    repo.git(['commit', '-q', '-m', 'move']);
+    const after = await wm.statusSnapshot();
+    expect(after.head).not.toBe(before.head);
+    expect(after.status).toBe('');
+  });
+
+  it('returns an empty head for a repo without commits', async () => {
+    repo.cleanup();
+    repo = createTempRepo();
+    repo.git(['update-ref', '-d', 'refs/heads/main']);
+    wm = new WorkspaceManager({ repoPath: repo.path, dataDir, sleep: async () => {} });
+    expect((await wm.statusSnapshot()).head).toBe('');
+  });
+});
