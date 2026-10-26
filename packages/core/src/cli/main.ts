@@ -1,3 +1,4 @@
-import { CORE_VERSION, PROTOCOL_VERSION } from '../index.ts';
+import { runCli } from './cli.ts';
+import { processIo } from './io.ts';
 
-console.log(JSON.stringify({ core: CORE_VERSION, protocol: PROTOCOL_VERSION }));
+process.exitCode = await runCli(process.argv.slice(2), processIo);
