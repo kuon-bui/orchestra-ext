@@ -1,0 +1,93 @@
+// Builds dist/sea/orchestra-core(.exe): esbuild bundle -> Node SEA blob injected into a copy of this `node`.
+// Uses Node's own `--build-sea` (no postject), so the node that runs this script is the node that ships.
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { readMigrations } from '../packages/core/src/store/migrate.ts';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const outDir = path.join(root, 'dist', 'sea');
+const bundle = path.join(outDir, 'orchestra-core.js');
+const configFile = path.join(outDir, 'sea-config.json');
+const exe = path.join(outDir, process.platform === 'win32' ? 'orchestra-core.exe' : 'orchestra-core');
+
+rmSync(outDir, { recursive: true, force: true });
+mkdirSync(outDir, { recursive: true });
+
+await build({
+  entryPoints: [path.join(root, 'packages', 'core', 'src', 'cli', 'main.ts')],
+  outfile: bundle,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node24',
+  logLevel: 'warning',
+  // Dev-only built-in agent: `run-once --agent mock` is not available in the binary (use --agent-command).
+  external: ['@orchestra/mock-agent'],
+  define: {
+    __ORCHESTRA_MIGRATIONS__: JSON.stringify(
+      readMigrations(path.join(root, 'packages', 'core', 'src', 'store', 'migrations')),
+    ),
+  },
+  // Bundled CommonJS dependencies may call require() on builtins; ESM output has no `require`.
+  banner: {
+    js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+  },
+});
+
+/** The binary Node copies must be unsigned on macOS (and may be signed on Windows) or injection corrupts it. */
+function unsignedNode() {
+  if (process.platform === 'darwin') {
+    const copy = path.join(outDir, 'node-unsigned');
+    copyFileSync(process.execPath, copy);
+    execFileSync('codesign', ['--remove-signature', copy], { stdio: 'inherit' });
+    return copy;
+  }
+  if (process.platform === 'win32') {
+    const probe = spawnSync('signtool', ['/?'], { stdio: 'ignore' });
+    if (probe.error) {
+      console.warn('build-sea: signtool not found, skipping signature removal (not required for the spike)');
+      return undefined;
+    }
+    const copy = path.join(outDir, 'node-unsigned.exe');
+    copyFileSync(process.execPath, copy);
+    const res = spawnSync('signtool', ['remove', '/s', copy], { stdio: 'inherit' });
+    if (res.status !== 0) {
+      console.warn('build-sea: signtool remove failed, continuing with the original node.exe');
+      rmSync(copy, { force: true });
+      return undefined;
+    }
+    return copy;
+  }
+  return undefined;
+}
+
+const executable = unsignedNode();
+writeFileSync(
+  configFile,
+  JSON.stringify(
+    {
+      main: bundle,
+      mainFormat: 'module',
+      output: exe,
+      ...(executable ? { executable } : {}),
+      disableExperimentalSEAWarning: true,
+    },
+    null,
+    2,
+  ),
+);
+
+execFileSync(process.execPath, ['--build-sea', configFile], { stdio: 'inherit' });
+if (executable) rmSync(executable, { force: true });
+
+if (process.platform === 'darwin') {
+  execFileSync('codesign', ['--sign', '-', exe], { stdio: 'inherit' });
+}
+
+const mb = (file) => (statSync(file).size / 1024 / 1024).toFixed(1);
+console.log(
+  `build-sea: ${path.relative(root, exe)} ${mb(exe)} MB (bundle ${mb(bundle)} MB, node ${process.version})`,
+);

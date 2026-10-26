@@ -103,8 +103,16 @@ async function agentConfigFor(args: RunOnceArgs): Promise<AgentConfig> {
   }
   if (args.agent === 'mock') {
     // A dev dependency: only this test-only built-in needs it, so it is loaded on demand.
-    const { MOCK_AGENT_MAIN } = await import('@orchestra/mock-agent');
-    return { ...base, id: 'mock', command: process.execPath, args: [MOCK_AGENT_MAIN] };
+    let mockMain: string;
+    try {
+      mockMain = (await import('@orchestra/mock-agent')).MOCK_AGENT_MAIN;
+    } catch {
+      // The single executable does not bundle the mock agent.
+      throw new UsageError(
+        '--agent mock is not available in this build; use --agent-command <cmd> --agent-arg <a>',
+      );
+    }
+    return { ...base, id: 'mock', command: process.execPath, args: [mockMain] };
   }
   const known = builtinAgents().find((a) => a.id === args.agent);
   if (!known) throw new UsageError(`unknown agent "${args.agent}" (known: claude, codex)`);

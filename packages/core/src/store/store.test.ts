@@ -2,10 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { PlanRecord, RunRecord } from '@orchestra/protocol';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { newId } from '../util/ids.ts';
 import { openDb } from './db.ts';
-import { currentVersion, migrate } from './migrate.ts';
+import { currentVersion, migrate, readMigrations } from './migrate.ts';
 import { openStore, type Store, type SubtaskRow, type TaskRow } from './index.ts';
 
 let tmp: string;
@@ -102,6 +102,44 @@ describe('migrate', () => {
     const db = openDb(path.join(tmp, 'm.db'));
     try {
       expect(() => migrate(db, dir)).toThrow(/without gaps/);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('readMigrations', () => {
+  it('returns the sql of each NNN_*.sql file in version order and ignores other files', () => {
+    const dir = path.join(tmp, 'migrations');
+    mkdirSync(dir);
+    writeFileSync(path.join(dir, '002_b.sql'), 'SELECT 2;');
+    writeFileSync(path.join(dir, '001_a.sql'), 'SELECT 1;');
+    writeFileSync(path.join(dir, 'notes.txt'), 'ignored');
+    expect(readMigrations(dir)).toEqual([
+      { version: 1, sql: 'SELECT 1;' },
+      { version: 2, sql: 'SELECT 2;' },
+    ]);
+  });
+
+  it('is what the built-in migrations amount to (the single executable embeds exactly this list)', () => {
+    const builtin = readMigrations(path.join(import.meta.dirname, 'migrations'));
+    expect(builtin.length).toBeGreaterThan(0);
+    expect(builtin[0]?.sql).toContain('CREATE TABLE');
+  });
+});
+
+describe('migrate with embedded migrations', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('uses __ORCHESTRA_MIGRATIONS__ instead of the migrations directory when it is defined', () => {
+    vi.stubGlobal('__ORCHESTRA_MIGRATIONS__', [{ version: 1, sql: 'CREATE TABLE embedded (x INTEGER);' }]);
+    const db = openDb(path.join(tmp, 'm.db'));
+    try {
+      expect(migrate(db)).toBe(1);
+      const names = db.sqlite.prepare("SELECT name FROM sqlite_master WHERE name = 'embedded'").all();
+      expect(names).toHaveLength(1);
     } finally {
       db.close();
     }

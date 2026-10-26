@@ -11,10 +11,12 @@
     "test": "vitest run",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "core": "node packages/core/src/cli/main.ts"
+    "core": "node packages/core/src/cli/main.ts",
+    "build:sea": "node scripts/build-sea.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
+    "esbuild": "0.28.2",
     "eslint": "^10.13.0",
     "prettier": "^3.9.10",
     "typescript": "^6.0.3",
