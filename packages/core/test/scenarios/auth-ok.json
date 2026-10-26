@@ -1,0 +1,4 @@
+{
+  "requireAuth": true,
+  "prompts": [[{ "say": "Authenticated." }]]
+}

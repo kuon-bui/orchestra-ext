@@ -41,12 +41,22 @@ importers:
 
   packages/core:
     dependencies:
+      '@agentclientprotocol/sdk':
+        specifier: 2.0.2
+        version: 2.0.2(zod@4.6.7)
       '@orchestra/protocol':
         specifier: workspace:*
         version: link:../protocol
       ulid:
         specifier: 3.0.2
         version: 3.0.2
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@orchestra/mock-agent':
+        specifier: workspace:*
+        version: link:../mock-agent
 
   packages/mock-agent:
     dependencies:
