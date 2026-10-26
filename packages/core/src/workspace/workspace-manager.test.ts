@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTempRepo, type TempRepo } from '../../test/helpers/temp-repo.ts';
-import { GitError } from './git.ts';
+import { GitCli, GitError, type GitResult, type GitRunOptions } from './git.ts';
 import { WORKTREE_EXCLUDES, WorkspaceManager } from './workspace-manager.ts';
 
 let repo: TempRepo;
@@ -350,5 +350,101 @@ describe('main repo snapshot', () => {
     repo.git(['update-ref', '-d', 'refs/heads/main']);
     wm = new WorkspaceManager({ repoPath: repo.path, dataDir, sleep: async () => {} });
     expect((await wm.statusSnapshot()).head).toBe('');
+  });
+});
+
+describe('user hooks', () => {
+  function installFailingHooks(): void {
+    for (const name of ['pre-commit', 'commit-msg', 'pre-merge-commit', 'post-checkout']) {
+      const file = path.join(repo.path, '.git', 'hooks', name);
+      writeFileSync(file, '#!/bin/sh\necho "hook $0 ran" >&2\nexit 1\n', { mode: 0o755 });
+    }
+  }
+
+  it('does not let failing user hooks break createWorktree, commitAll or mergeNoFf', async () => {
+    installFailingHooks();
+    // Precondition: the hooks really are live for a plain git invocation.
+    repo.write('probe.txt', 'p');
+    repo.git(['add', '-A']);
+    expect(() => repo.git(['commit', '-q', '-m', 'probe'])).toThrow();
+    repo.git(['reset', '-q']);
+    rmSync(path.join(repo.path, 'probe.txt'));
+
+    const integration = await worktree('integration', 'orchestra/T1');
+    const dir = await worktree('k1');
+    write(dir, 'a.txt', 'a');
+    const sha = await wm.commitAll(dir, 'with hooks');
+    expect(sha).toMatch(/^[0-9a-f]{40}$/);
+    const merged = await wm.mergeNoFf(integration, 'orchestra/T1-k1', 'merge with hooks');
+    expect(repo.git(['rev-parse', 'HEAD'], integration)).toBe(merged);
+  });
+
+  it('stashes despite failing hooks', async () => {
+    installFailingHooks();
+    const dir = await worktree('k1');
+    write(dir, 'u.txt', 'u');
+    expect(await wm.stashUncommitted(dir, 'crash')).not.toBeNull();
+  });
+});
+
+describe('removeWorktree safety', () => {
+  class FakeGit extends GitCli {
+    private readonly stderr: string;
+    constructor(cwd: string, stderr: string) {
+      super({ cwd });
+      this.stderr = stderr;
+    }
+    override async run(args: readonly string[], options: GitRunOptions = {}): Promise<GitResult> {
+      if (args[0] === 'worktree' && args[1] === 'remove')
+        return { stdout: '', stderr: this.stderr, code: 128 };
+      return super.run(args, options);
+    }
+  }
+
+  it('refuses to delete the main repo and leaves it intact', async () => {
+    await expect(wm.removeWorktree(repo.path, { force: true })).rejects.toBeInstanceOf(GitError);
+    expect(existsSync(path.join(repo.path, '.git'))).toBe(true);
+    expect(existsSync(path.join(repo.path, 'README.md'))).toBe(true);
+  });
+
+  it('refuses a path outside the worktrees root even when git reports a busy failure', async () => {
+    const outside = path.join(path.dirname(repo.path), 'outside');
+    mkdirSync(outside);
+    const busy = new WorkspaceManager({
+      repoPath: repo.path,
+      dataDir,
+      git: new FakeGit(repo.path, "error: failed to delete 'x': Permission denied"),
+    });
+    await expect(busy.removeWorktree(outside, { force: true })).rejects.toBeInstanceOf(GitError);
+    expect(existsSync(outside)).toBe(true);
+    // The worktrees root itself is not "inside" itself either.
+    mkdirSync(path.join(dataDir, 'worktrees'), { recursive: true });
+    await expect(
+      busy.removeWorktree(path.join(dataDir, 'worktrees'), { force: true }),
+    ).rejects.toBeInstanceOf(GitError);
+    expect(existsSync(path.join(dataDir, 'worktrees'))).toBe(true);
+  });
+
+  it('rethrows a non-busy failure for a worktree directory', async () => {
+    const dir = await worktree('k1');
+    const other = new WorkspaceManager({
+      repoPath: repo.path,
+      dataDir,
+      git: new FakeGit(repo.path, 'fatal: something unrelated'),
+    });
+    await expect(other.removeWorktree(dir, { force: true })).rejects.toBeInstanceOf(GitError);
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  it('falls back to deleting a worktree directory when the failure is a busy handle', async () => {
+    const dir = await worktree('k1');
+    const busy = new WorkspaceManager({
+      repoPath: repo.path,
+      dataDir,
+      git: new FakeGit(repo.path, "error: failed to delete '" + dir + "': Permission denied"),
+    });
+    await busy.removeWorktree(dir, { force: true });
+    expect(existsSync(dir)).toBe(false);
+    expect(repo.git(['worktree', 'list', '--porcelain'])).not.toContain('k1');
   });
 });

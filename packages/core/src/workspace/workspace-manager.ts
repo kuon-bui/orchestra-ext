@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { GitCli, GitError } from './git.ts';
 
@@ -19,6 +19,9 @@ const IDENTITY_ARGS = [
   'commit.gpgsign=false',
 ];
 
+// Windows keeps a handle on a directory an agent has just left; git then reports one of these.
+const BUSY_RE =
+  /permission denied|resource busy|used by another process|directory not empty|failed to delete/i;
 const OID_RE = /^[0-9a-f]{40,64}$/;
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
@@ -49,6 +52,21 @@ function assertSegment(label: string, value: string): void {
   if (!SAFE_SEGMENT.test(value) || value.includes('..')) {
     throw new Error(`invalid ${label} for a worktree path: ${JSON.stringify(value)}`);
   }
+}
+
+function realOrResolved(p: string): string {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+function isStrictlyInside(root: string, candidate: string): boolean {
+  const norm = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const rootReal = norm(realOrResolved(root));
+  const candReal = norm(realOrResolved(candidate));
+  return candReal.startsWith(rootReal + path.sep);
 }
 
 function splitNul(output: string): string[] {
@@ -93,9 +111,17 @@ export class WorkspaceManager {
     mkdirSync(path.dirname(worktree), { recursive: true });
 
     if (await this.branchExists(input.branch)) {
-      await this.git.run(['worktree', 'add', worktree, input.branch]);
+      await this.git.run([...this.hookArgs(), 'worktree', 'add', worktree, input.branch]);
     } else {
-      await this.git.run(['worktree', 'add', '-b', input.branch, worktree, input.startPoint]);
+      await this.git.run([
+        ...this.hookArgs(),
+        'worktree',
+        'add',
+        '-b',
+        input.branch,
+        worktree,
+        input.startPoint,
+      ]);
     }
     await this.excludeOrchestraFiles(worktree);
     return worktree;
@@ -109,7 +135,7 @@ export class WorkspaceManager {
     if (staged.code === 0) return null;
     if (staged.code !== 1)
       throw new Error(`git diff --cached failed (exit ${staged.code}): ${staged.stderr}`);
-    await this.git.run([...IDENTITY_ARGS, 'commit', '-m', message], { cwd: worktree });
+    await this.git.run([...IDENTITY_ARGS, ...this.hookArgs(), 'commit', '-m', message], { cwd: worktree });
     return this.git.text(['rev-parse', 'HEAD'], { cwd: worktree });
   }
 
@@ -160,9 +186,12 @@ export class WorkspaceManager {
   /** On failure (typically conflicts) the half-done merge is aborted before the error is rethrown. */
   async mergeNoFf(worktree: string, sourceBranch: string, message: string): Promise<string> {
     try {
-      await this.git.run([...IDENTITY_ARGS, 'merge', '--no-ff', '-m', message, sourceBranch], {
-        cwd: worktree,
-      });
+      await this.git.run(
+        [...IDENTITY_ARGS, ...this.hookArgs(), 'merge', '--no-ff', '-m', message, sourceBranch],
+        {
+          cwd: worktree,
+        },
+      );
     } catch (error) {
       await this.git.run(['merge', '--abort'], { cwd: worktree, allowFail: true });
       throw error;
@@ -183,8 +212,12 @@ export class WorkspaceManager {
     }
     const result = await this.git.run(args, { allowFail: true });
     if (result.code === 0) return;
-    // Windows can keep a handle on the directory (an agent that has just exited); fall back to
-    // deleting it ourselves and dropping the stale registration.
+    // Only a busy-handle failure on a directory we own may be deleted by hand; anything else (including
+    // git refusing to remove the main repo) must surface untouched.
+    const root = this.worktreesRoot();
+    if (!BUSY_RE.test(result.stderr) || !isStrictlyInside(root, worktree)) {
+      throw new GitError(args, this.repoPath, result.code, result.stderr);
+    }
     rmSync(worktree, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     await this.pruneWorktrees();
   }
@@ -199,9 +232,12 @@ export class WorkspaceManager {
    */
   async stashUncommitted(worktree: string, message: string): Promise<string | null> {
     const before = await this.stashTip(worktree);
-    await this.git.run([...IDENTITY_ARGS, 'stash', 'push', '--include-untracked', '-m', message], {
-      cwd: worktree,
-    });
+    await this.git.run(
+      [...IDENTITY_ARGS, ...this.hookArgs(), 'stash', 'push', '--include-untracked', '-m', message],
+      {
+        cwd: worktree,
+      },
+    );
     const after = await this.stashTip(worktree);
     return after === before ? null : after;
   }
@@ -217,6 +253,18 @@ export class WorkspaceManager {
   async mainRepoUnchanged(before: StatusSnapshot): Promise<boolean> {
     const now = await this.statusSnapshot();
     return now.head === before.head && now.status === before.status;
+  }
+
+  private worktreesRoot(): string {
+    return path.resolve(this.dataDir, 'worktrees');
+  }
+
+  // An empty hooks dir switches every user hook off (post-checkout included, which --no-verify cannot do)
+  // so Orchestra's own mutating git operations never depend on the user's hooks.
+  private hookArgs(): string[] {
+    const dir = path.join(this.dataDir, 'empty-hooks');
+    mkdirSync(dir, { recursive: true });
+    return ['-c', `core.hooksPath=${dir}`];
   }
 
   private async stashTip(cwd: string): Promise<string> {
