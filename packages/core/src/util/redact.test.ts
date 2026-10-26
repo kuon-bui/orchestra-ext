@@ -51,6 +51,18 @@ describe('redactSecrets', () => {
     expect(redactSecrets(text)).toBe(text);
   });
 
+  it('masks keys that follow a JSON escape in double-encoded text', () => {
+    const key = `sk-ant-api03-${a(40)}`;
+    const encoded = JSON.stringify({ text: `x\n${key}\t${key}\r\nBearer ${a(30)}` });
+    expect(encoded).toContain(`\\n${key}`);
+    const out = redactSecrets(encoded);
+    expect(out).not.toContain(key);
+    expect(out).toBe(
+      '{"text":"x\\n[REDACTED:anthropic]\\t[REDACTED:anthropic]\\r\\nBearer [REDACTED:bearer]"}',
+    );
+    expect(redactSecrets(`a\\u000a${key}`)).toBe('a\\u000a[REDACTED:anthropic]');
+  });
+
   it('does not match a key embedded in a longer identifier', () => {
     const text = `my_sk-${a(30)} xAKIAIOSFODNN7EXAMPLE AKIAIOSFODNN7EXAMPLE2`;
     expect(redactSecrets(text)).toBe(text);
@@ -86,6 +98,59 @@ describe('stringifyRedacted', () => {
       n: 1,
       key: '[REDACTED:private-key]',
     });
+  });
+
+  it('redacts object keys', () => {
+    const key = `sk-ant-${a(30)}`;
+    const json = stringifyRedacted({ [key]: 1, nested: { [`k ${key}`]: [{ [key]: 2 }] } });
+    expect(json).not.toContain(key);
+    expect(JSON.parse(json)).toEqual({
+      '[REDACTED:anthropic]': 1,
+      nested: { 'k [REDACTED:anthropic]': [{ '[REDACTED:anthropic]': 2 }] },
+    });
+  });
+
+  it('turns Buffers and Uint8Arrays into redacted text, or a placeholder for binary', () => {
+    const key = `sk-ant-${a(30)}`;
+    const json = stringifyRedacted({
+      buf: Buffer.from(`token=${key}`),
+      u8: new TextEncoder().encode(key),
+      bin: Buffer.from([0xff, 0xfe, 0x00, 0x80]),
+    });
+    expect(json).not.toContain(key);
+    expect(JSON.parse(json)).toEqual({
+      buf: 'token=[REDACTED:anthropic]',
+      u8: '[REDACTED:anthropic]',
+      bin: '[binary 4 bytes]',
+    });
+  });
+
+  it('turns Maps into plain objects with redacted keys and values', () => {
+    const key = `sk-ant-${a(30)}`;
+    const json = stringifyRedacted({
+      m: new Map<string, unknown>([
+        [key, `v ${key}`],
+        ['ok', new Map([['n', 1]])],
+      ]),
+    });
+    expect(json).not.toContain(key);
+    expect(JSON.parse(json)).toEqual({
+      m: { '[REDACTED:anthropic]': 'v [REDACTED:anthropic]', ok: { n: 1 } },
+    });
+  });
+
+  it('keeps JSON semantics for Dates, undefined, __proto__ keys and rejects cycles', () => {
+    const date = new Date(0);
+    expect(JSON.parse(stringifyRedacted({ d: date, u: undefined, n: null }))).toEqual({
+      d: date.toISOString(),
+      n: null,
+    });
+    expect(stringifyRedacted(JSON.parse('{"__proto__":{"x":1}}'))).toBe('{"__proto__":{"x":1}}');
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    expect(() => stringifyRedacted(cycle)).toThrow(TypeError);
+    const shared = { v: 1 };
+    expect(stringifyRedacted([shared, shared])).toBe('[{"v":1},{"v":1}]');
   });
 
   it('serialises Error instances', () => {
