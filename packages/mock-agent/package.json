@@ -7,6 +7,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@orchestra/protocol": "workspace:*"
+    "@agentclientprotocol/sdk": "2.0.2",
+    "@orchestra/protocol": "workspace:*",
+    "zod": "4.6.7"
   }
 }

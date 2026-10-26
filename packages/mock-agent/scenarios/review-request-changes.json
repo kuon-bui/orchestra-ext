@@ -1,0 +1,25 @@
+{
+  "prompts": [
+    [
+      { "say": "Reviewing the diff.", "channel": "thought" },
+      {
+        "result": {
+          "verdict": "request_changes",
+          "summary": "The output file is missing a trailing explanation.",
+          "issues": [
+            {
+              "severity": "major",
+              "path": "src/mock-output.txt",
+              "line": 1,
+              "message": "The greeting needs a comment explaining its purpose.",
+              "suggestion": "Add a header comment."
+            },
+            { "severity": "nit", "message": "Consider a more descriptive file name." }
+          ],
+          "acceptanceCheck": [{ "criterion": "src/mock-output.txt is documented", "met": false }]
+        }
+      },
+      { "say": "Changes requested." }
+    ]
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "prompts": [
+    [
+      { "say": "Reading the repository.", "channel": "thought" },
+      { "tool": { "title": "Read repository", "status": "completed" } },
+      {
+        "result": {
+          "summary": "Add a greeting module and wire it into the entry point.",
+          "assumptions": ["The repository has a src/ directory"],
+          "subtasks": [
+            {
+              "key": "S1",
+              "title": "Create greeting module",
+              "description": "Add src/greeting.txt with the greeting text.",
+              "paths": ["src/greeting.txt"],
+              "acceptance": ["src/greeting.txt exists"],
+              "dependsOn": [],
+              "size": "S"
+            },
+            {
+              "key": "S2",
+              "title": "Document the greeting",
+              "description": "Add docs/greeting.md describing the greeting.",
+              "paths": ["docs/greeting.md"],
+              "acceptance": ["docs/greeting.md exists"],
+              "dependsOn": ["S1"],
+              "size": "S"
+            }
+          ],
+          "verify": ["node --version"]
+        }
+      },
+      { "say": "Plan written to ORCHESTRA_RESULT.json." }
+    ]
+  ]
+}

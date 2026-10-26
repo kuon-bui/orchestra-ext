@@ -1,0 +1,3 @@
+{
+  "prompts": [[{ "say": "Here is my result." }, { "result": { "summary": 42, "unexpected": true } }]]
+}

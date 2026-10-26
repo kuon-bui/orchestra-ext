@@ -1,0 +1,21 @@
+{
+  "prompts": [
+    [
+      { "say": "Starting implementation.", "channel": "thought" },
+      { "tool": { "title": "Write src/mock-output.txt", "status": "completed" } },
+      {
+        "writeFile": { "path": "src/mock-output.txt", "content": "hello from mock-agent\n", "via": "direct" }
+      },
+      { "usage": { "inputTokens": 1200, "outputTokens": 300, "costUsd": 0.0123 } },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Created src/mock-output.txt.",
+          "changedFiles": ["src/mock-output.txt"],
+          "testsRun": []
+        }
+      },
+      { "say": "Implementation complete." }
+    ]
+  ]
+}

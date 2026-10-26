@@ -1,0 +1,10 @@
+{
+  "prompts": [
+    [
+      { "say": "I need permission to write a file." },
+      { "permission": { "tool": "Write src/guarded.txt" }, "onReject": "stop" },
+      { "writeFile": { "path": "src/guarded.txt", "content": "guarded\n", "via": "direct" } },
+      { "say": "Permission granted, file written." }
+    ]
+  ]
+}
