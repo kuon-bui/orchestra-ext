@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ConfigService } from './watch.ts';
@@ -143,6 +143,78 @@ describe('ConfigService', () => {
 
       expect(notifiedBudget).toBe(99);
       expect(service.get().config.limits?.taskBudgetUsd).toBe(99);
+    } finally {
+      service.close();
+    }
+  });
+
+  it('creates directory and attaches watcher when target directory does not exist yet', async () => {
+    const nonExistentHome = path.join(testDir, 'fresh-home');
+    const freshRepo = path.join(testDir, 'fresh-repo');
+    mkdirSync(freshRepo, { recursive: true });
+    // freshRepo has no .orchestra yet
+    expect(existsSync(path.join(freshRepo, '.orchestra'))).toBe(false);
+    expect(existsSync(nonExistentHome)).toBe(false);
+
+    const service = new ConfigService({
+      repoPath: freshRepo,
+      homeDir: nonExistentHome,
+      debounceMs: 50,
+    });
+
+    try {
+      // Directories should be created
+      expect(existsSync(nonExistentHome)).toBe(true);
+      expect(existsSync(path.join(freshRepo, '.orchestra'))).toBe(true);
+
+      let notified = false;
+      service.onChange(() => {
+        notified = true;
+      });
+
+      // Now create orchestra.config.json in the created .orchestra directory
+      writeFileSync(
+        path.join(freshRepo, '.orchestra', 'orchestra.config.json'),
+        JSON.stringify({ limits: { taskBudgetUsd: 77 } }),
+      );
+
+      await new Promise<void>((resolve) => {
+        const start = Date.now();
+        const check = () => {
+          if (notified || Date.now() - start > 2000) resolve();
+          else setTimeout(check, 25);
+        };
+        check();
+      });
+
+      expect(notified).toBe(true);
+      expect(service.get().config.limits?.taskBudgetUsd).toBe(77);
+    } finally {
+      service.close();
+    }
+  });
+
+  it('ignores changes to unrelated files in repo or .orchestra directory', async () => {
+    const service = new ConfigService({
+      repoPath: repoDir,
+      homeDir,
+      debounceMs: 50,
+    });
+
+    try {
+      let reloadCount = 0;
+      service.onChange(() => {
+        reloadCount++;
+      });
+
+      // Write unrelated file in repoDir
+      writeFileSync(path.join(repoDir, 'unrelated.txt'), 'hello');
+      // Write unrelated file in .orchestra
+      writeFileSync(path.join(repoDir, '.orchestra', 'unrelated.json'), '{}');
+
+      // Wait 150ms to ensure no debounce trigger
+      await new Promise((r) => setTimeout(r, 150));
+      expect(reloadCount).toBe(0);
     } finally {
       service.close();
     }

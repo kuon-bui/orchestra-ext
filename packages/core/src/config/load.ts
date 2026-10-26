@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { validateConfig } from '@orchestra/protocol';
-import type { ConfigV1 } from '@orchestra/protocol';
+import type { AgentRole, ConfigV1 } from '@orchestra/protocol';
+import type { AgentConfig } from '../agents/registry.ts';
+import { builtinAgents } from '../agents/registry.ts';
 import { orchestraHome } from '../util/paths.ts';
 import { DEFAULT_CONFIG } from './defaults.ts';
 import { tightenPermissions } from './tighten.ts';
@@ -130,12 +132,6 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
     const repoAgents = repoConfig['agents'] as Record<string, Record<string, unknown>>;
     const trustCheck = checkRepoTrust(repoPath, repoAgents, homeDir);
     untrustedAgents.push(...trustCheck.untrusted);
-    for (const id of trustCheck.untrusted) {
-      const agents = merged['agents'] as Record<string, Record<string, unknown>> | undefined;
-      if (agents?.[id]) {
-        agents[id]['untrusted'] = true;
-      }
-    }
   }
 
   return {
@@ -145,4 +141,33 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
     sources,
     untrustedAgents,
   };
+}
+
+/**
+ * Builds AgentConfig array for AgentRegistry from LoadedConfig.
+ * Sets untrusted: true for agents listed in loaded.untrustedAgents
+ * without mutating the underlying loaded.config.
+ */
+export function buildRegistryAgentConfigs(loaded: LoadedConfig): AgentConfig[] {
+  const result: AgentConfig[] = [];
+  const untrustedSet = new Set(loaded.untrustedAgents);
+  const builtins = builtinAgents();
+
+  for (const [id, agent] of Object.entries(loaded.config.agents ?? {})) {
+    if (agent.transport === 'acp') {
+      const builtin = builtins.find((b) => b.id === id);
+      result.push({
+        id,
+        transport: 'acp',
+        command: agent.command,
+        args: agent.args,
+        env: agent.env,
+        roles: (agent.roles as AgentRole[]) ?? ['implementer'],
+        maxConcurrent: agent.maxConcurrent ?? 1,
+        hint: builtin?.hint,
+        untrusted: untrustedSet.has(id),
+      });
+    }
+  }
+  return result;
 }

@@ -61,7 +61,14 @@ export async function runTrust(argv: string[], io: CliIo): Promise<number> {
   const homeDir = values.home ? path.resolve(values.home) : undefined;
 
   if (values.list || values.check) {
-    const { agents } = listRepoAgentTrust({ repoPath, homeDir });
+    let listRes;
+    try {
+      listRes = listRepoAgentTrust({ repoPath, homeDir });
+    } catch (err) {
+      io.stderr.write(`orchestra trust: ${(err as Error).message}\n`);
+      return 1;
+    }
+    const { agents } = listRes;
     if (agents.length === 0) {
       io.stdout.write('No repo agents require trust.\n');
       return 0;

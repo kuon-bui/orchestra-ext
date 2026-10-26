@@ -198,4 +198,14 @@ describe('tightenPermissions', () => {
       expect(res.permissions.denyCommands).toEqual(['rm -rf *']);
     });
   });
+
+  describe('unrecognized keys', () => {
+    it('preserves unrecognized keys from repo.permissions so schema validator can flag them', () => {
+      const base: Permissions = { defaultMode: 'ask' };
+      const repo = { defaultMode: 'read_only', allowCommand: ['npm test'] } as unknown as Permissions;
+      const res = tightenPermissions(base, repo);
+      expect((res.permissions as Record<string, unknown>)['allowCommand']).toEqual(['npm test']);
+      expect(res.permissions.defaultMode).toBe('read_only');
+    });
+  });
 });

@@ -18,6 +18,7 @@ export {
 export {
   loadConfig,
   deepMerge,
+  buildRegistryAgentConfigs,
   type LoadConfigOptions,
   type LoadedConfig,
 } from './load.ts';

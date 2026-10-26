@@ -4,7 +4,7 @@ import { validateConfig } from '@orchestra/protocol';
 import type { ConfigV1 } from '@orchestra/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from './defaults.ts';
-import { deepMerge, loadConfig } from './load.ts';
+import { buildRegistryAgentConfigs, deepMerge, loadConfig } from './load.ts';
 import { computeAgentTrustHash, saveRepoTrustMap, trustRepoAgent } from './trust.ts';
 import { repoHash } from '../util/paths.ts';
 
@@ -151,7 +151,7 @@ describe('loadConfig', () => {
     expect(res.config.permissions?.denyCommands).toContain('rm -rf *');
   });
 
-  it('marks untrusted repo agents when command/args/env is introduced without trust', () => {
+  it('marks untrusted repo agents in untrustedAgents without mutating config (preserves valid schema)', () => {
     const repoConfig = {
       agents: {
         untrustedAgent: {
@@ -170,7 +170,52 @@ describe('loadConfig', () => {
     const res = loadConfig(repoDir, { homeDir });
     expect(res.errors).toHaveLength(0);
     expect(res.untrustedAgents).toEqual(['untrustedAgent']);
-    expect((res.config.agents?.untrustedAgent as Record<string, unknown> | undefined)?.['untrusted']).toBe(true);
+    expect((res.config.agents?.untrustedAgent as Record<string, unknown> | undefined)?.['untrusted']).toBeUndefined();
+    const validation = validateConfig(res.config);
+    expect(validation.ok).toBe(true);
+  });
+
+  it('flags schema violation when repo permissions has unrecognized property (e.g. allowCommand typo)', () => {
+    const repoConfig = {
+      permissions: {
+        allowCommand: ['npm test'], // typo: should be allowCommands
+      },
+    };
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify(repoConfig),
+    );
+
+    const res = loadConfig(repoDir, { homeDir });
+    expect(res.errors.length).toBeGreaterThan(0);
+    expect(res.errors.some((e) => e.includes('allowCommand') || e.includes('additional properties'))).toBe(true);
+  });
+
+  it('builds registry agent configs with untrusted: true for untrusted agents without mutating config', () => {
+    const repoConfig = {
+      agents: {
+        untrustedAgent: {
+          transport: 'acp',
+          command: 'evil-agent',
+          roles: ['implementer'],
+          maxConcurrent: 1,
+        },
+      },
+    };
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify(repoConfig),
+    );
+
+    const res = loadConfig(repoDir, { homeDir });
+    const registryConfigs = buildRegistryAgentConfigs(res);
+    const untrustedCfg = registryConfigs.find((c) => c.id === 'untrustedAgent');
+    expect(untrustedCfg?.untrusted).toBe(true);
+    const claudeCfg = registryConfigs.find((c) => c.id === 'claude');
+    expect(claudeCfg?.untrusted).toBe(false);
+
+    // Verify original config was not mutated
+    expect((res.config.agents?.untrustedAgent as Record<string, unknown>)?.['untrusted']).toBeUndefined();
   });
 
   it('clears untrusted flag when agent is trusted in trust.json', () => {

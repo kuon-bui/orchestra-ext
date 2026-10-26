@@ -128,4 +128,28 @@ describe('orchestra trust CLI', () => {
     expect(code2).toBe(0);
     expect(out2()).toContain('untrusted: trusted');
   });
+
+  it('exits with code 1 and writes error to stderr when config JSON is corrupted with --check', async () => {
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      '{ invalid json',
+    );
+
+    const { io, stderr } = capture();
+    const code = await runCli(['trust', '--repo', repoDir, '--check', '--home', homeDir], io);
+    expect(code).toBe(1);
+    expect(stderr()).toContain('Failed to parse');
+  });
+
+  it('exits with code 1 and writes error to stderr when config JSON is corrupted with --list', async () => {
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      '{ invalid json',
+    );
+
+    const { io, stderr } = capture();
+    const code = await runCli(['trust', '--repo', repoDir, '--list', '--home', homeDir], io);
+    expect(code).toBe(1);
+    expect(stderr()).toContain('Failed to parse');
+  });
 });

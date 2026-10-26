@@ -1,4 +1,4 @@
-import { existsSync, watch } from 'node:fs';
+import { existsSync, mkdirSync, watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
 import path from 'node:path';
 import type { ConfigV1 } from '@orchestra/protocol';
@@ -137,6 +137,14 @@ export class ConfigService {
     const targetDir = path.dirname(targetFile);
     const targetBase = path.basename(targetFile);
 
+    if (!existsSync(targetDir)) {
+      try {
+        mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+      } catch {
+        // ignore if cannot create
+      }
+    }
+
     const tryWatch = (dir: string, filterName?: string): boolean => {
       try {
         if (!existsSync(dir)) return false;
@@ -160,7 +168,7 @@ export class ConfigService {
     } else {
       const parentDir = path.dirname(targetDir);
       if (existsSync(parentDir)) {
-        tryWatch(parentDir);
+        tryWatch(parentDir, path.basename(targetDir));
       }
     }
   }

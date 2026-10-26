@@ -7,6 +7,7 @@ import {
   checkRepoTrust,
   computeAgentTrustHash,
   getRepoTrustMap,
+  listRepoAgentTrust,
   saveRepoTrustMap,
   trustRepoAgent,
 } from './trust.ts';
@@ -149,6 +150,29 @@ describe('trust', () => {
       const check = checkRepoTrust(repoDir, repoConfig.agents, homeDir);
       expect(check.trusted).toEqual(['agent1', 'agent2']);
       expect(check.notApplicable).toEqual(['agent3']);
+    });
+
+    it('throws error when repo config JSON is corrupted', () => {
+      writeFileSync(
+        path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+        '{ corrupted json content',
+      );
+      expect(() => trustRepoAgent({ repoPath: repoDir, homeDir })).toThrow(/Failed to parse/);
+    });
+  });
+
+  describe('listRepoAgentTrust', () => {
+    it('throws error when repo config JSON is corrupted instead of swallowing it', () => {
+      writeFileSync(
+        path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+        '{ invalid json syntax',
+      );
+      expect(() => listRepoAgentTrust({ repoPath: repoDir, homeDir })).toThrow(/Failed to parse/);
+    });
+
+    it('returns empty array when repo config file does not exist', () => {
+      const res = listRepoAgentTrust({ repoPath: repoDir, homeDir });
+      expect(res.agents).toEqual([]);
     });
   });
 });

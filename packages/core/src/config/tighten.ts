@@ -28,7 +28,10 @@ export type TightenResult = {
  * - denyCommands: repo can add more deny commands; effective is union.
  * - network: can only move toward stricter (allow -> ask -> deny). Loosening dropped + warning.
  */
-export function tightenPermissions(base?: Permissions, repo?: Permissions): TightenResult {
+export function tightenPermissions(
+  base?: Permissions & Record<string, unknown>,
+  repo?: Permissions & Record<string, unknown>,
+): TightenResult {
   const warnings: string[] = [];
   if (!repo) {
     return {
@@ -37,7 +40,11 @@ export function tightenPermissions(base?: Permissions, repo?: Permissions): Tigh
     };
   }
 
-  const result: Permissions = base ? { ...base } : {};
+  // Preserve unrecognized keys from repo so validateConfig can detect schema errors
+  const result: Record<string, unknown> = {
+    ...(base ?? {}),
+    ...repo,
+  };
 
   // 1. defaultMode
   if (repo.defaultMode !== undefined) {
@@ -48,6 +55,7 @@ export function tightenPermissions(base?: Permissions, repo?: Permissions): Tigh
         warnings.push(
           `defaultMode cannot be loosened from "${base.defaultMode}" to "${repo.defaultMode}"; keeping "${base.defaultMode}"`,
         );
+        result.defaultMode = base.defaultMode;
       } else {
         result.defaultMode = repo.defaultMode;
       }
@@ -65,6 +73,7 @@ export function tightenPermissions(base?: Permissions, repo?: Permissions): Tigh
         warnings.push(
           `network permission cannot be loosened from "${base.network}" to "${repo.network}"; keeping "${base.network}"`,
         );
+        result.network = base.network;
       } else {
         result.network = repo.network;
       }

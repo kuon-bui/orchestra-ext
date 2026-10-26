@@ -188,8 +188,8 @@ export function listRepoAgentTrust(opts: {
   let repoConfig: { agents?: Record<string, Partial<AgentConfigV1>> };
   try {
     repoConfig = JSON.parse(readFileSync(configFile, 'utf8'));
-  } catch {
-    return { agents: [] };
+  } catch (err) {
+    throw new Error(`Failed to parse ${configFile}: ${(err as Error).message}`);
   }
 
   const agents = repoConfig.agents ?? {};
