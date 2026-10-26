@@ -388,6 +388,15 @@ describe('broker hooks', () => {
         ['edit without locations', () => ({ kind: 'edit' })],
         ['edit with empty locations', () => ({ kind: 'edit', locations: [] })],
         ['read without locations', () => ({ kind: 'read' })],
+        ['edit with an empty path', () => ({ kind: 'edit', locations: [{ path: '' }] })],
+        ['read with an empty path', () => ({ kind: 'read', locations: [{ path: '' }] })],
+        ['edit with a relative path', () => ({ kind: 'edit', locations: [{ path: 'src/a.ts' }] })],
+        ['read with a relative path', () => ({ kind: 'read', locations: [{ path: 'src/a.ts' }] })],
+        ['edit with a non-string path', () => ({ kind: 'edit', locations: [{ path: 7 }] })],
+        [
+          'edit with one inside and one relative path',
+          () => ({ kind: 'edit', locations: [{ path: inside() }, { path: 'b.ts' }] }),
+        ],
         ['move, even with an inside location', () => ({ kind: 'move', locations: [{ path: inside() }] })],
         ['delete, even with an inside location', () => ({ kind: 'delete', locations: [{ path: inside() }] })],
       ];

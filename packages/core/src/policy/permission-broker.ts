@@ -162,9 +162,11 @@ const asRecord = (v: unknown): Record<string, unknown> =>
 function classifyToolCall(detail: unknown): Classified {
   const d = asRecord(detail);
   const raw = asRecord(d.rawInput);
-  const paths = (Array.isArray(d.locations) ? d.locations : [])
-    .map((l) => asRecord(l).path)
-    .filter((p): p is string => typeof p === 'string');
+  const declared = (Array.isArray(d.locations) ? d.locations : []).map((l) => asRecord(l).path);
+  const paths = declared.filter((p): p is string => typeof p === 'string');
+  // ACP locations are absolute. An empty, relative or non-string entry is not resolved against the
+  // worktree (that would turn it into an inside path); it makes the whole request unplaceable.
+  const placeable = declared.length > 0 && declared.every((p) => typeof p === 'string' && path.isAbsolute(p));
 
   let command: string | undefined;
   const rawCommand = raw.command;
@@ -176,9 +178,9 @@ function classifyToolCall(detail: unknown): Classified {
     command = commandLineOf(first!, rest);
   }
   if (command !== undefined || d.kind === 'execute') return { tool: 'terminal', command, paths };
-  // Auto-allow needs paths the core can check: with none, the agent's claim is unplaceable. `move` and
+  // Auto-allow needs absolute paths the core can check: with none, the agent's claim is unplaceable. `move` and
   // `delete` may touch paths (a destination) that `locations` does not list, so they always go to the user.
-  if (paths.length > 0) {
+  if (placeable) {
     if (d.kind === 'read' || d.kind === 'search') return { tool: 'fs_read', paths };
     if (d.kind === 'edit') return { tool: 'fs_write', paths };
   }
