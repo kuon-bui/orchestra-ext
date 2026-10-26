@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTempRepo, type TempRepo } from '../../test/helpers/temp-repo.ts';
 import { GitCli, GitError, type GitResult, type GitRunOptions } from './git.ts';
-import { WORKTREE_EXCLUDES, WorkspaceManager } from './workspace-manager.ts';
+import { WIN32_MAX_WORKTREE_PATH, WORKTREE_EXCLUDES, WorkspaceManager } from './workspace-manager.ts';
 
 let repo: TempRepo;
 let dataDir: string;
@@ -58,6 +58,59 @@ describe('worktrees', () => {
   it('allows the plan and integration keys', async () => {
     expect(await worktree('plan')).toBe(path.resolve(dataDir, 'worktrees', 'T1', 'plan'));
     expect(await worktree('integration')).toBe(path.resolve(dataDir, 'worktrees', 'T1', 'integration'));
+  });
+
+  describe('Windows path length', () => {
+    // Pads dataDir so the worktree path <dataDir>/worktrees/T1/k has exactly `length` characters.
+    function dataDirFor(length: number): string {
+      const base = path.join(path.dirname(repo.path), 'd');
+      const pad = length - path.resolve(base, 'p', 'worktrees', 'T1', 'k').length + 1;
+      return path.join(base, 'p'.repeat(pad));
+    }
+
+    it('refuses a too-long worktree path before running git, naming path, length, limit and the fix', async () => {
+      const long = dataDirFor(WIN32_MAX_WORKTREE_PATH + 1);
+      const win = new WorkspaceManager({ repoPath: repo.path, dataDir: long, platform: 'win32' });
+      const error = await win
+        .createWorktree({ taskId: 'T1', key: 'k', branch: 'b', startPoint: 'main' })
+        .then(
+          () => new Error('did not throw'),
+          (e: unknown) => e as Error,
+        );
+      expect(error).toBeInstanceOf(Error);
+      const wanted = path.resolve(long, 'worktrees', 'T1', 'k');
+      expect(error.message).toContain(wanted);
+      expect(error.message).toContain(String(WIN32_MAX_WORKTREE_PATH + 1));
+      expect(error.message).toContain(String(WIN32_MAX_WORKTREE_PATH));
+      expect(error.message).toContain('ORCHESTRA_HOME');
+      expect(existsSync(long)).toBe(false);
+      expect(await win.branchExists('b')).toBe(false);
+    });
+
+    it.skipIf(process.platform !== 'win32')('accepts the longest path real git accepts', async () => {
+      const edge = new WorkspaceManager({
+        repoPath: repo.path,
+        dataDir: dataDirFor(WIN32_MAX_WORKTREE_PATH),
+        sleep: async () => {},
+      });
+      const dir = await edge.createWorktree({ taskId: 'T1', key: 'k', branch: 'b', startPoint: 'main' });
+      expect(dir.length).toBe(WIN32_MAX_WORKTREE_PATH);
+      expect(existsSync(path.join(dir, 'README.md'))).toBe(true);
+    });
+
+    it('does not apply the limit on other platforms', async () => {
+      const px = new WorkspaceManager({
+        repoPath: repo.path,
+        dataDir: dataDirFor(WIN32_MAX_WORKTREE_PATH + 1),
+        platform: 'linux',
+        git: new GitCli({ cwd: repo.path }),
+      });
+      const error = await px.createWorktree({ taskId: 'T1', key: 'k', branch: 'b', startPoint: 'main' }).then(
+        () => new Error('did not throw'),
+        (e: unknown) => e as Error,
+      );
+      expect(error instanceof Error ? error.message : '').not.toContain('ORCHESTRA_HOME');
+    });
   });
 
   it('reuses an existing branch and ignores startPoint', async () => {

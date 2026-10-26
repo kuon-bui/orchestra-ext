@@ -143,27 +143,48 @@ export async function runOnce(argv: string[], io: CliIo): Promise<number> {
     const line = renderCoreEvent(event);
     if (line !== undefined) say(line);
   });
+
+  // What the final summary reports; filled in as far as the run got, so a failure still prints it.
+  const summary: {
+    runId: string | null;
+    state: string;
+    commit: string | null;
+    transcript: string | null;
+    worktree: string | null;
+    branch: string | null;
+    error?: string;
+  } = { runId: null, state: 'failed', commit: null, transcript: null, worktree: null, branch: null };
+  let taskId: string | undefined;
+  const clock = systemClock;
+  let exitCode = 1;
   try {
     const logger = createLogger();
-    const clock = systemClock;
     const workspace = new WorkspaceManager({ repoPath, dataDir: repoDataDir(repoPath) });
 
-    const taskId = newId();
     const baseCommit = await workspace.headCommit();
     const now = clock.now();
+    const id = newId();
     store.tasks.insert({
-      id: taskId,
+      id,
       title: 'run-once',
       description: args.prompt,
       state: 'running',
       mode: 'auto',
       baseCommit,
-      integrationBranch: `orchestra/${taskId}`,
+      integrationBranch: `orchestra/${id}`,
       createdAt: now,
       updatedAt: now,
     });
-    const branch = `orchestra/${taskId}-R1`;
-    const worktree = await workspace.createWorktree({ taskId, key: 'R1', branch, startPoint: baseCommit });
+    taskId = id;
+    const branch = `orchestra/${id}-R1`;
+    summary.branch = branch;
+    const worktree = await workspace.createWorktree({
+      taskId: id,
+      key: 'R1',
+      branch,
+      startPoint: baseCommit,
+    });
+    summary.worktree = worktree;
     say(`worktree ${worktree} (branch ${branch})`);
 
     const registry = new AgentRegistry([config]);
@@ -185,7 +206,7 @@ export async function runOnce(argv: string[], io: CliIo): Promise<number> {
     });
 
     const { runId, done } = manager.start({
-      taskId,
+      taskId: id,
       kind: 'implement',
       agentId: config.id,
       cwd: worktree,
@@ -193,34 +214,34 @@ export async function runOnce(argv: string[], io: CliIo): Promise<number> {
       prompt: args.prompt,
       timeouts: args.timeoutSec === undefined ? undefined : { hardTimeoutMs: args.timeoutSec * 1000 },
     });
+    summary.runId = runId;
     const onSigint = (): void => void manager.cancel(runId);
     process.once('SIGINT', onSigint);
     const outcome = await done.finally(() => process.off('SIGINT', onSigint));
+    summary.state = outcome.state;
+    summary.transcript = transcript?.path ?? null;
 
     // Only a finished run is committed; a failed one leaves its partial work uncommitted for inspection.
-    const commit =
-      outcome.state === 'succeeded'
-        ? await workspace.commitAll(worktree, `[orchestra] R1: run-once (${config.id})`)
-        : null;
+    if (outcome.state === 'succeeded') {
+      summary.commit = await workspace.commitAll(worktree, `[orchestra] R1: run-once (${config.id})`);
+    }
     const taskState =
       outcome.state === 'succeeded' ? 'completed' : outcome.state === 'cancelled' ? 'cancelled' : 'failed';
-    store.tasks.update(taskId, { state: taskState, updatedAt: clock.now() });
-
-    say(
-      JSON.stringify({
-        runId,
-        state: outcome.state,
-        commit,
-        transcript: transcript?.path ?? null,
-        worktree,
-        branch,
-      }),
-    );
-    return outcome.state === 'succeeded' ? 0 : 1;
+    store.tasks.update(id, { state: taskState, updatedAt: clock.now() });
+    exitCode = outcome.state === 'succeeded' ? 0 : 1;
   } catch (e) {
-    io.stderr.write(`orchestra run-once: ${(e as Error).message}\n`);
-    return 1;
+    summary.state = 'failed';
+    summary.error = (e as Error).message;
+    io.stderr.write(`orchestra run-once: ${summary.error}
+`);
+    try {
+      if (taskId !== undefined) store.tasks.update(taskId, { state: 'failed', updatedAt: clock.now() });
+    } catch {
+      // The summary below matters more than the bookkeeping of a throwaway task.
+    }
   } finally {
     store.close();
   }
+  say(JSON.stringify(summary));
+  return exitCode;
 }

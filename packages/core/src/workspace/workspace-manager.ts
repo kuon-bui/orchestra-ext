@@ -25,12 +25,19 @@ const BUSY_RE =
 const OID_RE = /^[0-9a-f]{40,64}$/;
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
+/**
+ * Longest worktree path git 2.55 for Windows accepts: 215 characters work, 216 fail with
+ * "'$GIT_DIR' too big" (found empirically; the length of the main repo's path does not matter).
+ */
+export const WIN32_MAX_WORKTREE_PATH = 215;
+
 export type WorkspaceManagerOptions = {
   repoPath: string;
   /** Per-repo data dir (`repoDataDir(repo)`); worktrees live under `<dataDir>/worktrees`. */
   dataDir: string;
   git?: GitCli;
   sleep?: (ms: number) => Promise<void>;
+  platform?: NodeJS.Platform;
 };
 
 export type CreateWorktreeInput = {
@@ -77,10 +84,12 @@ export class WorkspaceManager {
   readonly repoPath: string;
   readonly dataDir: string;
   private readonly git: GitCli;
+  private readonly platform: NodeJS.Platform;
 
   constructor(options: WorkspaceManagerOptions) {
     this.repoPath = options.repoPath;
     this.dataDir = options.dataDir;
+    this.platform = options.platform ?? process.platform;
     this.git = options.git ?? new GitCli({ cwd: options.repoPath, sleep: options.sleep });
   }
 
@@ -108,6 +117,11 @@ export class WorkspaceManager {
     assertSegment('taskId', input.taskId);
     assertSegment('key', input.key);
     const worktree = path.resolve(this.dataDir, 'worktrees', input.taskId, input.key);
+    if (this.platform === 'win32' && worktree.length > WIN32_MAX_WORKTREE_PATH) {
+      throw new Error(
+        `worktree path is too long for git on Windows (${worktree.length} characters, limit ${WIN32_MAX_WORKTREE_PATH}): ${worktree}. Set ORCHESTRA_HOME to a shorter directory (for example C:/orchestra).`,
+      );
+    }
     mkdirSync(path.dirname(worktree), { recursive: true });
 
     if (await this.branchExists(input.branch)) {

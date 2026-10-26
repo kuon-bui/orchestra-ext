@@ -32,11 +32,11 @@ describe('paths', () => {
     expect(orchestraHome()).toBe(path.join(os.homedir(), '.orchestra'));
   });
 
-  it('repoHash is a sha256 hex digest stable across spellings of the same path', () => {
+  it('repoHash is the first 16 hex chars of a sha256 digest, stable across spellings of the same path', () => {
     const repo = path.join(tmp, 'repo');
     mkdirSync(path.join(repo, 'sub'), { recursive: true });
     const hash = repoHash(repo);
-    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(hash).toMatch(/^[0-9a-f]{16}$/);
     expect(repoHash(repo + path.sep)).toBe(hash);
     expect(repoHash(path.join(repo, 'sub', '..'))).toBe(hash);
     expect(repoHash(path.join(repo, '.'))).toBe(hash);

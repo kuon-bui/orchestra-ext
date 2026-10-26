@@ -1,10 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { MOCK_AGENT_MAIN, scenarioPath } from '@orchestra/mock-agent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // Test-only relative import: e2e depends on core, so core cannot depend on it as a package.
 import { makeSampleRepo } from '../../../../e2e/helpers/make-sample-repo.ts';
 import type { SampleRepo } from '../../../../e2e/helpers/make-sample-repo.ts';
+import { openStore } from '../store/index.ts';
 import { makeTempDir } from '../../test/helpers/mock-adapter.ts';
 import type { TempDir } from '../../test/helpers/mock-adapter.ts';
 import { runCli } from './cli.ts';
@@ -149,6 +152,48 @@ describe('run-once', () => {
     expect(await runCli(badMode, cap.io)).toBe(2);
     expect(cap.stderr()).toContain('--mode');
   });
+
+  it('prints a failed summary with an error when the repository has no commits', async () => {
+    const empty = makeTempDir('orchestra-empty-');
+    try {
+      mkdirSync(path.join(empty.path, 'repo'));
+      const gitDir = path.join(empty.path, 'repo');
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: gitDir });
+      const cap = capture();
+      const code = await runCli(['run-once', '--repo', gitDir, '--agent', 'mock', '--prompt', 'x'], cap.io);
+      expect(code).toBe(1);
+      const summary = summaryOf(cap.stdout());
+      expect(summary).toMatchObject({ runId: null, state: 'failed', commit: null, worktree: null });
+      expect(summary).toHaveProperty('error');
+    } finally {
+      empty.cleanup();
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'reports a worktree path that is too long for git, marks the task failed and exits 1',
+    async () => {
+      // Home of 170 characters: the worktree path (home + 63) is over git's limit, the database path is not.
+      setEnv('ORCHESTRA_HOME', path.join(home.path, 'h'.repeat(169 - home.path.length)));
+      const cap = capture();
+      const code = await runCli(
+        ['run-once', '--repo', repo.path, '--agent', 'mock', '--prompt', 'x'],
+        cap.io,
+      );
+      expect(code).toBe(1);
+      const summary = summaryOf(cap.stdout());
+      expect(summary).toMatchObject({ runId: null, state: 'failed', commit: null, worktree: null });
+      expect((summary as { error?: string }).error).toContain('ORCHESTRA_HOME');
+      expect(summary.branch).toMatch(/^orchestra\/[0-9A-Z]{26}-R1$/);
+
+      const store = openStore(repo.path);
+      try {
+        expect(store.tasks.list().map((t) => t.state)).toEqual(['failed']);
+      } finally {
+        store.close();
+      }
+    },
+  );
 
   it('exits 1 for a path that is not a repository', async () => {
     const cap = capture();

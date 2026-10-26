@@ -24,8 +24,9 @@ export function normalizeRepoPath(repoPath: string): string {
   return normalized.replace(/^[A-Za-z]:/, (drive) => drive.toLowerCase());
 }
 
+// 16 hex chars (64 bits) keep worktree paths short enough for git on Windows; see docs/decisions.md.
 export function repoHash(repoPath: string): string {
-  return createHash('sha256').update(normalizeRepoPath(repoPath)).digest('hex');
+  return createHash('sha256').update(normalizeRepoPath(repoPath)).digest('hex').slice(0, 16);
 }
 
 export function repoDataDir(repoPath: string): string {
