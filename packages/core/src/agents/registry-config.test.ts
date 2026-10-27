@@ -237,12 +237,59 @@ describe('active-run counters', () => {
     expect(registry.activeRuns('a')).toBe(0);
   });
 
+  it('warns when a slot is released that was never acquired, and keeps the count at zero', () => {
+    const warnings: [string, unknown][] = [];
+    const registry = new AgentRegistry([cfg('a')], {
+      logger: { warn: (m, f) => void warnings.push([m, f]) },
+    });
+    registry.release('a');
+    expect(warnings).toEqual([['agent registry: release without an acquired slot', { agentId: 'a' }]]);
+    expect(registry.activeRuns('a')).toBe(0);
+    registry.acquire('a');
+    registry.release('a');
+    expect(warnings).toHaveLength(1);
+  });
+
   it('refuses unknown agents', () => {
     expect(probed([]).registry.acquire('nope')).toBe(false);
   });
 });
 
+describe('healthState', () => {
+  it('tells unknown (never probed, or changed since) from unhealthy and healthy', async () => {
+    const { registry, answers } = probed([cfg('a'), cfg('u', { untrusted: true })]);
+    answers.set('a', down);
+    expect(registry.healthState('a')).toBe('unknown');
+    expect(registry.healthState('u')).toBe('unhealthy');
+    expect(registry.healthState('nope')).toBe('unhealthy');
+    await registry.ensureHealth();
+    expect(registry.healthState('a')).toBe('unhealthy');
+    answers.set('a', ok);
+    await registry.refreshHealth(['a']);
+    expect(registry.healthState('a')).toBe('healthy');
+    registry.update([cfg('a', { command: 'other' })]);
+    expect(registry.healthState('a')).toBe('unknown');
+  });
+});
+
 describe('listAgents', () => {
+  it('reports a neutral unknown health, not "unsupported", for an ACP agent whose health is stale', async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => (finish = resolve));
+    const registry = new AgentRegistry([cfg('a')], {
+      probe: async () => {
+        await gate;
+        return ok;
+      },
+    });
+    const listing = registry.listAgents();
+    registry.update([cfg('a', { command: 'changed' })]);
+    finish();
+    const [info] = await listing;
+    expect(info?.health).toMatchObject({ ready: false, detail: 'health not checked yet' });
+    expect(info?.health.detail).not.toContain('P3');
+  });
+
   it('lists every agent with roles, transport, capabilities and probed health', async () => {
     const { registry, answers, calls } = probed([cfg('a'), cfg('b', { roles: ['reviewer'] })]);
     answers.set('b', { ...down, version: '1.2.3' });

@@ -39,7 +39,10 @@ export function deepMerge<T extends Record<string, unknown>>(target: T, source: 
       typeof targetVal === 'object' &&
       !Array.isArray(targetVal)
     ) {
-      output[key] = deepMerge(targetVal as Record<string, unknown>, sourceVal as Record<string, unknown>);
+      output[key] = deepMerge(
+        targetVal as Record<string, unknown>,
+        sourceVal as Record<string, unknown>,
+      );
     } else if (Array.isArray(sourceVal)) {
       output[key] = [...sourceVal];
     } else {

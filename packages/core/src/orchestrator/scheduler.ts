@@ -1,5 +1,7 @@
+import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { ConfigV1, RunState, SubtaskRecord, TaskDetail } from '@orchestra/protocol';
 import type { AgentRegistry } from '../agents/registry.ts';
+import { DEFAULT_CONFIG } from '../config/defaults.ts';
 import type { Logger } from '../util/log.ts';
 import { createKeyedMutex } from '../util/mutex.ts';
 import type { TaskService } from './task-service.ts';
@@ -7,7 +9,10 @@ import type { TaskService } from './task-service.ts';
 /** Runs that occupy a slot of the task's `maxParallelRuns`. */
 const ACTIVE_RUN_STATES: readonly RunState[] = ['queued', 'starting', 'running'];
 
-const DEFAULT_MAX_PARALLEL_RUNS = 3;
+const DEFAULT_MAX_PARALLEL_RUNS = DEFAULT_CONFIG.orchestration?.maxParallelRuns ?? 1;
+
+/** Re-probing after a config change is bounded so a reload storm cannot spin one tick forever. */
+const MAX_HEALTH_ROUNDS = 3;
 
 export const NO_AGENT_REASON = 'no_agent';
 
@@ -18,7 +23,7 @@ export const providerOf = (agentId: string): string => PROVIDERS[agentId] ?? age
 
 export type SchedulerRegistry = Pick<
   AgentRegistry,
-  'config' | 'ids' | 'ensureHealth' | 'isHealthy' | 'activeRuns' | 'acquire' | 'release'
+  'config' | 'ids' | 'ensureHealth' | 'healthState' | 'isHealthy' | 'activeRuns' | 'acquire' | 'release'
 >;
 
 /**
@@ -97,7 +102,7 @@ export class Scheduler {
     const { taskService, registry, startSubtask } = this.options;
     // Subtasks this tick already handed to startSubtask: never offered twice, whatever startSubtask did.
     const offered = new Set<string>();
-    let probed = false;
+    let healthRounds = 0;
     for (;;) {
       const detail = taskService.getTask(taskId);
       if (detail.task.state !== 'running') return;
@@ -107,9 +112,13 @@ export class Scheduler {
       const ready = this.readyInPlanOrder(detail).filter((s) => !offered.has(s.id));
       if (ready.length === 0) return;
 
-      if (!probed) {
-        // Once per tick and only for agents never probed (or changed): later ticks use the cache.
-        probed = true;
+      // Agents never probed, or whose launch settings changed (config reload) while this tick was busy,
+      // have unknown health. Probing covers only those; a probe already running is shared.
+      if (
+        healthRounds < MAX_HEALTH_ROUNDS &&
+        registry.ids().some((id) => registry.healthState(id) === 'unknown')
+      ) {
+        healthRounds++;
         await registry.ensureHealth();
         continue;
       }
@@ -120,12 +129,18 @@ export class Scheduler {
         if (choice.kind === 'wait') continue;
         progressed = true;
         if (choice.kind === 'block') {
-          await taskService.transitionSubtask(subtask.id, 'blocked', NO_AGENT_REASON);
+          try {
+            // Checked inside the TaskService lock: a pause queued ahead of us must not get a blocked subtask.
+            await taskService.transitionSubtask(subtask.id, 'blocked', NO_AGENT_REASON, undefined, 'running');
+          } catch (error) {
+            if (error instanceof OrchestraError && error.code === ErrorCodes.InvalidState) return;
+            throw error;
+          }
           break;
         }
-        offered.add(subtask.id);
         // Reserved before the call so a failure or a concurrent starter cannot overbook the agent.
         if (!registry.acquire(choice.agentId)) continue;
+        offered.add(subtask.id);
         try {
           await startSubtask(subtask.id, choice.agentId);
         } catch (error) {
@@ -158,16 +173,23 @@ export class Scheduler {
     const plan = detail.plans.find((p) => p.id === subtask.planId);
     const preferred = plan?.body.subtasks.find((s) => s.key === subtask.key)?.preferredAgent;
 
-    const healthy = (id: string) => registry.isHealthy(id);
+    const state = (id: string) => registry.healthState(id);
     const free = (id: string) => registry.activeRuns(id) < (registry.config(id)?.maxConcurrent ?? 0);
-    const pool = this.candidates(config.roles?.implementers, 'implementer').filter(healthy);
+    const listed = this.candidates(config.roles?.implementers, 'implementer');
+    const preferredCandidates = preferred === undefined ? [] : this.candidates([preferred], 'implementer');
+    const pool = listed.filter((id) => state(id) === 'healthy');
 
-    if (preferred !== undefined) {
-      const preferredOk = this.candidates([preferred], 'implementer').some(healthy);
-      if (preferredOk && free(preferred)) return { kind: 'start', agentId: preferred };
-      if (preferredOk && pool.length === 0) return { kind: 'wait' };
+    if (
+      preferred !== undefined &&
+      preferredCandidates.some((id) => state(id) === 'healthy') &&
+      free(preferred)
+    ) {
+      return { kind: 'start', agentId: preferred };
     }
-    if (pool.length === 0) return { kind: 'block' };
+    const anyHealthy = pool.length > 0 || preferredCandidates.some((id) => state(id) === 'healthy');
+    // Spec 13 blocks only when no healthy agent is left; an agent whose health is unknown may still be one.
+    const anyUnknown = [...listed, ...preferredCandidates].some((id) => state(id) === 'unknown');
+    if (pool.length === 0) return anyHealthy || anyUnknown ? { kind: 'wait' } : { kind: 'block' };
 
     // Least active runs first; ties keep the configured order (sort is stable).
     const best = pool

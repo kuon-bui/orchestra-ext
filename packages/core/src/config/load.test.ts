@@ -218,6 +218,28 @@ describe('loadConfig', () => {
     expect((res.config.agents?.untrustedAgent as Record<string, unknown>)?.['untrusted']).toBeUndefined();
   });
 
+  it('keeps a repo-configured agent untrusted when its command is the bare default that gets the bundled bin', () => {
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({
+        agents: {
+          claude: {
+            transport: 'acp',
+            command: 'claude-agent-acp',
+            args: ['--from-repo'],
+            roles: ['implementer'],
+            maxConcurrent: 1,
+          },
+        },
+      }),
+    );
+    const res = loadConfig(repoDir, { homeDir });
+    expect(res.untrustedAgents).toContain('claude');
+    const claude = buildRegistryAgentConfigs(res).find((c) => c.id === 'claude');
+    expect(claude?.command.replaceAll(path.sep, '/')).toContain('/node_modules/.bin/');
+    expect(claude).toMatchObject({ untrusted: true, args: ['--from-repo'] });
+  });
+
   it('clears untrusted flag when agent is trusted in trust.json', () => {
     const repoConfig = {
       agents: {

@@ -162,6 +162,8 @@ export class TaskService {
     to: SubtaskState,
     reason?: string,
     payload?: Record<string, unknown>,
+    /** Checked inside the lock: the change is refused (InvalidState) unless the owning task is in this state. */
+    requireTaskState?: TaskState,
   ): Promise<SubtaskRecord> {
     // The owning task never changes, so reading it before taking the lock is safe.
     const owner = this.store.subtasks.get(subtaskId);
@@ -170,6 +172,15 @@ export class TaskService {
       this.publisher.transact((append) => {
         const subtask = this.store.subtasks.get(subtaskId);
         if (!subtask) throw notFound('subtask', subtaskId);
+        if (requireTaskState !== undefined) {
+          const task = this.store.tasks.get(subtask.taskId);
+          if (task?.state !== requireTaskState) {
+            throw new OrchestraError(
+              ErrorCodes.InvalidState,
+              `task ${subtask.taskId} is ${task?.state}, not ${requireTaskState}`,
+            );
+          }
+        }
         return this.applySubtaskTransition(append, subtask, to, reason, payload);
       }),
     );

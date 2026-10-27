@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import type { AgentInfo, AgentRole, HealthStatus } from '@orchestra/protocol';
 import type { EventPublisher } from '../store/event-publisher.ts';
 import { systemClock } from '../util/clock.ts';
+import type { Logger } from '../util/log.ts';
 import type { Clock } from '../util/clock.ts';
 import { which } from '../util/which.ts';
 import { AcpAdapter } from './acp/acp-adapter.ts';
@@ -63,6 +64,8 @@ export type AgentRegistryOptions = {
   /** Makes `agent.health_changed` durable (appended in a transaction, emitted after commit). */
   publisher?: EventPublisher;
   clock?: Pick<Clock, 'now'>;
+  /** For misuse worth seeing, such as releasing a slot that was never acquired. */
+  logger?: Pick<Logger, 'warn'>;
   /** Replaces the real adapter probe (tests must never spawn real agents for health). */
   probe?: (config: AgentConfig) => Promise<HealthStatus>;
 };
@@ -72,6 +75,16 @@ type HealthEntry = {
   /** Config changed since the probe: not served as current, kept only to detect a change on re-probe. */
   stale: boolean;
 };
+
+const UNKNOWN_HEALTH: HealthStatus = {
+  ready: false,
+  installed: false,
+  authenticated: 'unknown',
+  detail: 'health not checked yet',
+};
+
+/** `unknown` is not `unhealthy`: nothing is known (never probed, or the config changed since). */
+export type HealthState = 'healthy' | 'unhealthy' | 'unknown';
 
 const HEADLESS_UNSUPPORTED: HealthStatus = {
   ready: false,
@@ -100,6 +113,7 @@ export class AgentRegistry {
   private readonly healthTimeoutMs: number;
   private readonly publisher?: EventPublisher;
   private readonly clock: Pick<Clock, 'now'>;
+  private readonly logger?: Pick<Logger, 'warn'>;
   private readonly probeOverride?: AgentRegistryOptions['probe'];
   private readonly entries = new Map<string, HealthEntry>();
   private readonly probing = new Map<string, Promise<HealthStatus>>();
@@ -111,6 +125,7 @@ export class AgentRegistry {
     this.healthTimeoutMs = options.healthTimeoutMs ?? HEALTH_TIMEOUT_MS;
     this.publisher = options.publisher;
     this.clock = options.clock ?? systemClock;
+    this.logger = options.logger;
     this.probeOverride = options.probe;
     assertUniqueIds(configs);
     for (const config of configs) this.install(config);
@@ -171,11 +186,21 @@ export class AgentRegistry {
     return entry && !entry.stale ? entry.health : undefined;
   }
 
-  /** Healthy means a ready cached probe and a trusted configuration. Never probes. */
-  isHealthy(id: string): boolean {
+  /**
+   * Healthy means a ready cached probe and a trusted configuration. Unknown (never probed, or the launch
+   * settings changed since) is told apart from unhealthy so that callers never act on missing information.
+   * Never probes.
+   */
+  healthState(id: string): HealthState {
     const config = this.configs.get(id);
-    if (!config || config.untrusted) return false;
-    return this.cachedHealth(id)?.ready === true;
+    if (!config || config.untrusted) return 'unhealthy';
+    const health = this.cachedHealth(id);
+    if (!health) return 'unknown';
+    return health.ready ? 'healthy' : 'unhealthy';
+  }
+
+  isHealthy(id: string): boolean {
+    return this.healthState(id) === 'healthy';
   }
 
   /** Probes the given agents (default: all) that have no current cached health; others are not touched. */
@@ -200,7 +225,11 @@ export class AgentRegistry {
   /** Gives back a slot taken by `acquire`. Whoever acquired it releases it when the run is over. */
   release(id: string): void {
     const count = this.activeRuns(id);
-    if (count <= 1) this.active.delete(id);
+    if (count === 0) {
+      this.logger?.warn('agent registry: release without an acquired slot', { agentId: id });
+      return;
+    }
+    if (count === 1) this.active.delete(id);
     else this.active.set(id, count - 1);
   }
 
@@ -212,7 +241,8 @@ export class AgentRegistry {
   async listAgents(): Promise<AgentInfo[]> {
     await this.ensureHealth();
     return [...this.configs.values()].map((config) => {
-      const health = this.cachedHealth(config.id) ?? HEADLESS_UNSUPPORTED;
+      const health =
+        this.cachedHealth(config.id) ?? (config.transport === 'acp' ? UNKNOWN_HEALTH : HEADLESS_UNSUPPORTED);
       const info: AgentInfo = { id: config.id, transport: config.transport, roles: config.roles, health };
       const adapter = this.adapterMap.get(config.id);
       if (adapter) info.capabilities = adapter.capabilities;

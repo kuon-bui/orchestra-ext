@@ -332,6 +332,115 @@ describe('no healthy agent', () => {
     await w.scheduler.tick(task.id);
     expect(task.state('S1')).toBe('ready');
   });
+
+  it('never blocks on unknown health: a config reload during the tick makes the agent unknown, not unhealthy', async () => {
+    const ref: { registry?: AgentRegistry } = {};
+    let reloads = 0;
+    const w = world({
+      agents: [agent('solo', ['implementer'], 9)],
+      cfg: config({ maxParallelRuns: 9 }, { implementers: ['solo'] }),
+      start: async () => {
+        reloads++;
+        ref.registry?.update([{ ...agent('solo', ['implementer'], 9), args: [`reload-${reloads}`] }]);
+      },
+    });
+    ref.registry = w.registry;
+    const task = await runningTask(roots('S1', 'S2', 'S3'));
+    await w.scheduler.tick(task.id);
+    expect(['S1', 'S2', 'S3'].map((k) => task.state(k))).not.toContain('blocked');
+    expect(task.state('S1')).toBe('in_progress');
+    expect(w.probes.length).toBeGreaterThan(1);
+  });
+
+  it('waits instead of blocking when health is still unknown after the bounded re-probes', async () => {
+    const ref: { registry?: AgentRegistry } = {};
+    let reloads = 0;
+    const w = world({
+      agents: [agent('solo', ['implementer'], 9)],
+      cfg: config({ maxParallelRuns: 9 }, { implementers: ['solo'] }),
+      start: async () => {
+        reloads++;
+        ref.registry?.update([{ ...agent('solo', ['implementer'], 9), args: [`reload-${reloads}`] }]);
+      },
+    });
+    ref.registry = w.registry;
+    const task = await runningTask(roots('S1', 'S2', 'S3', 'S4', 'S5', 'S6'));
+    await w.scheduler.tick(task.id);
+    const states = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6'].map((k) => task.state(k));
+    expect(states).not.toContain('blocked');
+    expect(states).toContain('ready');
+    await w.scheduler.tick(task.id);
+    expect(['S1', 'S2', 'S3', 'S4', 'S5', 'S6'].map((k) => task.state(k))).not.toContain('blocked');
+  });
+
+  it('does not block while a probe of another tick is still running', async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => (finish = resolve));
+    const registry = new AgentRegistry([agent('solo', ['implementer'], 9)], {
+      probe: async () => {
+        await gate;
+        return { ready: true, installed: true, authenticated: 'unknown' };
+      },
+    });
+    const scheduler = new Scheduler({
+      taskService: service,
+      registry,
+      config: config({}, { implementers: ['solo'] }),
+      startSubtask: async (id) => {
+        await service.transitionSubtask(id, 'in_progress');
+      },
+    });
+    const a = await runningTask(roots('S1'));
+    const b = await runningTask(roots('S1'));
+    const ticks = Promise.all([scheduler.tick(a.id), scheduler.tick(b.id)]);
+    finish();
+    await ticks;
+    expect(a.state('S1')).toBe('in_progress');
+    expect(b.state('S1')).toBe('in_progress');
+  });
+
+  it('leaves a subtask ready when the task was paused before the blocked write could happen', async () => {
+    const w = world();
+    w.health.set('claude', false);
+    w.health.set('codex', false);
+    const task = await runningTask(roots('S1'));
+    // The pause takes the TaskService lock first; the guarded blocked write then finds a paused task.
+    const racing = {
+      getTask: (id: string) => service.getTask(id),
+      transitionSubtask: (...args: Parameters<TaskService['transitionSubtask']>) => {
+        void service.transitionTask(task.id, 'paused');
+        return service.transitionSubtask(...args);
+      },
+    };
+    const scheduler = new Scheduler({
+      taskService: racing,
+      registry: w.registry,
+      config: config(),
+      startSubtask: w.startSubtask,
+    });
+    await scheduler.tick(task.id);
+    expect(task.state('S1')).toBe('ready');
+    expect(service.getTask(task.id).task.state).toBe('paused');
+  });
+
+  it('does not count a failed acquire as an offer: the subtask is tried again in the same tick', async () => {
+    const w = world({
+      agents: [agent('solo', ['implementer'], 1)],
+      cfg: config({}, { implementers: ['solo'] }),
+    });
+    const task = await runningTask(roots('S1'));
+    let first = true;
+    const realAcquire = w.registry.acquire.bind(w.registry);
+    w.registry.acquire = (id: string) => {
+      if (first) {
+        first = false;
+        return false;
+      }
+      return realAcquire(id);
+    };
+    await w.scheduler.tick(task.id);
+    expect(task.state('S1')).toBe('in_progress');
+  });
 });
 
 describe('task state', () => {
