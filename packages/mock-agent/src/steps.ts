@@ -1,6 +1,6 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { methods } from '@agentclientprotocol/sdk';
+import { RequestError, methods } from '@agentclientprotocol/sdk';
 import type { AgentContext, PermissionOption, SessionUpdate, StopReason } from '@agentclientprotocol/sdk';
 import { DEFAULT_PERMISSION_OPTIONS } from './scenario.ts';
 import type { Step } from './scenario.ts';
@@ -17,6 +17,22 @@ export type StepContext = {
 // The v1 usage_update has no input/output split, so `used` is their sum against a fixed context size.
 export const USAGE_CONTEXT_SIZE = 200_000;
 export const RESULT_FILE = 'ORCHESTRA_RESULT.json';
+export const TASK_FILE = 'ORCHESTRA_TASK.md';
+const SUBTASK_KEY = /^subtaskKey:\s*(\S+)\s*$/m;
+// Internal error, the code an agent uses for a provider failure it cannot classify.
+const DEFAULT_ERROR_CODE = -32603;
+
+/** Replaces `{{subtaskKey}}` with the key Orchestra wrote into the task file, so one scenario serves many subtasks. */
+function expand(ctx: StepContext, text: string): string {
+  if (!text.includes('{{subtaskKey}}')) return text;
+  let key = '';
+  try {
+    key = SUBTASK_KEY.exec(readFileSync(path.join(ctx.cwd, TASK_FILE), 'utf8'))?.[1] ?? '';
+  } catch {
+    // No task file: the placeholder becomes empty.
+  }
+  return text.replaceAll('{{subtaskKey}}', key);
+}
 
 const CANCELLED = Symbol('cancelled');
 let toolCallCounter = 0;
@@ -68,7 +84,7 @@ function say(ctx: StepContext, text: string, channel: 'answer' | 'thought' = 'an
 // Returns a stop reason to end the turn early, or undefined to continue with the next step.
 async function execute(step: Step, ctx: StepContext): Promise<StopReason | undefined> {
   if ('say' in step) {
-    await say(ctx, step.say, step.channel);
+    await say(ctx, expand(ctx, step.say), step.channel);
   } else if ('tool' in step) {
     const toolCallId = `mock-tool-${++toolCallCounter}`;
     await update(ctx, {
@@ -80,8 +96,9 @@ async function execute(step: Step, ctx: StepContext): Promise<StopReason | undef
     });
     await update(ctx, { sessionUpdate: 'tool_call_update', toolCallId, status: step.tool.status });
   } else if ('writeFile' in step) {
-    const { path: file, content, via } = step.writeFile;
-    const abs = path.resolve(ctx.cwd, file);
+    const { via } = step.writeFile;
+    const content = expand(ctx, step.writeFile.content);
+    const abs = path.resolve(ctx.cwd, expand(ctx, step.writeFile.path));
     if (via === 'acp') {
       await ctx.client.request(methods.client.fs.writeTextFile, {
         sessionId: ctx.sessionId,
@@ -153,6 +170,9 @@ async function execute(step: Step, ctx: StepContext): Promise<StopReason | undef
   } else if ('exit' in step) {
     log({ dir: 'step', step: 'exit', code: step.exit });
     process.exit(step.exit);
+  } else if ('error' in step) {
+    log({ dir: 'step', step: 'error', message: step.error.message });
+    throw new RequestError(step.error.code ?? DEFAULT_ERROR_CODE, step.error.message);
   } else {
     return step.stop;
   }

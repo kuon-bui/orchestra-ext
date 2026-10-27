@@ -1,0 +1,14 @@
+{
+  "prompts": [
+    [
+      { "say": "Calling the model." },
+      { "error": { "message": "rate limit exceeded (HTTP 429), retry later" } }
+    ],
+    [
+      {
+        "writeFile": { "path": "src/{{subtaskKey}}.txt", "content": "{{subtaskKey}} done\n", "via": "direct" }
+      },
+      { "result": { "status": "done", "summary": "Done after the rate limit.", "changedFiles": ["src"] } }
+    ]
+  ]
+}

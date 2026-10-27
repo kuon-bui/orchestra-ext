@@ -2,7 +2,8 @@
 // prompts[n] runs on the n-th session/prompt of the process (the last list is reused afterwards); with env
 // ORCHESTRA_MOCK_STATE_FILE the index is kept in that file and so advances across processes. Steps run in order
 // and the turn ends with end_turn unless a step stops it (stop, permission+onReject, cancel). Step semantics live in
-// steps.ts; see stepSchemas below for the exact shapes.
+// steps.ts; see stepSchemas below for the exact shapes. In say texts and writeFile paths and contents,
+// `{{subtaskKey}}` becomes the `subtaskKey` of the ORCHESTRA_TASK.md front matter in the session cwd (empty if none).
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
@@ -41,6 +42,10 @@ export const stepSchemas = {
   sleep: z.strictObject({ sleep: z.number().int().nonnegative() }),
   hang: z.strictObject({ hang: z.literal(true) }),
   exit: z.strictObject({ exit: z.number().int().min(0).max(255) }),
+  // Fails the session/prompt request with this JSON-RPC error (a provider error such as a rate limit).
+  error: z.strictObject({
+    error: z.strictObject({ message: z.string(), code: z.number().int().optional() }),
+  }),
   stop: z.strictObject({ stop: z.enum(['end_turn', 'refusal', 'max_tokens']) }),
 } as const;
 

@@ -1,0 +1,23 @@
+{
+  "prompts": [
+    [
+      { "say": "Starting {{subtaskKey}}, then crashing." },
+      {
+        "writeFile": { "path": "src/{{subtaskKey}}-partial.txt", "content": "half done\n", "via": "direct" }
+      },
+      { "exit": 3 }
+    ],
+    [
+      {
+        "writeFile": { "path": "src/{{subtaskKey}}.txt", "content": "{{subtaskKey}} done\n", "via": "direct" }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Wrote the subtask's file after a crash.",
+          "changedFiles": ["src"]
+        }
+      }
+    ]
+  ]
+}

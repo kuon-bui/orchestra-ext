@@ -1,0 +1,15 @@
+{
+  "prompts": [
+    [
+      {
+        "writeFile": { "path": "src/{{subtaskKey}}.txt", "content": "{{subtaskKey}} done\n", "via": "direct" }
+      },
+      { "result": { "status": "finished", "summary": 42 } }
+    ],
+    [
+      {
+        "result": { "status": "done", "summary": "Corrected the report.", "changedFiles": ["src"] }
+      }
+    ]
+  ]
+}

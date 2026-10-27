@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RawClient, makeTmpDir } from './helpers/raw-client.ts';
@@ -299,6 +299,33 @@ describe('result delivery and prompt lists', () => {
     const sessionId = await c.open(tmp.dir);
     await c.prompt(sessionId);
     expect(c.updates()[0]).toMatchObject({ sessionUpdate: 'agent_thought_chunk', content: { text: 'hmm' } });
+  });
+
+  it('error fails the prompt request with the scripted JSON-RPC error', async () => {
+    const c = spawnAgent({ prompts: [[{ error: { message: 'rate limit exceeded (429)', code: -32099 } }]] });
+    const sessionId = await c.open(tmp.dir);
+    await expect(c.prompt(sessionId)).rejects.toMatchObject({
+      code: -32099,
+      message: 'rate limit exceeded (429)',
+    });
+  });
+
+  it('replaces {{subtaskKey}} with the key from the ORCHESTRA_TASK.md front matter', async () => {
+    writeFileSync(
+      path.join(tmp.dir, 'ORCHESTRA_TASK.md'),
+      '---\nkind: implement\nsubtaskKey: S7\nround: 0\n---\n',
+    );
+    const c = spawnAgent({
+      prompts: [
+        [
+          { writeFile: { path: 'src/{{subtaskKey}}.txt', content: 'key={{subtaskKey}}', via: 'direct' } },
+          { say: 'did {{subtaskKey}}' },
+        ],
+      ],
+    });
+    await c.prompt(await c.open(tmp.dir));
+    expect(readFileSync(path.join(tmp.dir, 'src', 'S7.txt'), 'utf8')).toBe('key=S7');
+    expect(c.updates().at(-1)).toMatchObject({ content: { text: 'did S7' } });
   });
 
   it('rejects prompts for unknown sessions and unknown methods', async () => {

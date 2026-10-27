@@ -23,12 +23,16 @@ describe('shipped scenarios', () => {
         'bad-schema',
         'crash',
         'hang',
+        'implement-bad-report-then-ok',
+        'implement-crash-then-ok',
         'implement-ok',
+        'implement-per-subtask',
         'permission',
         'plan-bad-schema-then-ok',
         'plan-cyclic',
         'plan-ok',
         'plan-overlap',
+        'rate-limit-then-ok',
         'review-approve',
         'review-request-changes',
       ].sort(),
@@ -59,6 +63,23 @@ describe('shipped scenarios', () => {
 
   it('implement-ok result is a valid report.v1', () => {
     expect(validateReport(resultOf('implement-ok')).ok).toBe(true);
+  });
+
+  const resultsPerPrompt = (name: string) =>
+    loadScenario(scenarioPath(name)).prompts.map((steps) => {
+      const step = steps.find((s) => 'result' in s);
+      return step && 'result' in step ? step.result : undefined;
+    });
+
+  it.each([
+    ['implement-per-subtask', [true]],
+    ['implement-crash-then-ok', [undefined, true]],
+    ['implement-bad-report-then-ok', [false, true]],
+    ['rate-limit-then-ok', [undefined, true]],
+  ])('%s reports per prompt as expected', (name, expected) => {
+    expect(resultsPerPrompt(name).map((r) => (r === undefined ? undefined : validateReport(r).ok))).toEqual(
+      expected,
+    );
   });
 
   it.each(['review-approve', 'review-request-changes'])('%s result is a valid review.v1', (name) => {
