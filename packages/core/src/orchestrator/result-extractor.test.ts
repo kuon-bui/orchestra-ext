@@ -130,14 +130,51 @@ describe('extractResult from the final text', () => {
 
   it('matches braces inside strings and nested objects', () => {
     const tricky = { ...report, summary: 'closed } early { and "quoted \\" } too', testsRun: ['a'] };
-    const text = `note {not json\nresult ${JSON.stringify(tricky)} trailing }`;
+    const text = `note {not json\nresult ${JSON.stringify(tricky)}`;
     const result = extractResult(worktree, text, 'report.v1');
     expect(result).toEqual({ ok: true, value: tricky, source: 'text' });
   });
 
-  it('skips a later brace snippet that is not JSON', () => {
-    const text = `${JSON.stringify(report)}\nI also changed the function body {return 1;}`;
+  it('finds the trailing object after any number of brace snippets', () => {
+    const snippets = 'if (x) { y(); }\n';
+    for (const count of [999, 1001, 20_000]) {
+      const text = `${snippets.repeat(count)}${JSON.stringify(report)}`;
+      expect(extractResult(worktree, text, 'report.v1')).toEqual({ ok: true, value: report, source: 'text' });
+    }
+  });
+
+  it('ignores a stray closing brace after the result', () => {
+    const text = `${JSON.stringify(report)}\n} done`;
     expect(extractResult(worktree, text, 'report.v1').ok).toBe(true);
+  });
+
+  it('takes the strictly last object: a later brace snippet is an error, not a fallback to an earlier one', () => {
+    const text = `${JSON.stringify(report)}\nI also changed the function body {return 1;}`;
+    const result = extractResult(worktree, text, 'report.v1');
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.raw).toBe('{return 1;}');
+  });
+
+  it('takes the strictly last fenced block: a malformed final block after a valid draft is an error', () => {
+    const fence = '```';
+    const text = [
+      `${fence}json\n${JSON.stringify(report)}\n${fence}`,
+      'Oops, corrected:',
+      `${fence}json\n{"status": "done", "summary": }\n${fence}`,
+    ].join('\n');
+    const result = extractResult(worktree, text, 'report.v1');
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.raw).toBe('{"status": "done", "summary": }');
+    expect(!result.ok && result.errors[0]).toContain('not valid JSON');
+  });
+
+  it('does not fall back to an earlier valid fenced block when the last one fails the schema', () => {
+    const fence = '```';
+    const bad = { status: 'done', summary: 5 };
+    const text = `${fence}json\n${JSON.stringify(report)}\n${fence}\n${fence}json\n${JSON.stringify(bad)}\n${fence}`;
+    const result = extractResult(worktree, text, 'report.v1');
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.errors.join('\n')).toContain('/summary');
   });
 
   it('returns errors and the raw JSON when the object fails the schema', () => {
@@ -165,6 +202,8 @@ describe('extractResult from the final text', () => {
   it('gives up on a reply full of unmatched braces instead of scanning forever', () => {
     const started = Date.now();
     expect(findJsonInText('{'.repeat(200_000))).toBeUndefined();
+    expect(findJsonInText('}'.repeat(200_000))).toBeUndefined();
+    expect(findJsonInText('{ }'.repeat(50_000))).toBe('{ }');
     expect(Date.now() - started).toBeLessThan(5000);
   });
 });

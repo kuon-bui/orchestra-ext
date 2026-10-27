@@ -151,6 +151,13 @@ describe('buildTaskFile', () => {
     expect(review).not.toContain('Edit only inside these paths');
   });
 
+  it('states the edit area for runs without a subtask', () => {
+    const plain = buildTaskFile({ task, depSummaries: [], runKind: 'plan', round: 0 });
+    expect(plain).toContain('## Allowed edit area\n\nThis run is read-only: do not modify any file');
+    const integrate = buildTaskFile({ ...base, runKind: 'integrate_fix' });
+    expect(integrate).toContain('## Allowed edit area\n\nAny file needed to make the failing command pass');
+  });
+
   it('inlines the schema that matches the run kind', () => {
     const plain = { task, depSummaries: [], round: 0 };
     expect(buildTaskFile({ ...plain, runKind: 'plan' })).toContain('"$id": "orchestra/plan.v1"');

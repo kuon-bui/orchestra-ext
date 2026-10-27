@@ -42,8 +42,8 @@ export type ExtractedResult<S extends ResultSchemaId> =
 const MAX_FILE_BYTES = 1024 * 1024;
 /** Only the end of the reply is searched; a result is the last thing the agent says. */
 const MAX_TEXT_CHARS = 256 * 1024;
-/** Bounds the quadratic worst case of a reply full of braces that do not form an object. */
-const MAX_FAILED_STARTS = 1000;
+/** Bounds the work of looking for the last object in a reply full of braces that form no object. */
+const MAX_SCAN_CHARS = 20_000_000;
 const FENCE = /```json[^\S\r\n]*\r?\n([\s\S]*?)```/gi;
 
 type FileRead = { found: false } | { found: true; text: string } | { found: true; error: string };
@@ -99,11 +99,6 @@ function parses(text: string): boolean {
   }
 }
 
-/** The last candidate that parses as JSON, else the last candidate (so the error can quote it). */
-function pickCandidate(candidates: string[]): string | undefined {
-  return candidates.findLast(parses) ?? candidates.at(-1);
-}
-
 /** End index (inclusive) of the object that starts at `start`, honouring JSON strings; -1 if unbalanced. */
 function matchObject(text: string, start: number): number {
   let depth = 0;
@@ -121,37 +116,37 @@ function matchObject(text: string, start: number): number {
 }
 
 /**
- * The last balanced top-level object that parses as JSON, else the last balanced object that does not (so
- * the error can quote it). A stray `{` in prose can pair with a later `}`; an object that does not parse
- * is therefore not skipped over, and the objects inside it are tried too.
+ * The strictly last balanced top-level object: the one that ends at the last `}` that closes any object.
+ * Found by scanning backwards from the end, so what precedes it (code snippets, drafts) cannot hide it;
+ * the work is bounded by a character budget. Several starts can pair with that same closing brace when a
+ * `{` sits inside a JSON string, so the first start (from the right) whose text parses wins, else the
+ * rightmost one, so the error can quote it.
  */
 function lastBareObject(text: string): string | undefined {
-  let good: string | undefined;
-  let bad: string | undefined;
-  let badEnd = -1;
-  let failures = 0;
-  for (let i = text.indexOf('{'); i !== -1; i = text.indexOf('{', i + 1)) {
-    const end = matchObject(text, i);
-    const candidate = end === -1 ? undefined : text.slice(i, end + 1);
-    if (candidate !== undefined && parses(candidate)) {
-      good = candidate;
-      i = end;
-      continue;
+  let budget = MAX_SCAN_CHARS;
+  for (let end = text.lastIndexOf('}'); end !== -1; end = end === 0 ? -1 : text.lastIndexOf('}', end - 1)) {
+    const first = text.lastIndexOf('{', end);
+    // No `{` before this brace: nothing further left can match either.
+    if (first === -1) return undefined;
+    let rightmost: string | undefined;
+    for (let start = first; start !== -1; start = start === 0 ? -1 : text.lastIndexOf('{', start - 1)) {
+      budget -= end - start + 1;
+      if (budget < 0) return rightmost;
+      if (matchObject(text, start) !== end) continue;
+      const candidate = text.slice(start, end + 1);
+      if (parses(candidate)) return candidate;
+      rightmost ??= candidate;
     }
-    if (candidate !== undefined && i > badEnd) {
-      bad = candidate;
-      badEnd = end;
-    }
-    if (++failures >= MAX_FAILED_STARTS) break;
+    if (rightmost !== undefined) return rightmost;
   }
-  return good ?? bad;
+  return undefined;
 }
 
-/** The last fenced ```json block, else the last balanced top-level `{...}` object, of an agent's reply. */
+/** The strictly last fenced ```json block, else the strictly last balanced top-level `{...}` object. */
 export function findJsonInText(finalText: string): string | undefined {
   const text = finalText.length > MAX_TEXT_CHARS ? finalText.slice(-MAX_TEXT_CHARS) : finalText;
   const fenced = Array.from(text.matchAll(FENCE), (m) => (m[1] ?? '').trim());
-  return pickCandidate(fenced) ?? lastBareObject(text);
+  return fenced.at(-1) ?? lastBareObject(text);
 }
 
 /**

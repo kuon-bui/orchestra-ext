@@ -75,12 +75,19 @@ function planSection({ plan, subtask, runKind }: BuildTaskFileInput): string[] {
 }
 
 function editArea({ runKind, subtask }: BuildTaskFileInput): string[] {
-  if (READ_ONLY_KINDS.includes(runKind)) return ['This run is read-only: do not modify any file.'];
+  if (READ_ONLY_KINDS.includes(runKind))
+    return [`This run is read-only: do not modify any file (${RESULT_FILE} is the only file you write).`];
   if (!subtask) return ['Any file needed to make the failing command pass; keep the change minimal.'];
   if (subtask.spec.paths.length === 0) {
     return ['No paths were declared: edit only what the description requires.'];
   }
   return ['Edit only inside these paths:', ...list(subtask.spec.paths.map(code))];
+}
+
+/** Without a subtask (plan, integrate_fix) the edit area is a section of its own. */
+function editAreaSection(input: BuildTaskFileInput): string[] {
+  if (input.subtask) return [];
+  return ['## Allowed edit area', '', ...editArea(input)];
 }
 
 function subtaskSection(input: BuildTaskFileInput): string[] {
@@ -169,6 +176,7 @@ export function buildTaskFile(input: BuildTaskFileInput): string {
     taskSection(input),
     planSection(input),
     subtaskSection(input),
+    editAreaSection(input),
     dependenciesSection(input),
     feedbackSection(input),
     contractSection(input),

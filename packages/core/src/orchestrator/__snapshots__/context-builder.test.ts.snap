@@ -266,6 +266,10 @@ Assumptions:
 Verification commands run after integration:
 - \`pnpm test\`
 
+## Allowed edit area
+
+Any file needed to make the failing command pass; keep the change minimal.
+
 ## Output contract
 
 Write ORCHESTRA_RESULT.json in the worktree root: one JSON object conforming to \`orchestra/report.v1\`, with no
@@ -331,6 +335,10 @@ round: 0
 
 Create src/greet.ts exporting greet(name).
 It must be covered by tests.
+
+## Allowed edit area
+
+This run is read-only: do not modify any file (ORCHESTRA_RESULT.json is the only file you write).
 
 ## Output contract
 
@@ -465,7 +473,7 @@ Document greet().
 
 ### Allowed edit area
 
-This run is read-only: do not modify any file.
+This run is read-only: do not modify any file (ORCHESTRA_RESULT.json is the only file you write).
 
 ### Acceptance criteria
 
