@@ -1,0 +1,34 @@
+{
+  "prompts": [
+    [{ "say": "Here is my plan." }, { "result": { "summary": 42, "unexpected": true } }],
+    [{ "say": "Second try." }, { "result": { "summary": "still no subtasks" } }],
+    [
+      { "say": "Corrected plan." },
+      {
+        "result": {
+          "summary": "Add a greeting module and document it.",
+          "subtasks": [
+            {
+              "key": "S1",
+              "title": "Create greeting module",
+              "description": "Add src/greeting.txt with the greeting text.",
+              "paths": ["src/greeting.txt"],
+              "acceptance": ["src/greeting.txt exists"],
+              "dependsOn": [],
+              "size": "S"
+            },
+            {
+              "key": "S2",
+              "title": "Document the greeting",
+              "description": "Add docs/greeting.md describing the greeting.",
+              "paths": ["docs/greeting.md"],
+              "acceptance": ["docs/greeting.md exists"],
+              "dependsOn": ["S1"],
+              "size": "S"
+            }
+          ]
+        }
+      }
+    ]
+  ]
+}

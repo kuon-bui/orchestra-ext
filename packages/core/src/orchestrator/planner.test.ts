@@ -1,0 +1,308 @@
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { MOCK_AGENT_MAIN, scenarioPath } from '@orchestra/mock-agent';
+import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
+import type { ConfigV1, CoreEvent, TaskRecord } from '@orchestra/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createTempRepo } from '../../test/helpers/temp-repo.ts';
+import type { TempRepo } from '../../test/helpers/temp-repo.ts';
+import { AgentRegistry } from '../agents/registry.ts';
+import { DEFAULT_CONFIG } from '../config/defaults.ts';
+import { createPermissionBroker } from '../policy/permission-broker.ts';
+import { createEventPublisher } from '../store/event-publisher.ts';
+import { openStore } from '../store/index.ts';
+import type { Store } from '../store/index.ts';
+import { createTranscriptWriter, readTranscript } from '../store/transcript.ts';
+import { systemClock } from '../util/clock.ts';
+import { createEventBus } from '../util/event-bus.ts';
+import { createTestLogger } from '../util/log.ts';
+import { repoDataDir } from '../util/paths.ts';
+import { WorkspaceManager } from '../workspace/workspace-manager.ts';
+import { buildTaskFile } from './context-builder.ts';
+import { MAX_PLAN_ATTEMPTS, Planner } from './planner.ts';
+import { RunManager } from './run-manager.ts';
+import { TaskService } from './task-service.ts';
+import type { CreateTaskInput } from './task-service.ts';
+
+// Every attempt spawns the mock agent (a real Node process).
+vi.setConfig({ testTimeout: 30_000 });
+
+let home: string;
+let savedHome: string | undefined;
+let repo: TempRepo;
+let store: Store;
+let workspace: WorkspaceManager;
+let service: TaskService;
+let emitted: CoreEvent[];
+
+beforeEach(() => {
+  home = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'orchestra-planner-')));
+  savedHome = process.env.ORCHESTRA_HOME;
+  process.env.ORCHESTRA_HOME = path.join(home, 'home');
+  repo = createTempRepo();
+  store = openStore(repo.path);
+  workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+  emitted = [];
+  const bus = createEventBus();
+  bus.on('*', (e) => emitted.push(e));
+  service = new TaskService({ store, bus, clock: systemClock, workspace });
+});
+
+afterEach(() => {
+  store.close();
+  repo.cleanup();
+  if (savedHome === undefined) delete process.env.ORCHESTRA_HOME;
+  else process.env.ORCHESTRA_HOME = savedHome;
+  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+type Harness = { planner: Planner; rounds: number[]; start: ReturnType<typeof vi.fn> };
+
+/** A planner wired to the mock agent; `scenario` is a mock-agent scenario name or an inline scenario. */
+function harness(scenario: string | object, config: ConfigV1 = withPlanner('mock')): Harness {
+  const file =
+    typeof scenario === 'string' ? scenarioPath(scenario) : path.join(home, `scenario-${Date.now()}.json`);
+  if (typeof scenario !== 'string') writeFileSync(file, JSON.stringify(scenario));
+  const registry = new AgentRegistry([
+    {
+      id: 'mock',
+      transport: 'acp',
+      command: process.execPath,
+      args: [MOCK_AGENT_MAIN],
+      // One process per run: the state file makes `prompts[n]` the n-th run.
+      env: { ORCHESTRA_MOCK_SCENARIO: file, ORCHESTRA_MOCK_STATE_FILE: path.join(home, 'mock-state') },
+      roles: ['planner'],
+      maxConcurrent: 1,
+    },
+  ]);
+  const bus = createEventBus();
+  const logger = createTestLogger();
+  const runManager = new RunManager({
+    store,
+    registry: registry.adapters(),
+    broker: createPermissionBroker({
+      store,
+      publisher: createEventPublisher(store, bus),
+      clock: systemClock,
+      asker: async () => 'deny',
+      logger,
+    }),
+    transcripts: (runId) => createTranscriptWriter(repo.path, runId),
+    bus,
+    logger,
+    clock: systemClock,
+  });
+  const rounds: number[] = [];
+  const start = vi.spyOn(runManager, 'start');
+  const planner = new Planner({
+    taskService: service,
+    runManager,
+    workspace,
+    contextBuilder: {
+      buildTaskFile: (input) => {
+        rounds.push(input.round);
+        return buildTaskFile(input);
+      },
+    },
+    registry,
+    config,
+    logger,
+  });
+  return { planner, rounds, start };
+}
+
+const withPlanner = (planner: string): ConfigV1 => ({ ...DEFAULT_CONFIG, roles: { planner } });
+
+const newTask = (over: Partial<CreateTaskInput> = {}): Promise<TaskRecord> =>
+  service.createTask({ title: 'Add greeting', description: 'Add a greeting', mode: 'step', ...over });
+
+const eventsOf = (taskId: string, type: string) =>
+  store.events.since(0, taskId).filter((e) => e.type === type);
+
+const runs = (taskId: string) => store.runs.listByTask(taskId);
+
+const promptOf = (runId: string): string => {
+  const sent = readTranscript(repo.path, runId).find((r) => r.dir === 'in');
+  return (sent?.data as { text: string }).text;
+};
+
+function planArtifactsGone(task: TaskRecord): void {
+  expect(existsSync(path.join(repoDataDir(repo.path), 'worktrees', task.id, 'plan'))).toBe(false);
+  expect(repo.git(['branch', '--list', `orchestra/${task.id}-plan`])).toBe('');
+  expect(repo.git(['worktree', 'list', '--porcelain'])).not.toContain(`${task.id}/plan`);
+}
+
+describe('Planner', () => {
+  it('saves a valid plan, awaits approval and records overlap warnings in plan.proposed', async () => {
+    const { planner, start } = harness('plan-overlap');
+    const task = await newTask();
+
+    const result = await planner.plan(task.id);
+
+    expect(result.state).toBe('awaiting_plan_approval');
+    const detail = service.getTask(task.id);
+    expect(detail.plans).toHaveLength(1);
+    expect(detail.plans[0]).toMatchObject({ version: 1, status: 'proposed', authorAgent: 'mock' });
+    expect(detail.plans[0]?.body.subtasks.map((s) => s.key)).toEqual(['S1', 'S2', 'S3']);
+    expect(eventsOf(task.id, 'plan.proposed').map((e) => e.payload)).toEqual([
+      {
+        planId: detail.plans[0]?.id,
+        version: 1,
+        authorAgent: 'mock',
+        warnings: { overlaps: [{ a: 'S1', b: 'S2', paths: ['src/lib/**', 'src/lib/helper.ts'] }] },
+      },
+    ]);
+    expect(eventsOf(task.id, 'task.state_changed').map((e) => [(e.payload as { to: string }).to])).toEqual([
+      ['planning'],
+      ['awaiting_plan_approval'],
+    ]);
+
+    expect(start).toHaveBeenCalledOnce();
+    expect(runs(task.id)).toMatchObject([{ kind: 'plan', agentId: 'mock', state: 'succeeded' }]);
+    expect(eventsOf(task.id, 'run.started')[0]?.payload).toMatchObject({ kind: 'plan', mode: 'read_only' });
+    expect(promptOf(runs(task.id)[0]?.id as string)).not.toContain('does not conform');
+    planArtifactsGone(task);
+  });
+
+  it('plans in a worktree at the base commit on the throwaway -plan branch', async () => {
+    const { planner, start } = harness('plan-ok');
+    const task = await newTask();
+    repo.write('later.txt', 'x');
+    repo.git(['add', '-A']);
+    repo.git(['commit', '-q', '-m', 'after the task was created']);
+    const createWorktree = vi.spyOn(workspace, 'createWorktree');
+
+    await planner.plan(task.id);
+
+    expect(repo.git(['rev-parse', 'HEAD'])).not.toBe(task.baseCommit);
+    expect(createWorktree).toHaveBeenCalledWith({
+      taskId: task.id,
+      key: 'plan',
+      branch: `orchestra/${task.id}-plan`,
+      startPoint: task.baseCommit,
+    });
+    const cwd = (start.mock.calls[0]?.[0] as { cwd: string }).cwd;
+    expect(cwd).toBe(await createWorktree.mock.results[0]?.value);
+  });
+
+  it('re-requests a plan that fails the schema twice and succeeds on the third attempt', async () => {
+    const { planner, rounds } = harness('plan-bad-schema-then-ok');
+    const task = await newTask();
+
+    const result = await planner.plan(task.id);
+
+    expect(result.state).toBe('awaiting_plan_approval');
+    expect(rounds).toEqual([0, 1, 2]);
+    const [first, second, third] = runs(task.id);
+    expect(runs(task.id)).toHaveLength(3);
+    expect(promptOf(first?.id as string)).not.toContain('does not conform');
+    for (const run of [second, third]) {
+      expect(promptOf(run?.id as string)).toContain('Your result does not conform to orchestra/plan.v1');
+    }
+    expect(service.getTask(task.id).plans).toHaveLength(1);
+    planArtifactsGone(task);
+  });
+
+  it('fails the task after three cyclic plans, naming the cycle', async () => {
+    const { planner, rounds } = harness('plan-cyclic');
+    const task = await newTask();
+
+    const result = await planner.plan(task.id);
+
+    expect(result.state).toBe('failed');
+    expect(runs(task.id)).toHaveLength(MAX_PLAN_ATTEMPTS);
+    expect(rounds).toEqual([0, 1, 2]);
+    const failed = eventsOf(task.id, 'task.state_changed').at(-1)?.payload as { to: string; reason: string };
+    expect(failed.to).toBe('failed');
+    expect(failed.reason).toContain('planning failed after 3 attempts');
+    expect(failed.reason).toContain('dependency cycle: S1 -> S2 -> S1');
+    expect(service.getTask(task.id).plans).toEqual([]);
+    expect(promptOf(runs(task.id)[1]?.id as string)).toContain('dependency cycle: S1 -> S2 -> S1');
+    planArtifactsGone(task);
+  });
+
+  it('counts a crashed run as an attempt and re-requests without a correction', async () => {
+    const ok = JSON.parse(readFileSync(scenarioPath('plan-ok'), 'utf8')) as { prompts: unknown[] };
+    const { planner } = harness({ prompts: [[{ exit: 3 }], ok.prompts[0]] });
+    const task = await newTask();
+
+    const result = await planner.plan(task.id);
+
+    expect(result.state).toBe('awaiting_plan_approval');
+    expect(runs(task.id).map((r) => r.state)).toEqual(['failed', 'succeeded']);
+    expect(promptOf(runs(task.id)[1]?.id as string)).not.toContain('does not conform');
+  });
+
+  it('fails the task when every run crashes, with the run error in the reason', async () => {
+    const { planner } = harness({ prompts: [[{ exit: 3 }]] });
+    const task = await newTask();
+
+    const result = await planner.plan(task.id);
+
+    expect(result.state).toBe('failed');
+    expect(runs(task.id)).toHaveLength(MAX_PLAN_ATTEMPTS);
+    const failed = eventsOf(task.id, 'task.state_changed').at(-1)?.payload as { reason: string };
+    expect(failed.reason).toMatch(/the planner run failed/);
+    planArtifactsGone(task);
+  });
+
+  it('approves the plan at once in auto mode and readies the root subtasks', async () => {
+    const { planner } = harness('plan-ok');
+    const task = await newTask({ mode: 'auto' });
+
+    const result = await planner.plan(task.id);
+
+    expect(result.state).toBe('running');
+    const detail = service.getTask(task.id);
+    expect(detail.plans[0]?.status).toBe('approved');
+    expect(detail.subtasks.map((s) => [s.key, s.state])).toEqual([
+      ['S1', 'ready'],
+      ['S2', 'pending'],
+    ]);
+  });
+
+  it('uses the task planner agent over the configured role', async () => {
+    const { planner } = harness('plan-ok', withPlanner('claude'));
+    const task = await newTask({ plannerAgent: 'mock' });
+
+    expect((await planner.plan(task.id)).state).toBe('awaiting_plan_approval');
+    expect(runs(task.id)[0]?.agentId).toBe('mock');
+    expect(service.getTask(task.id).plans[0]?.authorAgent).toBe('mock');
+  });
+
+  it('fails without running anything when the planner agent is not configured', async () => {
+    const { planner, start } = harness('plan-ok', withPlanner('ghost'));
+    const task = await newTask();
+
+    const result = await planner.plan(task.id);
+
+    expect(result.state).toBe('failed');
+    expect(start).not.toHaveBeenCalled();
+    const failed = eventsOf(task.id, 'task.state_changed').at(-1)?.payload as { reason: string };
+    expect(failed.reason).toContain("planner agent 'ghost' is not configured");
+  });
+
+  it('rejects a task that is not a draft', async () => {
+    const { planner } = harness('plan-ok');
+    const task = await newTask();
+    await planner.plan(task.id);
+
+    const err = await planner.plan(task.id).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(OrchestraError);
+    expect((err as OrchestraError).code).toBe(ErrorCodes.InvalidState);
+  });
+
+  it('leaves a task cancelled during planning alone', async () => {
+    const { planner } = harness({ prompts: [[{ sleep: 300 }, { stop: 'end_turn' }]] });
+    const task = await newTask();
+    const planning = planner.plan(task.id);
+    while (service.getTask(task.id).task.state !== 'planning') await new Promise((r) => setTimeout(r, 10));
+    await service.transitionTask(task.id, 'cancelled', 'user');
+
+    expect((await planning).state).toBe('cancelled');
+    expect(service.getTask(task.id).plans).toEqual([]);
+    planArtifactsGone(task);
+  });
+});

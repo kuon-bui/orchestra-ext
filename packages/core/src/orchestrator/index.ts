@@ -23,3 +23,7 @@ export {
   resultSchemaFor,
 } from './result-extractor.ts';
 export type { ExtractedResult, ResultSchemaId } from './result-extractor.ts';
+export { MAX_PLAN_ATTEMPTS, Planner } from './planner.ts';
+export type { PlannerOptions } from './planner.ts';
+export { validatePlanSemantics } from './plan-validate.ts';
+export type { PlanOverlap, PlanSemantics } from './plan-validate.ts';

@@ -269,6 +269,31 @@ describe('result delivery and prompt lists', () => {
     expect(stops).toEqual(['end_turn', 'refusal', 'refusal']);
   });
 
+  it('advances the prompt index across processes when ORCHESTRA_MOCK_STATE_FILE is set', async () => {
+    const scenario = { prompts: [[{ say: 'first' }], [{ say: 'second' }], [{ say: 'third' }]] };
+    const stateFile = path.join(tmp.dir, 'mock-state');
+    const texts: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const c = RawClient.spawn(scenario, { tmpDir: tmp.dir, env: { ORCHESTRA_MOCK_STATE_FILE: stateFile } });
+      clients.push(c);
+      await c.prompt(await c.open(tmp.dir));
+      texts.push((c.updates().at(-1) as { content: { text: string } }).content.text);
+      c.kill();
+      await c.exited;
+    }
+    expect(texts).toEqual(['first', 'second', 'third', 'third']);
+    expect(readFileSync(stateFile, 'utf8')).toBe('4');
+  });
+
+  it('starts a fresh process at the first prompt when no state file is set', async () => {
+    const scenario = { prompts: [[{ say: 'first' }], [{ say: 'second' }]] };
+    for (let i = 0; i < 2; i++) {
+      const c = spawnAgent(scenario);
+      await c.prompt(await c.open(tmp.dir));
+      expect((c.updates().at(-1) as { content: { text: string } }).content.text).toBe('first');
+    }
+  });
+
   it('say with channel thought emits agent_thought_chunk', async () => {
     const c = spawnAgent({ prompts: [[{ say: 'hmm', channel: 'thought' }]] });
     const sessionId = await c.open(tmp.dir);

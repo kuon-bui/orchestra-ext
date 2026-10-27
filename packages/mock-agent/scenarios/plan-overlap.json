@@ -1,0 +1,38 @@
+{
+  "prompts": [
+    [
+      { "say": "Plan whose independent subtasks touch the same files." },
+      {
+        "result": {
+          "summary": "Two parallel subtasks both edit under src/.",
+          "subtasks": [
+            {
+              "key": "S1",
+              "title": "Rework the library",
+              "description": "Refactor everything under src/lib.",
+              "paths": ["src/lib/**"],
+              "acceptance": ["library refactored"],
+              "dependsOn": []
+            },
+            {
+              "key": "S2",
+              "title": "Add a helper",
+              "description": "Add src/lib/helper.ts.",
+              "paths": ["src/lib/helper.ts"],
+              "acceptance": ["helper exists"],
+              "dependsOn": []
+            },
+            {
+              "key": "S3",
+              "title": "Document it",
+              "description": "Write docs/lib.md after both.",
+              "paths": ["docs/lib.md"],
+              "acceptance": ["docs exist"],
+              "dependsOn": ["S1", "S2"]
+            }
+          ]
+        }
+      }
+    ]
+  ]
+}

@@ -1,5 +1,6 @@
 // Scenario file (JSON): { requireAuth?, authFails?, ignoreCancel?, prompts: Step[][] }.
-// prompts[n] runs on the n-th session/prompt of the process (the last list is reused afterwards); steps run in order
+// prompts[n] runs on the n-th session/prompt of the process (the last list is reused afterwards); with env
+// ORCHESTRA_MOCK_STATE_FILE the index is kept in that file and so advances across processes. Steps run in order
 // and the turn ends with end_turn unless a step stops it (stop, permission+onReject, cancel). Step semantics live in
 // steps.ts; see stepSchemas below for the exact shapes.
 import { readFileSync } from 'node:fs';

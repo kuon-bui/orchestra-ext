@@ -25,7 +25,10 @@ describe('shipped scenarios', () => {
         'hang',
         'implement-ok',
         'permission',
+        'plan-bad-schema-then-ok',
+        'plan-cyclic',
         'plan-ok',
+        'plan-overlap',
         'review-approve',
         'review-request-changes',
       ].sort(),
@@ -40,6 +43,18 @@ describe('shipped scenarios', () => {
     const res = validatePlan(resultOf('plan-ok'));
     expect(res.ok).toBe(true);
     if (res.ok) expect(res.value.subtasks).toHaveLength(2);
+  });
+
+  it('plan-bad-schema-then-ok fails the schema twice and then yields a valid plan.v1', () => {
+    const results = loadScenario(scenarioPath('plan-bad-schema-then-ok')).prompts.map((steps) => {
+      const step = steps.find((s) => 'result' in s);
+      return step && 'result' in step ? step.result : undefined;
+    });
+    expect(results.map((r) => validatePlan(r).ok)).toEqual([false, false, true]);
+  });
+
+  it.each(['plan-cyclic', 'plan-overlap'])('%s result is a schema-valid plan.v1', (name) => {
+    expect(validatePlan(resultOf(name)).ok).toBe(true);
   });
 
   it('implement-ok result is a valid report.v1', () => {

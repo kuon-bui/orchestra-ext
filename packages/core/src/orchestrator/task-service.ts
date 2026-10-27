@@ -20,7 +20,7 @@ import type { Clock } from '../util/clock.ts';
 import type { EventBus } from '../util/event-bus.ts';
 import { newId } from '../util/ids.ts';
 import { createKeyedMutex } from '../util/mutex.ts';
-import { planGraphErrors } from './plan-graph.ts';
+import { validatePlanSemantics } from './plan-validate.ts';
 import { canTransitionSubtask, canTransitionTask } from './state-machine.ts';
 
 export type TaskServiceOptions = {
@@ -38,7 +38,7 @@ export type CreateTaskInput = {
   mode: TaskMode;
   scope?: string[];
   budget?: TaskBudget;
-  /** Not persisted on the task: it is recorded in the `task.created` event for the planning run to pick up. */
+  /** Plans the task instead of the configured planner role. */
   plannerAgent?: string;
   clientRequestId?: string;
 };
@@ -110,6 +110,7 @@ export class TaskService {
         createdAt: now,
         updatedAt: now,
       };
+      if (input.plannerAgent) row.plannerAgent = input.plannerAgent;
       if (input.scope) row.scope = input.scope;
       if (input.budget) row.budget = input.budget;
       if (input.clientRequestId !== undefined) row.clientRequestId = input.clientRequestId;
@@ -175,7 +176,14 @@ export class TaskService {
   }
 
   /** Stores the next plan version; the previous `proposed` one becomes `superseded`. */
-  savePlan(taskId: string, body: PlanV1, authorAgent: string, baseVersion?: number): Promise<PlanRecord> {
+  savePlan(
+    taskId: string,
+    body: PlanV1,
+    authorAgent: string,
+    baseVersion?: number,
+    /** Advisory findings of plan validation (such as path overlaps), kept in the `plan.proposed` event. */
+    warnings?: unknown,
+  ): Promise<PlanRecord> {
     return this.mutex.run(taskId, () =>
       this.publisher.transact((append) => {
         const task = this.store.tasks.get(taskId);
@@ -212,7 +220,12 @@ export class TaskService {
           taskId,
           type: 'plan.proposed',
           ts: record.createdAt,
-          payload: { planId: record.id, version: record.version, authorAgent },
+          payload: {
+            planId: record.id,
+            version: record.version,
+            authorAgent,
+            ...(warnings === undefined ? {} : { warnings }),
+          },
         });
         return record;
       }),
@@ -240,7 +253,7 @@ export class TaskService {
           throw new OrchestraError(ErrorCodes.InvalidState, `plan version ${version} is already approved`);
         }
         const checked = validatePlan(plan.body);
-        const errors = checked.ok ? planGraphErrors(plan.body) : checked.errors;
+        const errors = checked.ok ? validatePlanSemantics(plan.body).errors : checked.errors;
         if (errors.length > 0) {
           throw new OrchestraError(ErrorCodes.PlanInvalid, `plan version ${version} is invalid`, { errors });
         }

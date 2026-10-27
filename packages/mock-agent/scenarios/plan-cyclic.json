@@ -1,0 +1,30 @@
+{
+  "prompts": [
+    [
+      { "say": "Plan with a dependency cycle." },
+      {
+        "result": {
+          "summary": "S1 and S2 wait for each other.",
+          "subtasks": [
+            {
+              "key": "S1",
+              "title": "First",
+              "description": "Depends on S2.",
+              "paths": ["src/a.ts"],
+              "acceptance": ["done"],
+              "dependsOn": ["S2"]
+            },
+            {
+              "key": "S2",
+              "title": "Second",
+              "description": "Depends on S1.",
+              "paths": ["src/b.ts"],
+              "acceptance": ["done"],
+              "dependsOn": ["S1"]
+            }
+          ]
+        }
+      }
+    ]
+  ]
+}

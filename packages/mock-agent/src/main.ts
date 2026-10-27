@@ -24,6 +24,8 @@ const stream = ndJsonStream(
   Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
   Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
 );
-const connection = createMockAgent(scenario).connect(stream);
+const connection = createMockAgent(scenario, {
+  stateFile: process.env.ORCHESTRA_MOCK_STATE_FILE || undefined,
+}).connect(stream);
 // A pending sleep or hang must not keep the process alive once core closes stdin.
 void connection.closed.then(() => process.exit(0));

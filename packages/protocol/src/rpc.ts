@@ -45,6 +45,8 @@ export type TaskRecord = {
   mode: TaskMode;
   baseCommit: string;
   integrationBranch: string;
+  /** Agent chosen to plan this task; absent means the configured planner role. */
+  plannerAgent?: string;
   scope?: string[];
   budget?: TaskBudget;
   createdAt: number;

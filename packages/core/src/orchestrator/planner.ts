@@ -1,0 +1,172 @@
+import { rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import type { ConfigV1, PlanV1, TaskRecord } from '@orchestra/protocol';
+import type { AgentRegistry } from '../agents/registry.ts';
+import type { Logger } from '../util/log.ts';
+import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
+import { TASK_FILE } from './context-builder.ts';
+import type { buildTaskFile } from './context-builder.ts';
+import { buildPrompt } from './prompts.ts';
+import { RESULT_FILE, buildCorrectionPrompt, extractResult } from './result-extractor.ts';
+import type { RunManager } from './run-manager.ts';
+import type { TaskService } from './task-service.ts';
+import { validatePlanSemantics } from './plan-validate.ts';
+import type { PlanSemantics } from './plan-validate.ts';
+
+/** Spec section 7: a bad plan is requested again at most twice, so three attempts in all. */
+export const MAX_PLAN_ATTEMPTS = 3;
+
+/** Keeps the reason stored with a failed task readable. */
+const MAX_REASON_ERRORS = 5;
+
+export type PlannerOptions = {
+  taskService: TaskService;
+  runManager: Pick<RunManager, 'start'>;
+  workspace: Pick<WorkspaceManager, 'createWorktree' | 'removeWorktree' | 'deleteBranch'>;
+  contextBuilder: { buildTaskFile: typeof buildTaskFile };
+  registry: Pick<AgentRegistry, 'config'>;
+  config: ConfigV1;
+  logger?: Logger;
+};
+
+type Planned = { ok: true; plan: PlanV1; warnings: PlanSemantics['warnings'] };
+type Attempt =
+  | Planned
+  | {
+      ok: false;
+      errors: string[];
+      /** Whether the agent answered (and should be told what was wrong) rather than failing to run. */
+      answered: boolean;
+    };
+
+/**
+ * Turns a `draft` task into a saved, validated plan (spec sections 7 and 8): runs the planner agent
+ * read-only in a throwaway worktree at the task's base commit and asks again, in a new run each time,
+ * while the answer is not a valid plan.
+ */
+export class Planner {
+  private readonly options: PlannerOptions;
+
+  constructor(options: PlannerOptions) {
+    this.options = options;
+  }
+
+  /** Resolves with the task as planning left it: `awaiting_plan_approval`, `running` (auto mode) or `failed`. */
+  async plan(taskId: string): Promise<TaskRecord> {
+    const { taskService } = this.options;
+    const task = await taskService.transitionTask(taskId, 'planning');
+    const agentId = task.plannerAgent ?? this.options.config.roles?.planner;
+    const fail = (reason: string) => taskService.transitionTask(taskId, 'failed', reason);
+    if (!agentId) return fail('planning failed: no planner agent is configured');
+    const agent = this.options.registry.config(agentId);
+    if (!agent) return fail(`planning failed: planner agent '${agentId}' is not configured`);
+    if (agent.untrusted) return fail(`planning failed: planner agent '${agentId}' is untrusted`);
+
+    const worktreeInput = {
+      taskId,
+      key: 'plan',
+      branch: `${this.options.config.git?.branchPrefix ?? 'orchestra/'}${taskId}-plan`,
+      startPoint: task.baseCommit,
+    };
+    let worktree: string | undefined;
+    let planned: Planned | undefined;
+    let lastErrors: string[] = [];
+    let attempts = 0;
+    try {
+      worktree = await this.options.workspace.createWorktree(worktreeInput);
+      let feedback: string[] | undefined;
+      for (let round = 0; round < MAX_PLAN_ATTEMPTS && !planned && this.isPlanning(taskId); round++) {
+        attempts++;
+        const attempt = await this.attempt(task, agentId, worktree, round, feedback);
+        if (attempt.ok) planned = attempt;
+        else {
+          lastErrors = attempt.errors;
+          feedback = attempt.answered ? attempt.errors : undefined;
+          this.options.logger?.warn('plan attempt failed', { taskId, round, errors: attempt.errors });
+        }
+      }
+    } catch (e) {
+      lastErrors = [`planner error: ${e instanceof Error ? e.message : String(e)}`];
+    } finally {
+      await this.cleanup(worktree, worktreeInput.branch);
+    }
+
+    if (!this.isPlanning(taskId)) {
+      // Cancelled, paused or failed by someone else while the agent worked: that decision stands.
+      return taskService.getTask(taskId).task;
+    }
+    if (!planned) return fail(failureReason(attempts, lastErrors));
+    const saved = await taskService.savePlan(taskId, planned.plan, agentId, undefined, planned.warnings);
+    const awaiting = await taskService.transitionTask(taskId, 'awaiting_plan_approval', 'plan ready', {
+      planVersion: saved.version,
+    });
+    if (awaiting.mode !== 'auto') return awaiting;
+    await taskService.approvePlan(taskId, saved.version);
+    return taskService.getTask(taskId).task;
+  }
+
+  /** One planner run followed by extraction and validation of what it produced. */
+  private async attempt(
+    task: TaskRecord,
+    agentId: string,
+    worktree: string,
+    round: number,
+    feedback: string[] | undefined,
+  ): Promise<Attempt> {
+    const { runManager, contextBuilder, config } = this.options;
+    // A result left behind by a failed run must not be mistaken for this run's answer.
+    rmSync(path.join(worktree, RESULT_FILE), { force: true });
+    writeFileSync(
+      path.join(worktree, TASK_FILE),
+      contextBuilder.buildTaskFile({ task, depSummaries: [], runKind: 'plan', round }),
+    );
+    const prompt = [buildPrompt('plan'), ...(feedback ? [buildCorrectionPrompt(feedback, 'plan.v1')] : [])];
+    const { done } = runManager.start({
+      taskId: task.id,
+      kind: 'plan',
+      agentId,
+      cwd: worktree,
+      mode: 'read_only',
+      prompt: prompt.join('\n\n'),
+      timeouts: {
+        idleTimeoutMs: secondsToMs(config.limits?.runIdleTimeoutSec),
+        hardTimeoutMs: secondsToMs(config.limits?.runHardTimeoutSec),
+      },
+    });
+    const outcome = await done;
+    if (outcome.state !== 'succeeded') {
+      const why = outcome.error?.message ?? outcome.stopReason ?? 'no reason given';
+      return { ok: false, errors: [`the planner run ${outcome.state}: ${why}`], answered: false };
+    }
+    const extracted = extractResult(worktree, outcome.finalText, 'plan.v1');
+    if (!extracted.ok) return { ok: false, errors: extracted.errors, answered: true };
+    const { errors, warnings } = validatePlanSemantics(extracted.value);
+    if (errors.length > 0) return { ok: false, errors, answered: true };
+    return { ok: true, plan: extracted.value, warnings };
+  }
+
+  private isPlanning(taskId: string): boolean {
+    return this.options.taskService.getTask(taskId).task.state === 'planning';
+  }
+
+  private async cleanup(worktree: string | undefined, branch: string): Promise<void> {
+    const { workspace, logger } = this.options;
+    if (!worktree) return;
+    try {
+      await workspace.removeWorktree(worktree, { force: true });
+      await workspace.deleteBranch(branch);
+    } catch (e) {
+      logger?.warn('could not remove the plan worktree and branch', { worktree, branch, error: String(e) });
+    }
+  }
+}
+
+function secondsToMs(seconds: number | undefined): number | undefined {
+  return seconds === undefined ? undefined : seconds * 1000;
+}
+
+function failureReason(attempts: number, errors: string[]): string {
+  const shown = errors.slice(0, MAX_REASON_ERRORS).join('; ');
+  const more = errors.length > MAX_REASON_ERRORS ? `; and ${errors.length - MAX_REASON_ERRORS} more` : '';
+  return `planning failed after ${attempts} attempt${attempts === 1 ? '' : 's'}: ${shown}${more}`;
+}

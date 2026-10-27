@@ -40,6 +40,7 @@ const TASK_FIELDS: Fields<TaskRow> = {
   updatedAt: plain('updated_at'),
   clientRequestId: plain('client_request_id'),
   pausedFrom: plain('paused_from'),
+  plannerAgent: plain('planner_agent'),
 };
 
 const PLAN_FIELDS: Fields<PlanRecord> = {

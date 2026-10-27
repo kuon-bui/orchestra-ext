@@ -136,6 +136,7 @@ describe('createTask', () => {
       integrationBranch: `orchestra/${task.id}`,
       scope: ['src'],
       budget: { maxUsd: 5 },
+      plannerAgent: 'claude',
       createdAt: clock.now(),
     });
     expect(repo.git(['rev-parse', task.integrationBranch])).toBe(head);
@@ -455,6 +456,14 @@ describe('savePlan', () => {
       { planId: v3.id, version: 3, authorAgent: 'user' },
     ]);
     expect(emitted.filter((e) => e.type === 'plan.proposed')).toHaveLength(3);
+  });
+
+  it('keeps validation warnings in the plan.proposed payload', async () => {
+    const task = await service.createTask(input());
+    const warnings = { overlaps: [{ a: 'S1', b: 'S2', paths: ['src/**'] }] };
+    const plan = await service.savePlan(task.id, dagPlan(), 'planner', undefined, warnings);
+    const [proposed] = stored(task.id).filter((e) => e.type === 'plan.proposed');
+    expect(proposed?.payload).toEqual({ planId: plan.id, version: 1, authorAgent: 'planner', warnings });
   });
 
   it('throws VersionConflict for a stale baseVersion and changes nothing', async () => {

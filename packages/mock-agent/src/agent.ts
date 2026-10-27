@@ -4,15 +4,21 @@ import { MOCK_AGENT_NAME } from './meta.ts';
 import { log } from './log.ts';
 import { stepsForPrompt } from './scenario.ts';
 import type { Scenario } from './scenario.ts';
+import { createPromptCounter } from './prompt-counter.ts';
 import { runSteps } from './steps.ts';
 
 export const AUTH_METHOD_ID = 'mock-login';
 
-export function createMockAgent(scenario: Scenario): AgentApp {
+export type MockAgentOptions = {
+  /** File that holds the prompt index shared across processes (env ORCHESTRA_MOCK_STATE_FILE). */
+  stateFile?: string;
+};
+
+export function createMockAgent(scenario: Scenario, options: MockAgentOptions = {}): AgentApp {
   const sessions = new Map<string, { cwd: string }>();
   const running = new Map<string, AbortController>();
   let authenticated = false;
-  let promptCount = 0;
+  const nextPromptIndex = createPromptCounter(options.stateFile);
   let sessionCount = 0;
 
   return agent({ name: MOCK_AGENT_NAME })
@@ -44,7 +50,7 @@ export function createMockAgent(scenario: Scenario): AgentApp {
       log({ dir: 'in', method: methods.agent.session.prompt, params });
       const session = sessions.get(params.sessionId);
       if (!session) throw RequestError.invalidParams(undefined, `unknown session ${params.sessionId}`);
-      const steps = stepsForPrompt(scenario, promptCount++);
+      const steps = stepsForPrompt(scenario, nextPromptIndex());
       const abort = new AbortController();
       running.set(params.sessionId, abort);
       try {
