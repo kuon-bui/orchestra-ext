@@ -143,9 +143,20 @@ describe('extractResult from the final text', () => {
     }
   });
 
-  it('ignores a stray closing brace after the result', () => {
-    const text = `${JSON.stringify(report)}\n} done`;
-    expect(extractResult(worktree, text, 'report.v1').ok).toBe(true);
+  it('ignores a stray closing brace after the result, however many brace snippets precede it', () => {
+    const snippets = 'if (x) { y(); }\n';
+    for (const count of [0, 1000, 2000, 10_000]) {
+      const text = `${snippets.repeat(count)}${JSON.stringify(report)}\n} done`;
+      expect(extractResult(worktree, text, 'report.v1')).toEqual({ ok: true, value: report, source: 'text' });
+    }
+  });
+
+  it('does not take long on braces that never balance', () => {
+    const started = Date.now();
+    const text = `${'{'.repeat(50_000)}"}${'x'.repeat(200_000)}`;
+    expect(findJsonInText(text)).toBeUndefined();
+    // Was ~4 s before the scan was bounded per closing brace; the bound is generous to stay stable on CI.
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 
   it('takes the strictly last object: a later brace snippet is an error, not a fallback to an earlier one', () => {
