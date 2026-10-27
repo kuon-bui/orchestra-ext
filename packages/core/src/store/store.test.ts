@@ -49,12 +49,12 @@ function task(over: Partial<TaskRow> = {}): TaskRow {
 }
 
 describe('migrate', () => {
-  it('brings an empty database to user_version 1 and is idempotent', () => {
+  it('brings an empty database to the latest user_version and is idempotent', () => {
     const db = openDb(path.join(tmp, 'm.db'));
     try {
       expect(currentVersion(db)).toBe(0);
-      expect(migrate(db)).toBe(1);
-      expect(migrate(db)).toBe(1);
+      expect(migrate(db)).toBe(2);
+      expect(migrate(db)).toBe(2);
       const tables = db.sqlite
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -406,6 +406,6 @@ describe('openStore', () => {
     store = undefined;
     const again = open();
     expect(again.tasks.get(t.id)?.id).toBe(t.id);
-    expect(currentVersion(again.db)).toBe(1);
+    expect(currentVersion(again.db)).toBe(2);
   });
 });

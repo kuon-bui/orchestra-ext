@@ -9,7 +9,7 @@ type Fields<T> = Record<keyof T & string, Field>;
 type Patch<T> = { [K in keyof Omit<T, 'id'>]?: T[K] | null };
 type Row = Record<string, unknown>;
 
-export type TaskRow = TaskRecord & { clientRequestId?: string };
+export type TaskRow = TaskRecord & { clientRequestId?: string; pausedFrom?: TaskRecord['state'] };
 export type RunRow = RunRecord & { pid?: number };
 export type SubtaskRow = Omit<SubtaskRecord, 'dependsOn'>;
 export type PermissionRequestRecord = {
@@ -39,6 +39,7 @@ const TASK_FIELDS: Fields<TaskRow> = {
   createdAt: plain('created_at'),
   updatedAt: plain('updated_at'),
   clientRequestId: plain('client_request_id'),
+  pausedFrom: plain('paused_from'),
 };
 
 const PLAN_FIELDS: Fields<PlanRecord> = {
@@ -161,8 +162,8 @@ function createTable<T extends { id: string }>(db: Db, table: string, fields: Fi
 
 export type TaskRepo = Table<TaskRow> & {
   getByClientRequestId(clientRequestId: string): TaskRow | undefined;
-  /** Newest first (ULID order). */
-  list(filter?: { state?: TaskRecord['state']; limit?: number }): TaskRow[];
+  /** Newest first (ULID order); `before` is an exclusive upper bound on the id (keyset paging). */
+  list(filter?: { state?: TaskRecord['state']; limit?: number; before?: string }): TaskRow[];
 };
 export type PlanRepo = Table<PlanRecord> & { listByTask(taskId: string): PlanRecord[] };
 export type SubtaskRepo = {
@@ -201,9 +202,11 @@ export function createRepos(db: Db): Repos {
     list(filter = {}) {
       return all(
         TASK_FIELDS,
-        'SELECT * FROM tasks WHERE (? IS NULL OR state = ?) ORDER BY id DESC LIMIT ?',
+        'SELECT * FROM tasks WHERE (? IS NULL OR state = ?) AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?',
         filter.state ?? null,
         filter.state ?? null,
+        filter.before ?? null,
+        filter.before ?? null,
         filter.limit ?? -1,
       );
     },

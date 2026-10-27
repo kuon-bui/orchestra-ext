@@ -1,0 +1,691 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ErrorCodes, OrchestraError, TASK_STATES } from '@orchestra/protocol';
+import type { CoreEvent, PlanV1, TaskState } from '@orchestra/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createFakeClock } from '../../test/helpers/fake-clock.ts';
+import type { FakeClock } from '../../test/helpers/fake-clock.ts';
+import { createTempRepo } from '../../test/helpers/temp-repo.ts';
+import type { TempRepo } from '../../test/helpers/temp-repo.ts';
+import { openStore } from '../store/index.ts';
+import type { Store } from '../store/index.ts';
+import { createEventBus } from '../util/event-bus.ts';
+import { newId } from '../util/ids.ts';
+import { repoDataDir } from '../util/paths.ts';
+import { WorkspaceManager } from '../workspace/workspace-manager.ts';
+import { TaskService } from './task-service.ts';
+import type { CreateTaskInput } from './task-service.ts';
+
+let home: string;
+let savedHome: string | undefined;
+let repo: TempRepo;
+let store: Store;
+let workspace: WorkspaceManager;
+let clock: FakeClock;
+let emitted: CoreEvent[];
+let failAppends: boolean;
+let service: TaskService;
+
+beforeEach(() => {
+  home = mkdtempSync(path.join(os.tmpdir(), 'orchestra-tasksvc-'));
+  savedHome = process.env.ORCHESTRA_HOME;
+  process.env.ORCHESTRA_HOME = path.join(home, 'home');
+  repo = createTempRepo();
+  store = openStore(repo.path);
+  workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+  clock = createFakeClock();
+  emitted = [];
+  failAppends = false;
+  service = makeService();
+});
+
+afterEach(() => {
+  store.close();
+  repo.cleanup();
+  if (savedHome === undefined) delete process.env.ORCHESTRA_HOME;
+  else process.env.ORCHESTRA_HOME = savedHome;
+  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+function makeService(branchPrefix?: string): TaskService {
+  const bus = createEventBus();
+  bus.on('*', (e) => emitted.push(e));
+  // Same store, but event appends can be made to fail to prove state changes roll back with them.
+  const flaky: Store = {
+    ...store,
+    events: {
+      ...store.events,
+      append(event) {
+        if (failAppends) throw new Error('append failed');
+        return store.events.append(event);
+      },
+    },
+  };
+  return new TaskService({ store: flaky, bus, clock, workspace, branchPrefix });
+}
+
+const input = (over: Partial<CreateTaskInput> = {}): CreateTaskInput => ({
+  title: 'Add login',
+  description: 'Implement the login page',
+  mode: 'step',
+  ...over,
+});
+
+const subtaskSpec = (key: string, dependsOn: string[] = [], over: Record<string, unknown> = {}) => ({
+  key,
+  title: `Subtask ${key}`,
+  description: `Do ${key}`,
+  paths: [`src/${key}`],
+  acceptance: ['it works'],
+  dependsOn,
+  ...over,
+});
+
+// S1 and S2 are roots, S3 needs both, S4 needs S3.
+const dagPlan = (): PlanV1 => ({
+  summary: 'plan',
+  subtasks: [
+    subtaskSpec('S1'),
+    subtaskSpec('S2', [], { preferredAgent: 'claude' }),
+    subtaskSpec('S3', ['S1', 'S2']),
+    subtaskSpec('S4', ['S3']),
+  ],
+});
+
+async function taskAwaitingApproval(plan: PlanV1 = dagPlan()) {
+  const task = await service.createTask(input());
+  await service.transitionTask(task.id, 'planning');
+  await service.savePlan(task.id, plan, 'planner');
+  await service.transitionTask(task.id, 'awaiting_plan_approval');
+  return task;
+}
+
+async function approvedTask() {
+  const task = await taskAwaitingApproval();
+  await service.approvePlan(task.id, 1);
+  const byKey = new Map(service.getTask(task.id).subtasks.map((s) => [s.key, s]));
+  return { task, subtask: (key: string) => byKey.get(key)!.id };
+}
+
+const stored = (taskId: string) => store.events.since(0, taskId);
+const types = (events: CoreEvent[]) => events.map((e) => e.type);
+
+async function rejection(promise: Promise<unknown>): Promise<OrchestraError> {
+  const err: unknown = await promise.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(OrchestraError);
+  return err as OrchestraError;
+}
+
+describe('createTask', () => {
+  it('records HEAD as base commit, creates the integration branch and a draft task with its event', async () => {
+    const head = repo.git(['rev-parse', 'HEAD']);
+    const task = await service.createTask(
+      input({ scope: ['src'], budget: { maxUsd: 5 }, plannerAgent: 'claude' }),
+    );
+
+    expect(task).toMatchObject({
+      title: 'Add login',
+      description: 'Implement the login page',
+      state: 'draft',
+      mode: 'step',
+      baseCommit: head,
+      integrationBranch: `orchestra/${task.id}`,
+      scope: ['src'],
+      budget: { maxUsd: 5 },
+      createdAt: clock.now(),
+    });
+    expect(repo.git(['rev-parse', task.integrationBranch])).toBe(head);
+    expect(service.getTask(task.id).task).toEqual(task);
+
+    const [created, ...rest] = stored(task.id);
+    expect(rest).toEqual([]);
+    expect(created).toMatchObject({
+      type: 'task.created',
+      payload: { baseCommit: head, integrationBranch: task.integrationBranch, plannerAgent: 'claude' },
+    });
+    expect(emitted).toEqual([created]);
+  });
+
+  it('honours a custom branch prefix', async () => {
+    service = makeService('work/');
+    const task = await service.createTask(input());
+    expect(task.integrationBranch).toBe(`work/${task.id}`);
+    expect(await workspace.branchExists(task.integrationBranch)).toBe(true);
+  });
+
+  it('is idempotent on clientRequestId and does not touch git again', async () => {
+    const first = await service.createTask(input({ clientRequestId: 'req-1' }));
+    const headSpy = vi.spyOn(workspace, 'headCommit');
+    const branchSpy = vi.spyOn(workspace, 'createBranch');
+
+    const again = await service.createTask(input({ clientRequestId: 'req-1', title: 'different' }));
+
+    expect(again).toEqual(first);
+    expect(headSpy).not.toHaveBeenCalled();
+    expect(branchSpy).not.toHaveBeenCalled();
+    expect(store.tasks.list()).toHaveLength(1);
+    expect(types(stored(first.id))).toEqual(['task.created']);
+  });
+
+  it('collapses concurrent requests with the same clientRequestId into one task', async () => {
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => service.createTask(input({ clientRequestId: 'same' }))),
+    );
+    expect(new Set(results.map((t) => t.id)).size).toBe(1);
+    expect(store.tasks.list()).toHaveLength(1);
+    expect(repo.git(['branch', '--list', 'orchestra/*']).split('\n')).toHaveLength(1);
+  });
+
+  it('creates distinct tasks without a clientRequestId', async () => {
+    const a = await service.createTask(input());
+    const b = await service.createTask(input());
+    expect(a.id).not.toBe(b.id);
+  });
+
+  it('removes the branch again when the task cannot be stored', async () => {
+    failAppends = true;
+    await expect(service.createTask(input())).rejects.toThrow('append failed');
+    expect(store.tasks.list()).toEqual([]);
+    expect(repo.git(['branch', '--list', 'orchestra/*'])).toBe('');
+    expect(emitted).toEqual([]);
+  });
+});
+
+describe('transitionTask', () => {
+  it('walks the happy path, appending one state_changed event per step and emitting after commit', async () => {
+    const task = await service.createTask(input());
+    const path: TaskState[] = [
+      'planning',
+      'awaiting_plan_approval',
+      'running',
+      'integrating',
+      'awaiting_user_review',
+      'completed',
+    ];
+    let from: TaskState = 'draft';
+    for (const to of path) {
+      clock.advance(10);
+      const updated = await service.transitionTask(task.id, to, `to ${to}`, { note: 1 });
+      expect(updated).toMatchObject({ state: to, updatedAt: clock.now() });
+      const last = stored(task.id).at(-1)!;
+      expect(last).toMatchObject({
+        type: 'task.state_changed',
+        ts: clock.now(),
+        payload: { from, to, reason: `to ${to}`, note: 1 },
+      });
+      expect(emitted.at(-1)).toEqual(last);
+      from = to;
+    }
+    expect(service.getTask(task.id).task.state).toBe('completed');
+    expect(emitted).toEqual(stored(task.id));
+  });
+
+  it('supports the loops back to running', async () => {
+    const task = await service.createTask(input());
+    for (const to of ['planning', 'awaiting_plan_approval', 'running', 'integrating'] as const) {
+      await service.transitionTask(task.id, to);
+    }
+    await service.transitionTask(task.id, 'running', 'verify failed');
+    await service.transitionTask(task.id, 'integrating');
+    await service.transitionTask(task.id, 'awaiting_user_review');
+    await service.transitionTask(task.id, 'running', 'request changes');
+    expect(service.getTask(task.id).task.state).toBe('running');
+  });
+
+  it('rejects an illegal transition with InvalidState and leaves no trace', async () => {
+    const task = await service.createTask(input());
+    emitted.length = 0;
+    const err = await rejection(service.transitionTask(task.id, 'running'));
+    expect(err.code).toBe(ErrorCodes.InvalidState);
+    expect(service.getTask(task.id).task.state).toBe('draft');
+    expect(types(stored(task.id))).toEqual(['task.created']);
+    expect(emitted).toEqual([]);
+  });
+
+  it('rejects every move out of a terminal state', async () => {
+    const task = await service.createTask(input());
+    await service.transitionTask(task.id, 'cancelled');
+    for (const to of TASK_STATES) {
+      expect((await rejection(service.transitionTask(task.id, to))).code).toBe(ErrorCodes.InvalidState);
+    }
+  });
+
+  it('answers NotFound for an unknown task', async () => {
+    expect((await rejection(service.transitionTask('nope', 'planning'))).code).toBe(ErrorCodes.NotFound);
+  });
+
+  it('rolls the state change back when the event cannot be appended', async () => {
+    const task = await service.createTask(input());
+    emitted.length = 0;
+    failAppends = true;
+    await expect(service.transitionTask(task.id, 'planning')).rejects.toThrow('append failed');
+    failAppends = false;
+
+    expect(service.getTask(task.id).task).toMatchObject({ state: 'draft', updatedAt: task.updatedAt });
+    expect(types(stored(task.id))).toEqual(['task.created']);
+    expect(emitted).toEqual([]);
+    await expect(service.transitionTask(task.id, 'planning')).resolves.toMatchObject({ state: 'planning' });
+  });
+
+  it('serialises 50 concurrent transitions of one task and its subtasks into a consistent event log', async () => {
+    const { task, subtask } = await approvedTask();
+    const s1 = subtask('S1');
+    store.events.append({ taskId: task.id, type: 'run.started', ts: 0, payload: null });
+    const firstSeq = store.events.lastSeq();
+
+    // Valid only when applied in call order, one after the other: pause/resume 20 times on the task,
+    // and in_progress/ready flips on a subtask in between.
+    const calls: Promise<unknown>[] = [];
+    for (let i = 0; i < 20; i++) {
+      calls.push(service.transitionTask(task.id, 'paused', `p${i}`));
+      calls.push(service.transitionTask(task.id, 'running', `r${i}`));
+      if (i < 10) {
+        calls.push(service.transitionSubtask(s1, 'in_progress', `i${i}`));
+        calls.push(service.transitionSubtask(s1, 'ready', `y${i}`));
+      }
+    }
+    expect(calls).toHaveLength(60);
+    await Promise.all(calls);
+
+    const events = store.events.since(firstSeq, task.id);
+    expect(events).toHaveLength(60);
+    expect(events.map((e) => e.seq)).toEqual(Array.from({ length: 60 }, (_, i) => firstSeq + 1 + i));
+    const chain = (type: string, start: string) => {
+      let at = start;
+      for (const e of events.filter((x) => x.type === type)) {
+        const p = e.payload as { from: string; to: string };
+        expect(p.from).toBe(at);
+        at = p.to;
+      }
+      return at;
+    };
+    expect(chain('task.state_changed', 'running')).toBe('running');
+    expect(chain('subtask.state_changed', 'ready')).toBe('ready');
+    expect(emitted.slice(-60).map((e) => e.seq)).toEqual(events.map((e) => e.seq));
+  });
+
+  describe('pausing', () => {
+    it('remembers the state it paused from and only resumes there', async () => {
+      const task = await service.createTask(input());
+      await service.transitionTask(task.id, 'planning');
+
+      await service.transitionTask(task.id, 'paused', 'budget exceeded');
+      expect(store.tasks.get(task.id)?.pausedFrom).toBe('planning');
+      expect(stored(task.id).at(-1)?.payload).toMatchObject({
+        from: 'planning',
+        to: 'paused',
+        pausedFrom: 'planning',
+        reason: 'budget exceeded',
+      });
+
+      expect((await rejection(service.transitionTask(task.id, 'running'))).code).toBe(
+        ErrorCodes.InvalidState,
+      );
+      expect((await rejection(service.transitionTask(task.id, 'paused'))).code).toBe(ErrorCodes.InvalidState);
+      expect(service.getTask(task.id).task.state).toBe('paused');
+
+      await service.transitionTask(task.id, 'planning', 'resumed');
+      expect(store.tasks.get(task.id)).toMatchObject({ state: 'planning' });
+      expect(store.tasks.get(task.id)?.pausedFrom).toBeUndefined();
+    });
+
+    it('can be cancelled or failed while paused', async () => {
+      for (const to of ['cancelled', 'failed'] as const) {
+        const task = await service.createTask(input());
+        await service.transitionTask(task.id, 'paused');
+        await expect(service.transitionTask(task.id, to)).resolves.toMatchObject({ state: to });
+        expect(store.tasks.get(task.id)?.pausedFrom).toBeUndefined();
+      }
+    });
+
+    it('pauses from every non-terminal state and resumes into it', async () => {
+      const resumable: TaskState[] = [
+        'draft',
+        'planning',
+        'awaiting_plan_approval',
+        'running',
+        'integrating',
+        'awaiting_user_review',
+      ];
+      for (const state of resumable) {
+        const task = await service.createTask(input());
+        store.tasks.update(task.id, { state });
+        await service.transitionTask(task.id, 'paused');
+        await expect(service.transitionTask(task.id, state)).resolves.toMatchObject({ state });
+      }
+    });
+
+    it('does not leak pausedFrom or clientRequestId into task records', async () => {
+      const task = await service.createTask(input({ clientRequestId: 'x' }));
+      const paused = await service.transitionTask(task.id, 'paused');
+      for (const record of [task, paused, service.getTask(task.id).task, service.listTasks().items[0]!]) {
+        expect(record).not.toHaveProperty('clientRequestId');
+        expect(record).not.toHaveProperty('pausedFrom');
+      }
+    });
+  });
+});
+
+describe('transitionSubtask', () => {
+  it('moves a subtask through its life and records subtask.state_changed events', async () => {
+    const { task, subtask } = await approvedTask();
+    const id = subtask('S1');
+    const steps = [
+      'in_progress',
+      'in_review',
+      'changes_requested',
+      'in_progress',
+      'in_review',
+      'approved',
+      'merged',
+    ] as const;
+    for (const to of steps) {
+      const updated = await service.transitionSubtask(id, to, 'step', { runId: 'R' });
+      expect(updated.state).toBe(to);
+      expect(stored(task.id).at(-1)).toMatchObject({
+        type: 'subtask.state_changed',
+        payload: { subtaskId: id, key: 'S1', to, reason: 'step', runId: 'R' },
+      });
+      expect(emitted.at(-1)).toEqual(stored(task.id).at(-1));
+    }
+  });
+
+  it('supports reassignment, retry after block and merge-conflict fixes', async () => {
+    const { subtask } = await approvedTask();
+    const id = subtask('S1');
+    await service.transitionSubtask(id, 'in_progress');
+    await service.transitionSubtask(id, 'ready', 'agent unavailable');
+    await service.transitionSubtask(id, 'in_progress');
+    await service.transitionSubtask(id, 'in_review');
+    await service.transitionSubtask(id, 'blocked', 'rounds exhausted');
+    await service.transitionSubtask(id, 'ready', 'user retry');
+    await service.transitionSubtask(id, 'in_progress');
+    await service.transitionSubtask(id, 'in_review');
+    await service.transitionSubtask(id, 'approved');
+    await expect(service.transitionSubtask(id, 'in_progress', 'merge conflict')).resolves.toMatchObject({
+      state: 'in_progress',
+    });
+  });
+
+  it('rejects illegal transitions and unknown subtasks', async () => {
+    const { task, subtask } = await approvedTask();
+    const before = stored(task.id).length;
+    expect((await rejection(service.transitionSubtask(subtask('S3'), 'in_progress'))).code).toBe(
+      ErrorCodes.InvalidState,
+    );
+    expect((await rejection(service.transitionSubtask(subtask('S1'), 'merged'))).code).toBe(
+      ErrorCodes.InvalidState,
+    );
+    expect((await rejection(service.transitionSubtask('nope', 'ready'))).code).toBe(ErrorCodes.NotFound);
+    expect(stored(task.id)).toHaveLength(before);
+  });
+
+  it('rolls back with its event', async () => {
+    const { task, subtask } = await approvedTask();
+    const before = stored(task.id).length;
+    failAppends = true;
+    await expect(service.transitionSubtask(subtask('S1'), 'in_progress')).rejects.toThrow('append failed');
+    failAppends = false;
+    expect(store.subtasks.get(subtask('S1'))?.state).toBe('ready');
+    expect(stored(task.id)).toHaveLength(before);
+  });
+});
+
+describe('savePlan', () => {
+  it('versions plans, superseding the previous proposed one', async () => {
+    const task = await service.createTask(input());
+    const v1 = await service.savePlan(task.id, dagPlan(), 'planner');
+    const v2 = await service.savePlan(task.id, dagPlan(), 'user', 1);
+    const v3 = await service.savePlan(task.id, dagPlan(), 'user', 2);
+
+    expect([v1.version, v2.version, v3.version]).toEqual([1, 2, 3]);
+    expect(service.getTask(task.id).plans.map((p) => [p.version, p.status, p.authorAgent])).toEqual([
+      [1, 'superseded', 'planner'],
+      [2, 'superseded', 'user'],
+      [3, 'proposed', 'user'],
+    ]);
+    const proposed = stored(task.id).filter((e) => e.type === 'plan.proposed');
+    expect(proposed.map((e) => e.payload)).toEqual([
+      { planId: v1.id, version: 1, authorAgent: 'planner' },
+      { planId: v2.id, version: 2, authorAgent: 'user' },
+      { planId: v3.id, version: 3, authorAgent: 'user' },
+    ]);
+    expect(emitted.filter((e) => e.type === 'plan.proposed')).toHaveLength(3);
+  });
+
+  it('throws VersionConflict for a stale baseVersion and changes nothing', async () => {
+    const task = await service.createTask(input());
+    await service.savePlan(task.id, dagPlan(), 'planner');
+    await service.savePlan(task.id, dagPlan(), 'planner', 1);
+
+    const err = await rejection(service.savePlan(task.id, dagPlan(), 'user', 1));
+    expect(err.code).toBe(ErrorCodes.VersionConflict);
+    expect(err.data).toEqual({ currentVersion: 2 });
+    expect((await rejection(service.savePlan(task.id, dagPlan(), 'user', 0))).code).toBe(
+      ErrorCodes.VersionConflict,
+    );
+    expect(service.getTask(task.id).plans.map((p) => [p.version, p.status])).toEqual([
+      [1, 'superseded'],
+      [2, 'proposed'],
+    ]);
+  });
+
+  it('accepts baseVersion 0 for the first plan and rejects concurrent writers with the same base', async () => {
+    const task = await service.createTask(input());
+    await service.savePlan(task.id, dagPlan(), 'planner', 0);
+    const outcomes = await Promise.allSettled([
+      service.savePlan(task.id, dagPlan(), 'a', 1),
+      service.savePlan(task.id, dagPlan(), 'b', 1),
+    ]);
+    expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'rejected']);
+    expect(service.getTask(task.id).plans.map((p) => p.version)).toEqual([1, 2]);
+  });
+
+  it('refuses unknown and finished tasks', async () => {
+    expect((await rejection(service.savePlan('nope', dagPlan(), 'a'))).code).toBe(ErrorCodes.NotFound);
+    const task = await service.createTask(input());
+    await service.transitionTask(task.id, 'cancelled');
+    expect((await rejection(service.savePlan(task.id, dagPlan(), 'a'))).code).toBe(ErrorCodes.InvalidState);
+  });
+});
+
+describe('approvePlan', () => {
+  it('materialises the DAG, readies the roots and starts the task', async () => {
+    const task = await taskAwaitingApproval();
+    emitted.length = 0;
+    await service.approvePlan(task.id, 1);
+
+    const detail = service.getTask(task.id);
+    expect(detail.task.state).toBe('running');
+    expect(detail.plans.map((p) => p.status)).toEqual(['approved']);
+    const byKey = new Map(detail.subtasks.map((s) => [s.key, s]));
+    expect([...byKey.keys()].sort()).toEqual(['S1', 'S2', 'S3', 'S4']);
+    expect([...byKey.values()].map((s) => [s.key, s.state]).sort()).toEqual([
+      ['S1', 'ready'],
+      ['S2', 'ready'],
+      ['S3', 'pending'],
+      ['S4', 'pending'],
+    ]);
+    expect(byKey.get('S3')?.dependsOn.sort()).toEqual([byKey.get('S1')!.id, byKey.get('S2')!.id].sort());
+    expect(byKey.get('S4')?.dependsOn).toEqual([byKey.get('S3')!.id]);
+    expect(byKey.get('S1')?.dependsOn).toEqual([]);
+    expect(byKey.get('S2')).toMatchObject({
+      taskId: task.id,
+      planId: detail.plans[0]!.id,
+      title: 'Subtask S2',
+      spec: { description: 'Do S2', paths: ['src/S2'], acceptance: ['it works'] },
+      assignedAgent: 'claude',
+      branch: `orchestra/${task.id}-S2`,
+      reviewRound: 0,
+    });
+    expect(byKey.get('S1')?.assignedAgent).toBeUndefined();
+    expect(byKey.get('S1')?.worktreePath).toBeUndefined();
+
+    expect(emitted.map((e) => e.type)).toEqual([
+      'plan.approved',
+      'subtask.state_changed',
+      'subtask.state_changed',
+      'task.state_changed',
+    ]);
+    expect(emitted.at(-1)?.payload).toMatchObject({ from: 'awaiting_plan_approval', to: 'running' });
+    expect(emitted).toEqual(stored(task.id).slice(-4));
+  });
+
+  it('approves the version asked for, not just the latest', async () => {
+    const task = await service.createTask(input());
+    await service.transitionTask(task.id, 'planning');
+    await service.savePlan(task.id, dagPlan(), 'planner');
+    const single: PlanV1 = { summary: 'one', subtasks: [subtaskSpec('S1')] };
+    await service.savePlan(task.id, single, 'user', 1);
+    await service.transitionTask(task.id, 'awaiting_plan_approval');
+
+    expect((await rejection(service.approvePlan(task.id, 1))).code).toBe(ErrorCodes.VersionConflict);
+    expect((await rejection(service.approvePlan(task.id, 7))).code).toBe(ErrorCodes.NotFound);
+    await service.approvePlan(task.id, 2);
+    expect(service.getTask(task.id).subtasks.map((s) => s.key)).toEqual(['S1']);
+  });
+
+  it('requires the task to be awaiting approval and the plan not yet approved', async () => {
+    const draft = await service.createTask(input());
+    await service.savePlan(draft.id, dagPlan(), 'planner');
+    expect((await rejection(service.approvePlan(draft.id, 1))).code).toBe(ErrorCodes.InvalidState);
+    expect((await rejection(service.approvePlan('nope', 1))).code).toBe(ErrorCodes.NotFound);
+
+    const task = await taskAwaitingApproval();
+    await service.approvePlan(task.id, 1);
+    expect((await rejection(service.approvePlan(task.id, 1))).code).toBe(ErrorCodes.InvalidState);
+  });
+
+  it.each([
+    ['a dependency on an unknown key', [subtaskSpec('S1', ['S9'])]],
+    ['a self dependency', [subtaskSpec('S1', ['S1'])]],
+    ['a cycle', [subtaskSpec('S1', ['S2']), subtaskSpec('S2', ['S1'])]],
+    ['a duplicate key', [subtaskSpec('S1'), subtaskSpec('S1')]],
+    ['a key outside the schema', [subtaskSpec('first')]],
+    ['no subtasks', []],
+  ])('rejects a plan with %s as PlanInvalid and changes nothing', async (_name, subtasks) => {
+    const task = await taskAwaitingApproval({ summary: 'bad', subtasks });
+    const before = stored(task.id).length;
+    const err = await rejection(service.approvePlan(task.id, 1));
+    expect(err.code).toBe(ErrorCodes.PlanInvalid);
+    expect((err.data as { errors: string[] }).errors.length).toBeGreaterThan(0);
+    const detail = service.getTask(task.id);
+    expect(detail.task.state).toBe('awaiting_plan_approval');
+    expect(detail.plans[0]?.status).toBe('proposed');
+    expect(detail.subtasks).toEqual([]);
+    expect(stored(task.id)).toHaveLength(before);
+  });
+
+  it('rolls everything back when an event cannot be appended', async () => {
+    const task = await taskAwaitingApproval();
+    failAppends = true;
+    await expect(service.approvePlan(task.id, 1)).rejects.toThrow('append failed');
+    failAppends = false;
+    const detail = service.getTask(task.id);
+    expect(detail.task.state).toBe('awaiting_plan_approval');
+    expect(detail.plans[0]?.status).toBe('proposed');
+    expect(detail.subtasks).toEqual([]);
+    await service.approvePlan(task.id, 1);
+    expect(service.getTask(task.id).subtasks).toHaveLength(4);
+  });
+});
+
+describe('markDependentsReady', () => {
+  async function finish(id: string, via: 'merged' | 'skipped') {
+    if (via === 'skipped') return service.transitionSubtask(id, 'skipped', 'user skip');
+    for (const to of ['in_progress', 'in_review', 'approved', 'merged'] as const) {
+      await service.transitionSubtask(id, to);
+    }
+  }
+
+  it('readies a pending subtask only once every dependency is merged or skipped', async () => {
+    const { task, subtask } = await approvedTask();
+    const state = (key: string) => store.subtasks.get(subtask(key))?.state;
+
+    expect(await service.markDependentsReady(task.id)).toEqual([]);
+
+    await finish(subtask('S1'), 'merged');
+    expect(await service.markDependentsReady(task.id)).toEqual([]);
+    expect(state('S3')).toBe('pending');
+
+    await finish(subtask('S2'), 'skipped');
+    emitted.length = 0;
+    const readied = await service.markDependentsReady(task.id);
+    expect(readied.map((s) => [s.key, s.state])).toEqual([['S3', 'ready']]);
+    expect(state('S3')).toBe('ready');
+    expect(state('S4')).toBe('pending');
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({
+      type: 'subtask.state_changed',
+      payload: { key: 'S3', from: 'pending', to: 'ready' },
+    });
+
+    expect(await service.markDependentsReady(task.id)).toEqual([]);
+    await finish(subtask('S3'), 'merged');
+    expect((await service.markDependentsReady(task.id)).map((s) => s.key)).toEqual(['S4']);
+  });
+
+  it('does not ready a subtask whose dependency failed or was cancelled', async () => {
+    const { task, subtask } = await approvedTask();
+    await finish(subtask('S1'), 'merged');
+    await service.transitionSubtask(subtask('S2'), 'failed');
+    expect(await service.markDependentsReady(task.id)).toEqual([]);
+    expect(store.subtasks.get(subtask('S3'))?.state).toBe('pending');
+  });
+});
+
+describe('read models', () => {
+  it('getTask returns the full aggregate and answers NotFound otherwise', async () => {
+    const { task, subtask } = await approvedTask();
+    const runId = newId();
+    store.runs.insert({
+      id: runId,
+      taskId: task.id,
+      subtaskId: subtask('S1'),
+      kind: 'implement',
+      agentId: 'a',
+      pid: 99,
+      state: 'running',
+    });
+    store.reviews.insert({
+      id: newId(),
+      subtaskId: subtask('S1'),
+      runId,
+      round: 1,
+      verdict: 'approve',
+      body: { verdict: 'approve', summary: 'ok', issues: [], acceptanceCheck: [] },
+    });
+
+    const detail = service.getTask(task.id);
+    expect(detail.task.id).toBe(task.id);
+    expect(detail.plans).toHaveLength(1);
+    expect(detail.subtasks).toHaveLength(4);
+    expect(detail.runs.map((r) => r.id)).toEqual([runId]);
+    expect(detail.runs[0]).not.toHaveProperty('pid');
+    expect(detail.reviews).toHaveLength(1);
+    expect(() => service.getTask('nope')).toThrow(OrchestraError);
+  });
+
+  it('listTasks pages newest first with a cursor and filters by state', async () => {
+    const created = [];
+    for (let i = 0; i < 5; i++) created.push(await service.createTask(input({ title: `t${i}` })));
+    await service.transitionTask(created[1]!.id, 'planning');
+    await service.transitionTask(created[3]!.id, 'planning');
+
+    const first = service.listTasks({ limit: 2 });
+    expect(first.items.map((t) => t.title)).toEqual(['t4', 't3']);
+    const second = service.listTasks({ limit: 2, cursor: first.nextCursor! });
+    expect(second.items.map((t) => t.title)).toEqual(['t2', 't1']);
+    const third = service.listTasks({ limit: 2, cursor: second.nextCursor! });
+    expect(third).toEqual({ items: [expect.objectContaining({ title: 't0' })], nextCursor: null });
+
+    expect(service.listTasks({ state: 'planning' })).toMatchObject({ nextCursor: null });
+    expect(service.listTasks({ state: 'planning' }).items.map((t) => t.title)).toEqual(['t3', 't1']);
+    expect(service.listTasks({ limit: 5 }).nextCursor).toBeNull();
+    expect(service.listTasks().items).toHaveLength(5);
+  });
+});

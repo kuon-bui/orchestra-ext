@@ -1,0 +1,373 @@
+import { ErrorCodes, OrchestraError, validatePlan } from '@orchestra/protocol';
+import type {
+  CoreEvent,
+  PlanRecord,
+  PlanV1,
+  RunRecord,
+  SubtaskRecord,
+  SubtaskState,
+  TaskBudget,
+  TaskDetail,
+  TaskMode,
+  TaskRecord,
+  TaskState,
+} from '@orchestra/protocol';
+import { createEventPublisher } from '../store/event-publisher.ts';
+import type { EventPublisher, NewEvent } from '../store/event-publisher.ts';
+import type { RunRow, Store, TaskRow } from '../store/index.ts';
+import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
+import type { Clock } from '../util/clock.ts';
+import type { EventBus } from '../util/event-bus.ts';
+import { newId } from '../util/ids.ts';
+import { createKeyedMutex } from '../util/mutex.ts';
+import { planGraphErrors } from './plan-graph.ts';
+import { canTransitionSubtask, canTransitionTask } from './state-machine.ts';
+
+export type TaskServiceOptions = {
+  store: Store;
+  bus: EventBus;
+  clock: Clock;
+  workspace: Pick<WorkspaceManager, 'headCommit' | 'createBranch' | 'deleteBranch'>;
+  /** Matches config `git.branchPrefix`. */
+  branchPrefix?: string;
+};
+
+export type CreateTaskInput = {
+  title: string;
+  description: string;
+  mode: TaskMode;
+  scope?: string[];
+  budget?: TaskBudget;
+  /** Not persisted on the task: it is recorded in the `task.created` event for the planning run to pick up. */
+  plannerAgent?: string;
+  clientRequestId?: string;
+};
+
+export type ListTasksInput = { state?: TaskState; limit?: number; cursor?: string };
+
+const DEFAULT_PAGE = 50;
+const MAX_PAGE = 200;
+
+type Append = (event: NewEvent) => CoreEvent;
+
+const notFound = (what: string, id: string) =>
+  new OrchestraError(ErrorCodes.NotFound, `${what} ${id} not found`);
+
+// Core-only columns stay out of the records that cross the RPC boundary.
+function toTaskRecord(row: TaskRow): TaskRecord {
+  const record: TaskRow = { ...row };
+  delete record.clientRequestId;
+  delete record.pausedFrom;
+  return record;
+}
+
+function toRunRecord(row: RunRow): RunRecord {
+  const record: RunRow = { ...row };
+  delete record.pid;
+  return record;
+}
+
+/**
+ * Owns the task and subtask state machines (spec §7). Every state change writes the row and appends its
+ * event in one transaction and reaches the bus only after the commit; all changes of one task and its
+ * subtasks go through one per-task mutex.
+ */
+export class TaskService {
+  private readonly store: Store;
+  private readonly clock: Clock;
+  private readonly workspace: TaskServiceOptions['workspace'];
+  private readonly branchPrefix: string;
+  private readonly publisher: EventPublisher;
+  private readonly mutex = createKeyedMutex();
+
+  constructor(options: TaskServiceOptions) {
+    this.store = options.store;
+    this.clock = options.clock;
+    this.workspace = options.workspace;
+    this.branchPrefix = options.branchPrefix ?? 'orchestra/';
+    this.publisher = createEventPublisher(options.store, options.bus);
+  }
+
+  async createTask(input: CreateTaskInput): Promise<TaskRecord> {
+    const create = async (): Promise<TaskRecord> => {
+      if (input.clientRequestId !== undefined) {
+        const existing = this.store.tasks.getByClientRequestId(input.clientRequestId);
+        if (existing) return toTaskRecord(existing);
+      }
+      const id = newId();
+      const baseCommit = await this.workspace.headCommit();
+      const integrationBranch = `${this.branchPrefix}${id}`;
+      await this.workspace.createBranch(integrationBranch, baseCommit);
+      const now = this.clock.now();
+      const row: TaskRow = {
+        id,
+        title: input.title,
+        description: input.description,
+        state: 'draft',
+        mode: input.mode,
+        baseCommit,
+        integrationBranch,
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (input.scope) row.scope = input.scope;
+      if (input.budget) row.budget = input.budget;
+      if (input.clientRequestId !== undefined) row.clientRequestId = input.clientRequestId;
+      try {
+        this.publisher.transact((append) => {
+          this.store.tasks.insert(row);
+          append({
+            taskId: id,
+            type: 'task.created',
+            ts: now,
+            payload: {
+              title: row.title,
+              mode: row.mode,
+              baseCommit,
+              integrationBranch,
+              ...(input.plannerAgent ? { plannerAgent: input.plannerAgent } : {}),
+            },
+          });
+        });
+      } catch (err) {
+        await this.workspace.deleteBranch(integrationBranch).catch(() => {});
+        throw err;
+      }
+      return toTaskRecord(row);
+    };
+    // Serialising per request id makes concurrent retries of one request converge on a single task.
+    return input.clientRequestId === undefined
+      ? create()
+      : this.mutex.run(`create:${input.clientRequestId}`, create);
+  }
+
+  transitionTask(
+    taskId: string,
+    to: TaskState,
+    reason?: string,
+    payload?: Record<string, unknown>,
+  ): Promise<TaskRecord> {
+    return this.mutex.run(taskId, () =>
+      this.publisher.transact((append) => {
+        const task = this.store.tasks.get(taskId);
+        if (!task) throw notFound('task', taskId);
+        return toTaskRecord(this.applyTaskTransition(append, task, to, reason, payload));
+      }),
+    );
+  }
+
+  transitionSubtask(
+    subtaskId: string,
+    to: SubtaskState,
+    reason?: string,
+    payload?: Record<string, unknown>,
+  ): Promise<SubtaskRecord> {
+    // The owning task never changes, so reading it before taking the lock is safe.
+    const owner = this.store.subtasks.get(subtaskId);
+    if (!owner) return Promise.reject(notFound('subtask', subtaskId));
+    return this.mutex.run(owner.taskId, () =>
+      this.publisher.transact((append) => {
+        const subtask = this.store.subtasks.get(subtaskId);
+        if (!subtask) throw notFound('subtask', subtaskId);
+        return this.applySubtaskTransition(append, subtask, to, reason, payload);
+      }),
+    );
+  }
+
+  /** Stores the next plan version; the previous `proposed` one becomes `superseded`. */
+  savePlan(taskId: string, body: PlanV1, authorAgent: string, baseVersion?: number): Promise<PlanRecord> {
+    return this.mutex.run(taskId, () =>
+      this.publisher.transact((append) => {
+        const task = this.store.tasks.get(taskId);
+        if (!task) throw notFound('task', taskId);
+        if (task.state === 'completed' || task.state === 'cancelled' || task.state === 'failed') {
+          throw new OrchestraError(
+            ErrorCodes.InvalidState,
+            `task ${taskId} is ${task.state}; its plan is frozen`,
+          );
+        }
+        const plans = this.store.plans.listByTask(taskId);
+        const latest = plans.at(-1)?.version ?? 0;
+        if (baseVersion !== undefined && baseVersion !== latest) {
+          throw new OrchestraError(
+            ErrorCodes.VersionConflict,
+            `plan of task ${taskId} is at version ${latest}, not ${baseVersion}`,
+            { currentVersion: latest },
+          );
+        }
+        for (const plan of plans) {
+          if (plan.status === 'proposed') this.store.plans.update(plan.id, { status: 'superseded' });
+        }
+        const record: PlanRecord = {
+          id: newId(),
+          taskId,
+          version: latest + 1,
+          authorAgent,
+          body,
+          status: 'proposed',
+          createdAt: this.clock.now(),
+        };
+        this.store.plans.insert(record);
+        append({
+          taskId,
+          type: 'plan.proposed',
+          ts: record.createdAt,
+          payload: { planId: record.id, version: record.version, authorAgent },
+        });
+        return record;
+      }),
+    );
+  }
+
+  /** Approves a proposed plan, materialises its subtasks (roots become `ready`) and starts the task. */
+  approvePlan(taskId: string, version: number): Promise<void> {
+    return this.mutex.run(taskId, () =>
+      this.publisher.transact((append) => {
+        const task = this.store.tasks.get(taskId);
+        if (!task) throw notFound('task', taskId);
+        if (task.state !== 'awaiting_plan_approval') {
+          throw new OrchestraError(
+            ErrorCodes.InvalidState,
+            `task ${taskId} is ${task.state}, not awaiting_plan_approval`,
+          );
+        }
+        const plan = this.store.plans.listByTask(taskId).find((p) => p.version === version);
+        if (!plan) throw notFound('plan version', `${version} of task ${taskId}`);
+        if (plan.status === 'superseded') {
+          throw new OrchestraError(ErrorCodes.VersionConflict, `plan version ${version} was superseded`);
+        }
+        if (plan.status === 'approved') {
+          throw new OrchestraError(ErrorCodes.InvalidState, `plan version ${version} is already approved`);
+        }
+        const checked = validatePlan(plan.body);
+        const errors = checked.ok ? planGraphErrors(plan.body) : checked.errors;
+        if (errors.length > 0) {
+          throw new OrchestraError(ErrorCodes.PlanInvalid, `plan version ${version} is invalid`, { errors });
+        }
+
+        this.store.plans.update(plan.id, { status: 'approved' });
+        append({
+          taskId,
+          type: 'plan.approved',
+          ts: this.clock.now(),
+          payload: { planId: plan.id, version, subtaskCount: plan.body.subtasks.length },
+        });
+
+        const ids = new Map(plan.body.subtasks.map((s) => [s.key, newId()]));
+        const idOf = (key: string) => ids.get(key) as string;
+        for (const s of plan.body.subtasks) {
+          this.store.subtasks.insert({
+            id: idOf(s.key),
+            taskId,
+            planId: plan.id,
+            key: s.key,
+            title: s.title,
+            spec: { description: s.description, paths: s.paths, acceptance: s.acceptance },
+            state: 'pending',
+            ...(s.preferredAgent ? { assignedAgent: s.preferredAgent } : {}),
+            // `<prefix><task>/<key>` cannot coexist with the integration branch `<prefix><task>` in git.
+            branch: `${this.branchPrefix}${taskId}-${s.key}`,
+            reviewRound: 0,
+          });
+        }
+        for (const s of plan.body.subtasks) {
+          for (const dep of new Set(s.dependsOn)) this.store.subtasks.addDependency(idOf(s.key), idOf(dep));
+        }
+        for (const s of plan.body.subtasks) {
+          if (s.dependsOn.length > 0) continue;
+          const subtask = this.store.subtasks.get(idOf(s.key)) as SubtaskRecord;
+          this.applySubtaskTransition(append, subtask, 'ready', 'no dependencies');
+        }
+        this.applyTaskTransition(append, task, 'running', 'plan approved', { planVersion: version });
+      }),
+    );
+  }
+
+  /** Moves every `pending` subtask whose dependencies are all `merged` or `skipped` to `ready`. */
+  markDependentsReady(taskId: string): Promise<SubtaskRecord[]> {
+    return this.mutex.run(taskId, () =>
+      this.publisher.transact((append) => {
+        const all = this.store.subtasks.listByTask(taskId);
+        const done = new Set(
+          all.filter((s) => s.state === 'merged' || s.state === 'skipped').map((s) => s.id),
+        );
+        return all
+          .filter((s) => s.state === 'pending' && s.dependsOn.every((d) => done.has(d)))
+          .map((s) => this.applySubtaskTransition(append, s, 'ready', 'dependencies merged'));
+      }),
+    );
+  }
+
+  getTask(taskId: string): TaskDetail {
+    const task = this.store.tasks.get(taskId);
+    if (!task) throw notFound('task', taskId);
+    return {
+      task: toTaskRecord(task),
+      plans: this.store.plans.listByTask(taskId),
+      subtasks: this.store.subtasks.listByTask(taskId),
+      runs: this.store.runs.listByTask(taskId).map(toRunRecord),
+      reviews: this.store.reviews.listByTask(taskId),
+    };
+  }
+
+  /** Newest first; pass the returned `nextCursor` back as `cursor` for the next page. */
+  listTasks(input: ListTasksInput = {}): { items: TaskRecord[]; nextCursor: string | null } {
+    const limit = Math.min(Math.max(Math.trunc(input.limit ?? DEFAULT_PAGE), 1), MAX_PAGE);
+    const rows = this.store.tasks.list({ state: input.state, limit: limit + 1, before: input.cursor });
+    const page = rows.slice(0, limit);
+    return {
+      items: page.map(toTaskRecord),
+      nextCursor: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
+    };
+  }
+
+  private applyTaskTransition(
+    append: Append,
+    task: TaskRow,
+    to: TaskState,
+    reason?: string,
+    payload?: Record<string, unknown>,
+  ): TaskRow {
+    const from = task.state;
+    const invalid = (why: string) =>
+      new OrchestraError(ErrorCodes.InvalidState, `task ${task.id}: cannot go ${from} -> ${to}${why}`);
+    if (!canTransitionTask(from, to)) throw invalid('');
+    if (from === 'paused' && to !== 'cancelled' && to !== 'failed' && to !== task.pausedFrom) {
+      throw invalid(` (it was paused from ${task.pausedFrom ?? 'an unknown state'})`);
+    }
+    const ts = this.clock.now();
+    const updated = this.store.tasks.update(task.id, {
+      state: to,
+      updatedAt: ts,
+      pausedFrom: to === 'paused' ? from : null,
+    }) as TaskRow;
+    append({
+      taskId: task.id,
+      type: 'task.state_changed',
+      ts,
+      payload: { ...payload, from, to, ...(to === 'paused' ? { pausedFrom: from } : {}), reason },
+    });
+    return updated;
+  }
+
+  private applySubtaskTransition(
+    append: Append,
+    subtask: SubtaskRecord,
+    to: SubtaskState,
+    reason?: string,
+    payload?: Record<string, unknown>,
+  ): SubtaskRecord {
+    const from = subtask.state;
+    if (!canTransitionSubtask(from, to)) {
+      throw new OrchestraError(ErrorCodes.InvalidState, `subtask ${subtask.id}: cannot go ${from} -> ${to}`);
+    }
+    const updated = this.store.subtasks.update(subtask.id, { state: to }) as SubtaskRecord;
+    append({
+      taskId: subtask.taskId,
+      type: 'subtask.state_changed',
+      ts: this.clock.now(),
+      payload: { ...payload, subtaskId: subtask.id, key: subtask.key, from, to, reason },
+    });
+    return updated;
+  }
+}

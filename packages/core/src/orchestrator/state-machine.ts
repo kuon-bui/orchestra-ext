@@ -1,0 +1,54 @@
+import type { SubtaskState, TaskState } from '@orchestra/protocol';
+
+// Spec §7. Pausing is task-level only (docs/decisions.md): subtasks have no `paused` state.
+
+export const TERMINAL_TASK_STATES: readonly TaskState[] = ['completed', 'cancelled', 'failed'];
+export const TERMINAL_SUBTASK_STATES: readonly SubtaskState[] = ['merged', 'skipped', 'cancelled', 'failed'];
+
+const ABORT_TASK: TaskState[] = ['paused', 'cancelled', 'failed'];
+const ABORT_SUBTASK: SubtaskState[] = ['skipped', 'cancelled', 'failed'];
+
+/**
+ * `paused` lists every state a task can be paused from; which one a resume may go back to is the
+ * `paused_from` of the individual task (TaskService enforces it), not something this table knows.
+ */
+export const TASK_TRANSITIONS: Record<TaskState, TaskState[]> = {
+  draft: ['planning', ...ABORT_TASK],
+  planning: ['awaiting_plan_approval', ...ABORT_TASK],
+  awaiting_plan_approval: ['running', ...ABORT_TASK],
+  running: ['integrating', ...ABORT_TASK],
+  integrating: ['awaiting_user_review', 'running', ...ABORT_TASK],
+  awaiting_user_review: ['completed', 'running', ...ABORT_TASK],
+  paused: [
+    'draft',
+    'planning',
+    'awaiting_plan_approval',
+    'running',
+    'integrating',
+    'awaiting_user_review',
+    'cancelled',
+    'failed',
+  ],
+  completed: [],
+  cancelled: [],
+  failed: [],
+};
+
+export const SUBTASK_TRANSITIONS: Record<SubtaskState, SubtaskState[]> = {
+  pending: ['ready', ...ABORT_SUBTASK],
+  ready: ['in_progress', ...ABORT_SUBTASK],
+  in_progress: ['in_review', 'ready', ...ABORT_SUBTASK],
+  in_review: ['approved', 'changes_requested', 'blocked', ...ABORT_SUBTASK],
+  changes_requested: ['in_progress', ...ABORT_SUBTASK],
+  approved: ['merged', 'in_progress', ...ABORT_SUBTASK],
+  blocked: ['ready', ...ABORT_SUBTASK],
+  merged: [],
+  skipped: [],
+  cancelled: [],
+  failed: [],
+};
+
+export const canTransitionTask = (from: TaskState, to: TaskState): boolean =>
+  TASK_TRANSITIONS[from].includes(to);
+export const canTransitionSubtask = (from: SubtaskState, to: SubtaskState): boolean =>
+  SUBTASK_TRANSITIONS[from].includes(to);
