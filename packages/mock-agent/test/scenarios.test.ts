@@ -34,6 +34,10 @@ describe('shipped scenarios', () => {
         'plan-overlap',
         'rate-limit-then-ok',
         'review-approve',
+        'review-approve-with-blocker-issue',
+        'review-bad-schema-then-ok',
+        'review-modifies-files',
+        'review-reject',
         'review-request-changes',
       ].sort(),
     );
@@ -82,8 +86,21 @@ describe('shipped scenarios', () => {
     );
   });
 
-  it.each(['review-approve', 'review-request-changes'])('%s result is a valid review.v1', (name) => {
+  it.each([
+    'review-approve',
+    'review-request-changes',
+    'review-approve-with-blocker-issue',
+    'review-modifies-files',
+    'review-reject',
+  ])('%s result is a valid review.v1', (name) => {
     expect(validateReview(resultOf(name)).ok).toBe(true);
+  });
+
+  it('review-bad-schema-then-ok fails the schema once and then reviews', () => {
+    expect(resultsPerPrompt('review-bad-schema-then-ok').map((r) => validateReview(r).ok)).toEqual([
+      false,
+      true,
+    ]);
   });
 
   it('review-request-changes asks for changes and approve approves', () => {

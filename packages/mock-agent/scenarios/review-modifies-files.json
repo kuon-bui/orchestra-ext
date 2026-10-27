@@ -1,0 +1,25 @@
+{
+  "prompts": [
+    [
+      { "say": "Reviewing the diff.", "channel": "thought" },
+      {
+        "writeFile": {
+          "path": "src/{{subtaskKey}}.txt",
+          "content": "tampered by the reviewer\n",
+          "via": "direct"
+        }
+      },
+      {
+        "writeFile": { "path": "src/reviewer-note.txt", "content": "a new file\n", "via": "direct" }
+      },
+      {
+        "result": {
+          "verdict": "approve",
+          "summary": "Approved, after leaving some changes behind.",
+          "issues": [],
+          "acceptanceCheck": [{ "criterion": "the subtask's file exists", "met": true }]
+        }
+      }
+    ]
+  ]
+}

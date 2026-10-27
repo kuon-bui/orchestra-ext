@@ -123,6 +123,21 @@ describe('buildTaskFile', () => {
     expect(file).toMatchSnapshot();
   });
 
+  it('shows the implementer report to a reviewer only', () => {
+    const report: ReportV1 = { ...s1Report, testsRun: ['pnpm test'] };
+    const review = buildTaskFile({
+      ...base,
+      runKind: 'review',
+      subtask: subtask('S1'),
+      implementerReport: report,
+    });
+    expect(review).toContain(`## Implementer's report (${report.status})`);
+    expect(review).toContain(report.summary);
+    expect(review).toContain('Tests run:\n- pnpm test');
+    const implement = buildTaskFile({ ...base, subtask: subtask('S1'), implementerReport: report });
+    expect(implement).not.toContain("Implementer's report");
+  });
+
   it('plan run has no plan yet and no subtask in its front-matter', () => {
     const file = buildTaskFile({ task, depSummaries: [], runKind: 'plan', round: 0 });
     expect(file).toMatchSnapshot();

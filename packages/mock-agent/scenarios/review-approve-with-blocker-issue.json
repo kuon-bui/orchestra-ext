@@ -1,0 +1,18 @@
+{
+  "prompts": [
+    [
+      { "say": "Reviewing the diff.", "channel": "thought" },
+      {
+        "result": {
+          "verdict": "approve",
+          "summary": "Looks fine overall.",
+          "issues": [
+            { "severity": "blocker", "path": "src/mock-output.txt", "message": "The file is empty." },
+            { "severity": "nit", "message": "Trailing newline." }
+          ],
+          "acceptanceCheck": [{ "criterion": "src/mock-output.txt exists", "met": true }]
+        }
+      }
+    ]
+  ]
+}

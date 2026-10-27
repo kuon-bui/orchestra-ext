@@ -1,0 +1,15 @@
+{
+  "prompts": [
+    [
+      { "say": "Reviewing the diff.", "channel": "thought" },
+      {
+        "result": {
+          "verdict": "reject",
+          "summary": "The approach is wrong and cannot be fixed with small changes.",
+          "issues": [{ "severity": "blocker", "message": "Wrong design: start over." }],
+          "acceptanceCheck": [{ "criterion": "the subtask's file exists", "met": false }]
+        }
+      }
+    ]
+  ]
+}

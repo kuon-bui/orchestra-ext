@@ -21,6 +21,8 @@ export type BuildTaskFileInput = {
   /** Required for implement, review and fix runs. */
   subtask?: SubtaskRecord;
   depSummaries: DependencySummary[];
+  /** The implementer's last report; shown to the reviewer. */
+  implementerReport?: ReportV1;
   /** The previous round's review of this subtask. */
   reviewFeedback?: ReviewV1;
   runKind: RunKind;
@@ -123,6 +125,18 @@ function dependenciesSection({ depSummaries }: BuildTaskFileInput): string[] {
   return lines;
 }
 
+function implementerReportSection({ implementerReport: report, runKind }: BuildTaskFileInput): string[] {
+  if (runKind !== 'review' || !report) return [];
+  const lines = [`## Implementer's report (${report.status})`, '', report.summary.trim()];
+  if (report.changedFiles.length > 0)
+    lines.push('', 'Changed files:', ...list(report.changedFiles.map(code)));
+  if (report.testsRun && report.testsRun.length > 0) lines.push('', 'Tests run:', ...list(report.testsRun));
+  if (report.openQuestions && report.openQuestions.length > 0) {
+    lines.push('', 'Open questions:', ...list(report.openQuestions));
+  }
+  return lines;
+}
+
 function feedbackSection({ reviewFeedback }: BuildTaskFileInput): string[] {
   if (!reviewFeedback) return [];
   const lines = [
@@ -178,6 +192,7 @@ export function buildTaskFile(input: BuildTaskFileInput): string {
     subtaskSection(input),
     editAreaSection(input),
     dependenciesSection(input),
+    implementerReportSection(input),
     feedbackSection(input),
     contractSection(input),
   ];

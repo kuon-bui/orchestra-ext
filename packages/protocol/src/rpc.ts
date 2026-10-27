@@ -77,6 +77,8 @@ export type SubtaskRecord = {
   worktreePath?: string;
   reviewRound: number;
   headCommit?: string;
+  /** The integration-branch tip the worktree was created from; a review diffs against it. */
+  baseCommit?: string;
   /** The implementer's last valid `report.v1`. */
   report?: ReportV1;
 };

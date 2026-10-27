@@ -53,8 +53,8 @@ describe('migrate', () => {
     const db = openDb(path.join(tmp, 'm.db'));
     try {
       expect(currentVersion(db)).toBe(0);
-      expect(migrate(db)).toBe(4);
-      expect(migrate(db)).toBe(4);
+      expect(migrate(db)).toBe(5);
+      expect(migrate(db)).toBe(5);
       const tables = db.sqlite
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -416,6 +416,6 @@ describe('openStore', () => {
     store = undefined;
     const again = open();
     expect(again.tasks.get(t.id)?.id).toBe(t.id);
-    expect(currentVersion(again.db)).toBe(4);
+    expect(currentVersion(again.db)).toBe(5);
   });
 });

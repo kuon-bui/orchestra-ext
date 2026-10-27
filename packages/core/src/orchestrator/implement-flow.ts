@@ -1,7 +1,7 @@
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
-import type { ConfigV1, ReportV1, RunKind, SubtaskRecord, TaskDetail } from '@orchestra/protocol';
+import type { ConfigV1, ReportV1, ReviewV1, RunKind, SubtaskRecord, TaskDetail } from '@orchestra/protocol';
 import type { Logger } from '../util/log.ts';
 import { WorktreeResetError } from '../workspace/workspace-manager.ts';
 import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
@@ -20,7 +20,7 @@ import type { TaskService } from './task-service.ts';
 export type ImplementFlowDeps = {
   taskService: Pick<TaskService, 'getTask' | 'updateSubtask'>;
   runManager: Pick<RunManager, 'start'>;
-  workspace: Pick<WorkspaceManager, 'createWorktree' | 'commitAll' | 'saveUncommitted'>;
+  workspace: Pick<WorkspaceManager, 'createWorktree' | 'commitAll' | 'saveUncommitted' | 'mergeBase'>;
   contextBuilder: { buildTaskFile: typeof buildTaskFile };
   config: () => ConfigV1;
   /** Whether the main repo still matches the snapshot taken when the task started. */
@@ -191,10 +191,7 @@ export class ImplementFlow {
         plan: detail.plans.find((p) => p.id === subtask.planId),
         subtask,
         depSummaries: dependencySummaries(detail, subtask),
-        reviewFeedback:
-          this.kind === 'fix'
-            ? detail.reviews.filter((r) => r.subtaskId === subtask.id).at(-1)?.body
-            : undefined,
+        reviewFeedback: this.kind === 'fix' ? lastReviewOf(detail, subtask.id) : undefined,
         runKind: this.kind,
         round: subtask.reviewRound,
       }),
@@ -226,7 +223,15 @@ export class ImplementFlow {
       // Used only for a new branch; the integration branch's tip already holds every merged dependency.
       startPoint: detail.task.integrationBranch,
     });
-    await this.deps.taskService.updateSubtask(subtask.id, { worktreePath: worktree });
+    // The branch is at the integration tip when new, else the merge base is where it forked; a worktree is
+    // made once per subtask, so a base that is already stored is never overwritten.
+    const baseCommit = await this.deps.workspace.mergeBase(detail.task.integrationBranch, 'HEAD', {
+      cwd: worktree,
+    });
+    await this.deps.taskService.updateSubtask(subtask.id, {
+      worktreePath: worktree,
+      ...(subtask.baseCommit === undefined ? { baseCommit } : {}),
+    });
     return worktree;
   }
 
@@ -267,6 +272,12 @@ export class ImplementFlow {
     if (!found) throw new OrchestraError(ErrorCodes.NotFound, `subtask ${this.input.subtaskId} not found`);
     return found;
   }
+}
+
+/** The latest review of a subtask as feedback for the fix: with the verdict the core applied, not the raw one. */
+function lastReviewOf(detail: TaskDetail, subtaskId: string): ReviewV1 | undefined {
+  const last = detail.reviews.filter((r) => r.subtaskId === subtaskId).at(-1);
+  return last && { ...last.body, verdict: last.verdict };
 }
 
 function dependencySummaries(detail: TaskDetail, subtask: SubtaskRecord): DependencySummary[] {

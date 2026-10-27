@@ -17,6 +17,7 @@ import { buildTaskFile } from './context-builder.ts';
 import { ImplementFlow } from './implement-flow.ts';
 import type { FlowEnd } from './implement-flow.ts';
 import { Planner } from './planner.ts';
+import { createReviewEngine } from './review-engine.ts';
 import { RunManager } from './run-manager.ts';
 import { NO_AGENT_REASON, Scheduler } from './scheduler.ts';
 import { TERMINAL_SUBTASK_STATES, TERMINAL_TASK_STATES } from './state-machine.ts';
@@ -39,6 +40,14 @@ export type EngineModules = {
   config: () => ConfigV1;
   logger: Logger;
   clock: Clock;
+  /** True while the main repo matches the task's start snapshot; otherwise the task fails (Task 17). */
+  guardMainRepo: (taskId: string) => Promise<boolean>;
+  /**
+   * Reserves a slot of `agentId` for a run, waiting while the agent is at its `maxConcurrent`. False once
+   * the task stopped running, `stillWanted` turned false or the agent is not configured (nothing reserved).
+   * Whoever got the slot releases it exactly once.
+   */
+  acquireSlot: (agentId: string, taskId: string, stillWanted?: () => boolean) => Promise<boolean>;
 };
 
 export type EngineOptions = {
@@ -50,7 +59,8 @@ export type EngineOptions = {
   logger: Logger;
   clock?: Clock;
   transcripts?: (runId: string) => TranscriptWriter;
-  reviewEngine: (modules: EngineModules) => ReviewEngine;
+  /** Defaults to the real ReviewEngine; tests may stand in for it. */
+  reviewEngine?: (modules: EngineModules) => ReviewEngine;
   integrator: (modules: EngineModules) => Integrator;
   /** Health probing of the agents; tests replace the probe so that no real agent is spawned for it. */
   registryOptions?: Pick<AgentRegistryOptions, 'probe' | 'healthTimeoutMs'>;
@@ -61,6 +71,8 @@ export type EngineOptions = {
 };
 
 const ACTIVE_RUN_STATES = ['queued', 'starting', 'running'];
+/** How often a run that needs a busy agent looks for a free slot. */
+const SLOT_POLL_MS = 250;
 const MAIN_REPO_MODIFIED = 'main_repo_modified';
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -82,6 +94,9 @@ const isInvalidState = (error: unknown) =>
   error instanceof OrchestraError && error.code === ErrorCodes.InvalidState;
 
 type StateChange = { from: string; to: string };
+
+/** Subtasks whose next step (review, fix run, merge) was cut short by a pause and is taken up on resume. */
+const RESUMABLE_SUBTASK_STATES: readonly SubtaskState[] = ['in_review', 'changes_requested', 'approved'];
 
 /**
  * Wires the orchestrator modules together and is the only place that sequences the spec section 8 steps:
@@ -188,8 +203,10 @@ export class Engine {
       config,
       logger,
       clock,
+      guardMainRepo: (taskId) => this.guardMainRepo(taskId),
+      acquireSlot: (agentId, taskId, stillWanted) => this.acquireSlot(agentId, taskId, stillWanted),
     };
-    this.reviewEngine = options.reviewEngine(modules);
+    this.reviewEngine = (options.reviewEngine ?? createReviewEngine)(modules);
     this.integrator = options.integrator(modules);
   }
 
@@ -248,8 +265,8 @@ export class Engine {
    * then gives the agent's slot back); afterwards every failure ends as a subtask state. The slot is
    * released exactly once, when the agent's last run of the flow has ended.
    *
-   * Task 17/18 hook: a fix run for `changes_requested` or a merge conflict comes through here too (the
-   * caller acquires the slot); `conflictFix` makes a round-0 run a `fix`.
+   * A fix run for `changes_requested` (`startFix`) or, with Task 18, a merge conflict comes through here too
+   * (the caller acquires the slot); `conflictFix` makes a round-0 run a `fix`.
    */
   async startSubtask(
     subtaskId: string,
@@ -318,8 +335,9 @@ export class Engine {
   }
 
   /**
-   * Task 17 hook (reviewer runs): true while the main repo matches the task's start snapshot; otherwise
-   * the task fails with `main_repo_modified` (its active runs are cancelled) and this returns false.
+   * True while the main repo matches the task's start snapshot; otherwise the task fails with
+   * `main_repo_modified` (its active runs are cancelled) and this returns false. The review engine calls it
+   * after its runs.
    */
   async guardMainRepo(taskId: string): Promise<boolean> {
     if (await this.mainRepoUnchanged(taskId).catch(() => false)) return true;
@@ -335,6 +353,8 @@ export class Engine {
     this.logger.error('engine: subtask flow failed', { taskId, subtaskId, error: messageOf(error) });
     const state = this.store.subtasks.get(subtaskId)?.state;
     if (state === undefined || TERMINAL_SUBTASK_STATES.includes(state)) return;
+    // Another flow of the subtask (a fix run started by this one) is running: it settles the subtask itself.
+    if ((this.engaged.get(taskId)?.get(subtaskId) ?? 0) > 1) return;
     try {
       await this.taskService.transitionSubtask(
         subtaskId,
@@ -431,7 +451,7 @@ export class Engine {
     const engaged = this.engaged.get(taskId);
     for (const subtask of this.taskService.getTask(taskId).subtasks) {
       if (engaged?.has(subtask.id)) continue;
-      if (subtask.state === 'in_review' || subtask.state === 'approved') {
+      if (RESUMABLE_SUBTASK_STATES.includes(subtask.state)) {
         this.engage(taskId, subtask.id);
         this.track(
           baseline
@@ -494,14 +514,54 @@ export class Engine {
   }
 
   /**
-   * Review, then merge when approved. Task 17 hook: the review engine acquires and releases its reviewer's
-   * registry slot itself and calls `guardMainRepo` after its runs.
+   * Review, then merge when approved or a fix run when changes were requested (that run ends in a new
+   * review through `afterFlow`). The review engine acquires and releases its reviewer's registry slot
+   * itself and calls `guardMainRepo` after its runs.
    */
   private async reviewAndMerge(taskId: string, subtaskId: string): Promise<void> {
     const running = () => this.taskService.getTask(taskId).task.state === 'running';
     const state = () => this.store.subtasks.get(subtaskId)?.state;
     if (running() && state() === 'in_review') await this.reviewEngine.review(subtaskId);
-    if (running() && state() === 'approved') await this.integrator.mergeSubtask(subtaskId);
+    if (running() && state() === 'changes_requested') await this.startFix(taskId, subtaskId);
+    else if (running() && state() === 'approved') await this.integrator.mergeSubtask(subtaskId);
+  }
+
+  /**
+   * Spec section 8, fix round: a `fix` run for the implementer that wrote the subtask, in its worktree, once
+   * the agent has a free slot. When this resolves the fix flow is running (or the subtask was settled, or
+   * waits for a resume because the task is paused); the flow releases the slot itself.
+   */
+  private async startFix(taskId: string, subtaskId: string): Promise<void> {
+    const waiting = () => this.store.subtasks.get(subtaskId)?.state === 'changes_requested';
+    const agentId = this.store.subtasks.get(subtaskId)?.assignedAgent;
+    if (agentId === undefined) throw new Error('no implementer to fix the subtask');
+    if (!(await this.acquireSlot(agentId, taskId, waiting))) {
+      if (waiting() && this.taskService.getTask(taskId).task.state === 'running') {
+        throw new Error(`implementer ${agentId} is not available for the fix`);
+      }
+      return;
+    }
+    try {
+      await this.startSubtask(subtaskId, agentId);
+    } catch (error) {
+      this.registry.release(agentId);
+      // startSubtask already put the subtask back (`ready`) or failed it unless it never got that far.
+      if (waiting() && this.taskService.getTask(taskId).task.state === 'running') throw error;
+      this.logger.warn('engine: fix run not started', { taskId, subtaskId, error: messageOf(error) });
+    }
+  }
+
+  private async acquireSlot(
+    agentId: string,
+    taskId: string,
+    stillWanted: () => boolean = () => true,
+  ): Promise<boolean> {
+    for (;;) {
+      if (this.taskService.getTask(taskId).task.state !== 'running' || !stillWanted()) return false;
+      if (!this.registry.config(agentId)) return false;
+      if (this.registry.acquire(agentId)) return true;
+      await this.sleepWhileRunning(taskId, SLOT_POLL_MS);
+    }
   }
 
   /** Spec section 13: hand the subtask to another implementer, or fail it when none is left. */

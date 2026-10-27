@@ -570,3 +570,68 @@ describe('removeWorktree safety', () => {
     expect(repo.git(['worktree', 'list', '--porcelain'])).not.toContain('k1');
   });
 });
+
+describe('discardChanges', () => {
+  const expectedOf = async (dir: string) => ({
+    branch: 'orchestra/T1-k1',
+    head: await wm.worktreeHead(dir),
+  });
+
+  it('leaves a worktree that is as expected alone, ignored orchestra files included', async () => {
+    const dir = await worktree('k1');
+    const expected = await expectedOf(dir);
+    write(dir, 'ORCHESTRA_RESULT.json', '{}');
+    write(dir, 'ORCHESTRA_DIFF.patch', '');
+    expect(await wm.discardChanges(dir, expected)).toBeNull();
+    expect(existsSync(path.join(dir, 'ORCHESTRA_RESULT.json'))).toBe(true);
+  });
+
+  it('reverts edits, staged changes and new files but keeps the ignored orchestra files', async () => {
+    const dir = await worktree('k1');
+    const expected = await expectedOf(dir);
+    write(dir, 'README.md', 'tampered\n');
+    write(dir, 'staged.txt', 'staged\n');
+    repo.git(['add', 'staged.txt'], dir);
+    mkdirSync(path.join(dir, 'new dir'));
+    write(dir, 'new dir/file.txt', 'new\n');
+    write(dir, 'ORCHESTRA_RESULT.json', '{}');
+
+    const found = await wm.discardChanges(dir, expected);
+
+    expect(found?.status).toContain('README.md');
+    expect(found?.status).toContain('staged.txt');
+    expect(repo.git(['status', '--porcelain'], dir)).toBe('');
+    expect(readFileSync(path.join(dir, 'README.md'), 'utf8')).not.toBe('tampered\n');
+    expect(existsSync(path.join(dir, 'new dir'))).toBe(false);
+    expect(existsSync(path.join(dir, 'ORCHESTRA_RESULT.json'))).toBe(true);
+  });
+
+  it('resets a branch that was committed to, and returns to the branch after a switch', async () => {
+    const dir = await worktree('k1');
+    const expected = await expectedOf(dir);
+    write(dir, 'extra.txt', 'extra\n');
+    repo.git(['add', '-A'], dir);
+    repo.git(['-c', 'user.name=x', '-c', 'user.email=x@x', 'commit', '-q', '-m', 'sneaky'], dir);
+    repo.git(['checkout', '-q', '-b', 'elsewhere'], dir);
+
+    const found = await wm.discardChanges(dir, expected);
+
+    expect(found).toMatchObject({ branch: 'elsewhere' });
+    expect(found?.head).not.toBe(expected.head);
+    expect(repo.git(['branch', '--show-current'], dir)).toBe('orchestra/T1-k1');
+    expect(repo.git(['rev-parse', 'HEAD'], dir)).toBe(expected.head);
+    expect(repo.git(['rev-parse', 'orchestra/T1-k1'])).toBe(expected.head);
+    expect(existsSync(path.join(dir, 'extra.txt'))).toBe(false);
+  });
+});
+
+describe('mergeBase', () => {
+  it('is where a branch forked, whatever the other branch gained since', async () => {
+    const dir = await worktree('k1');
+    const fork = await wm.worktreeHead(dir);
+    repo.write('later.txt', 'later\n');
+    repo.git(['add', '-A']);
+    repo.git(['-c', 'user.name=x', '-c', 'user.email=x@x', 'commit', '-q', '-m', 'later']);
+    expect(await wm.mergeBase('main', 'HEAD', { cwd: dir })).toBe(fork);
+  });
+});

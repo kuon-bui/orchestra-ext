@@ -315,6 +315,36 @@ export class WorkspaceManager {
     }
   }
 
+  /** The commit a worktree's HEAD is at. */
+  worktreeHead(worktree: string): Promise<string> {
+    return this.git.text(['rev-parse', 'HEAD'], { cwd: worktree });
+  }
+
+  /** The best common ancestor of two refs; `cwd` selects a linked worktree. */
+  mergeBase(a: string, b: string, options: { cwd?: string } = {}): Promise<string> {
+    return this.git.text(['merge-base', a, b], options);
+  }
+
+  /**
+   * Puts a worktree back to `expected.head` on `expected.branch` with nothing changed, undoing what a read-only run did:
+   * edited and new files, staged changes, commits, a switch of branch. Ignored files (the ORCHESTRA_* ones)
+   * stay. Returns what it found, or null when the worktree was as expected.
+   */
+  async discardChanges(
+    worktree: string,
+    expected: { branch: string; head: string },
+  ): Promise<{ status: string; head: string; branch: string } | null> {
+    const status = (await this.git.run(['status', '--porcelain=v1'], { cwd: worktree })).stdout.trim();
+    const head = await this.worktreeHead(worktree);
+    const branch = (
+      await this.git.run(['symbolic-ref', '--short', '-q', 'HEAD'], { cwd: worktree, allowFail: true })
+    ).stdout.trim();
+    if (status === '' && head === expected.head && branch === expected.branch) return null;
+    await this.git.run(['checkout', '-q', '-f', '-B', expected.branch, expected.head], { cwd: worktree });
+    await this.git.run(['clean', '-q', '-f', '-d'], { cwd: worktree });
+    return { status, head, branch };
+  }
+
   /**
    * HEAD and porcelain status of the main repo. Entries inside `.orchestra/` are left out: that directory
    * is Orchestra's own (repo config, core.lock; spec section 6) and the user may edit the config mid-task.

@@ -3,6 +3,8 @@ import type {
   CoreEvent,
   PlanRecord,
   PlanV1,
+  ReviewRecord,
+  ReviewV1,
   RunRecord,
   SubtaskRecord,
   SubtaskState,
@@ -46,7 +48,10 @@ export type CreateTaskInput = {
 export type ListTasksInput = { state?: TaskState; limit?: number; cursor?: string };
 
 export type SubtaskFields = Partial<
-  Pick<SubtaskRecord, 'assignedAgent' | 'worktreePath' | 'headCommit' | 'report'>
+  Pick<
+    SubtaskRecord,
+    'assignedAgent' | 'worktreePath' | 'headCommit' | 'baseCommit' | 'reviewRound' | 'report'
+  >
 >;
 
 const DEFAULT_PAGE = 50;
@@ -199,6 +204,53 @@ export class TaskService {
       if (!updated) throw notFound('subtask', subtaskId);
       return updated;
     });
+  }
+
+  /**
+   * Stores a review of a subtask and announces it. `verdict` is the one the core applies; `body` is the
+   * reviewer's own review.v1 and is kept as it came, so `originalVerdict` is named in the event when the
+   * core overrode the reviewer.
+   */
+  recordReview(input: {
+    subtaskId: string;
+    runId: string;
+    round: number;
+    verdict: ReviewV1['verdict'];
+    body: ReviewV1;
+    reviewerAgent: string;
+  }): Promise<ReviewRecord> {
+    const owner = this.store.subtasks.get(input.subtaskId);
+    if (!owner) return Promise.reject(notFound('subtask', input.subtaskId));
+    return this.mutex.run(owner.taskId, () =>
+      this.publisher.transact((append) => {
+        const review: ReviewRecord = {
+          id: newId(),
+          subtaskId: input.subtaskId,
+          runId: input.runId,
+          round: input.round,
+          verdict: input.verdict,
+          body: input.body,
+        };
+        this.store.reviews.insert(review);
+        append({
+          taskId: owner.taskId,
+          runId: input.runId,
+          type: 'review.completed',
+          ts: this.clock.now(),
+          payload: {
+            reviewId: review.id,
+            subtaskId: owner.id,
+            key: owner.key,
+            round: input.round,
+            verdict: input.verdict,
+            reviewerAgent: input.reviewerAgent,
+            issues: input.body.issues.length,
+            ...(input.body.verdict === input.verdict ? {} : { originalVerdict: input.body.verdict }),
+          },
+        });
+        return review;
+      }),
+    );
   }
 
   /** Stores the next plan version; the previous `proposed` one becomes `superseded`. */

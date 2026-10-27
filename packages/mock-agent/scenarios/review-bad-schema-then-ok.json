@@ -1,0 +1,16 @@
+{
+  "prompts": [
+    [{ "say": "Here is my review." }, { "result": { "verdict": "maybe", "summary": 7 } }],
+    [
+      { "say": "Corrected review." },
+      {
+        "result": {
+          "verdict": "approve",
+          "summary": "The change is correct.",
+          "issues": [],
+          "acceptanceCheck": [{ "criterion": "the subtask's file exists", "met": true }]
+        }
+      }
+    ]
+  ]
+}

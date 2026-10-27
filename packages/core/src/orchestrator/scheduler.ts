@@ -83,14 +83,22 @@ export class Scheduler {
   /**
    * The reviewer for a subtask implemented by `implementerId`: the first healthy `roles.reviewers` agent
    * with the reviewer role, never the implementer when `requireDifferentReviewer` (default true), and
-   * preferring one of another provider. Undefined when there is none. Reads cached health only.
+   * preferring one of another provider. `options.exclude` lists reviewers already tried. Undefined
+   * when there is none. Reads cached health only.
    */
-  pickReviewer(_subtask: Pick<SubtaskRecord, 'id'>, implementerId: string): string | undefined {
+  pickReviewer(
+    _subtask: Pick<SubtaskRecord, 'id'>,
+    implementerId: string,
+    options: { exclude?: readonly string[] } = {},
+  ): string | undefined {
     const { registry } = this.options;
     const config = this.config();
     const requireDifferent = config.orchestration?.requireDifferentReviewer ?? true;
     const candidates = this.candidates(config.roles?.reviewers, 'reviewer').filter(
-      (id) => registry.isHealthy(id) && !(requireDifferent && id === implementerId),
+      (id) =>
+        registry.isHealthy(id) &&
+        !(requireDifferent && id === implementerId) &&
+        !options.exclude?.includes(id),
     );
     const provider = providerOf(implementerId);
     return candidates.find((id) => providerOf(id) !== provider) ?? candidates[0];
