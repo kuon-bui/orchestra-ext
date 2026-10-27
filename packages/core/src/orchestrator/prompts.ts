@@ -55,3 +55,16 @@ export function buildPrompt(kind: RunKind, input: PromptInput = {}): string {
   // A replacer function: the log may contain `$&`-style sequences that a replacement string would expand.
   return template.replace('{{failingLog}}', () => `${fence}\n${body}\n${fence}`);
 }
+
+/**
+ * The prompt of a fix run after a merge conflict (spec section 7): it replaces the `fix` prompt, which is about
+ * review issues; the conflicted files are listed in ORCHESTRA_TASK.md.
+ */
+export const MERGE_CONFLICT_PROMPT = [
+  'Read ORCHESTRA_TASK.md in the current directory. It holds the task, the plan, your subtask and the files that conflict with the integration branch.',
+  '',
+  'You are resolving merge conflicts: the integration branch is being merged into your branch in this worktree. Resolve every conflicted file listed under "Merge conflicts" so that both your subtask\'s work and the integration branch\'s changes are kept, remove every conflict marker, and run the relevant tests. Do not run git commands and do not commit: Orchestra concludes the merge when it commits your changes.',
+  '',
+  'When you are done, write ORCHESTRA_RESULT.json in the current directory, a single JSON object conforming to orchestra/report.v1 (the schema is inlined in ORCHESTRA_TASK.md).',
+  '',
+].join('\n');

@@ -25,6 +25,8 @@ export type BuildTaskFileInput = {
   implementerReport?: ReportV1;
   /** The previous round's review of this subtask. */
   reviewFeedback?: ReviewV1;
+  /** A fix run after a merge conflict: the integration branch being merged in and the conflicted files. */
+  mergeConflicts?: { branch: string; files: string[] };
   runKind: RunKind;
   /** 0 for the first attempt, then the review round (or retry) number. */
   round: number;
@@ -162,6 +164,23 @@ function feedbackSection({ reviewFeedback }: BuildTaskFileInput): string[] {
   return lines;
 }
 
+function conflictsSection({ mergeConflicts }: BuildTaskFileInput): string[] {
+  if (!mergeConflicts) return [];
+  const branch = code(mergeConflicts.branch);
+  return [
+    '## Merge conflicts',
+    '',
+    `Your subtask's branch conflicts with the integration branch ${branch}, into which other subtasks were`,
+    `merged. Orchestra has started merging ${branch} into your branch in this worktree (no commit yet); these`,
+    'files have conflicts:',
+    '',
+    ...(mergeConflicts.files.length > 0 ? list(mergeConflicts.files.map(code)) : ['- (none reported)']),
+    '',
+    "Resolve every conflict and remove all conflict markers, keeping both your subtask's work and what the",
+    'integration branch brought. Do not run git commands: Orchestra concludes the merge when it commits.',
+  ];
+}
+
 function contractSection({ runKind }: BuildTaskFileInput): string[] {
   const id = resultSchemaFor(runKind);
   return [
@@ -194,6 +213,7 @@ export function buildTaskFile(input: BuildTaskFileInput): string {
     dependenciesSection(input),
     implementerReportSection(input),
     feedbackSection(input),
+    conflictsSection(input),
     contractSection(input),
   ];
   return (

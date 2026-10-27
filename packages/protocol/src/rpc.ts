@@ -37,6 +37,17 @@ export type CoreEvent = {
 
 export type TaskBudget = { maxUsd?: number; maxTokens?: number; maxDurationSec?: number };
 
+/** How the last integration of a task ended when it did not simply pass (spec section 8, step "Tích hợp"). */
+export type TaskIntegration = {
+  /** Verification still failed after `maxIntegrationFixes` integrate_fix runs. */
+  verifyFailed?: boolean;
+  /**
+   * Verification was not run: the repo config's `verify` is not trusted yet (`orchestra trust`), or a
+   * command matches `permissions.denyCommands`.
+   */
+  verifyBlocked?: 'untrusted_verify' | 'denied_command';
+};
+
 export type TaskRecord = {
   id: string;
   title: string;
@@ -49,6 +60,8 @@ export type TaskRecord = {
   plannerAgent?: string;
   scope?: string[];
   budget?: TaskBudget;
+  /** Set when the task reached `awaiting_user_review` with verification failed or blocked. */
+  integration?: TaskIntegration;
   createdAt: number;
   updatedAt: number;
 };

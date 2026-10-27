@@ -168,7 +168,14 @@ function start(opts: {
     limits: {},
     git: { branchPrefix: 'orchestra/' },
   };
-  const loaded: LoadedConfig = { config, errors: [], warnings: [], sources: [], untrustedAgents: [] };
+  const loaded: LoadedConfig = {
+    config,
+    errors: [],
+    warnings: [],
+    sources: [],
+    untrustedAgents: [],
+    untrustedVerify: false,
+  };
   const bus = createEventBus();
   const logger = createTestLogger();
   const sleeps: number[] = [];

@@ -1,0 +1,16 @@
+{
+  "prompts": [
+    [
+      { "sleep": 300 },
+      { "writeFile": { "path": "shared.txt", "content": "written by {{subtaskKey}}\n", "via": "direct" } },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Wrote shared.txt; subtasks running in parallel conflict on it.",
+          "changedFiles": ["shared.txt"],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

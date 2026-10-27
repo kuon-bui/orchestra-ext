@@ -619,6 +619,21 @@ describe('pickReviewer', () => {
     expect(s.pickReviewer(sub, 'claude')).toBe('claude');
   });
 
+  it('picks an implementer for a task-level run: healthy, least loaded, configured order', async () => {
+    const registry = await registryWith(
+      [agent('claude', ['implementer'], 1), agent('codex', ['implementer'], 1), agent('agy', ['reviewer'])],
+      ['agy'],
+    );
+    const s = make(registry, config({}, { implementers: ['codex', 'claude', 'agy'] }));
+    expect(s.pickImplementer()).toBe('codex');
+    expect(registry.acquire('codex')).toBe(true);
+    expect(s.pickImplementer()).toBe('claude');
+    expect(registry.acquire('claude')).toBe(true);
+    // Everyone busy: the first healthy one, to wait for.
+    expect(s.pickImplementer()).toBe('codex');
+    expect(s.pickImplementer({ exclude: ['codex', 'claude'] })).toBeUndefined();
+  });
+
   it('is undefined when different reviewers are required and none exists', async () => {
     const s = make(await registryWith(all), config({}, { reviewers: ['claude'] }));
     expect(s.pickReviewer(sub, 'claude')).toBeUndefined();

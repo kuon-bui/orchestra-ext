@@ -1,0 +1,16 @@
+{
+  "prompts": [
+    [
+      { "say": "Fixing the integration.", "channel": "thought" },
+      { "writeFile": { "path": "src/fixed.txt", "content": "fixed by integrate_fix\n", "via": "direct" } },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Added src/fixed.txt so that verification passes.",
+          "changedFiles": ["src/fixed.txt"],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

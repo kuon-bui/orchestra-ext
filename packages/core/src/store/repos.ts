@@ -41,6 +41,7 @@ const TASK_FIELDS: Fields<TaskRow> = {
   clientRequestId: plain('client_request_id'),
   pausedFrom: plain('paused_from'),
   plannerAgent: plain('planner_agent'),
+  integration: json('integration_json'),
 };
 
 const PLAN_FIELDS: Fields<PlanRecord> = {

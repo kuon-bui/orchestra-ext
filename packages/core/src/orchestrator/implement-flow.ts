@@ -9,7 +9,7 @@ import { TASK_FILE } from './context-builder.ts';
 import type { DependencySummary, buildTaskFile } from './context-builder.ts';
 import { NO_RETRIES, classifyFailure, nextStep } from './failure-policy.ts';
 import type { RetryCounters } from './failure-policy.ts';
-import { buildPrompt } from './prompts.ts';
+import { MERGE_CONFLICT_PROMPT, buildPrompt } from './prompts.ts';
 import { RESULT_FILE, buildCorrectionPrompt, extractResult } from './result-extractor.ts';
 import { runTimeouts } from './run-manager.ts';
 import type { RunHandle, RunManager } from './run-manager.ts';
@@ -20,7 +20,10 @@ import type { TaskService } from './task-service.ts';
 export type ImplementFlowDeps = {
   taskService: Pick<TaskService, 'getTask' | 'updateSubtask'>;
   runManager: Pick<RunManager, 'start'>;
-  workspace: Pick<WorkspaceManager, 'createWorktree' | 'commitAll' | 'saveUncommitted' | 'mergeBase'>;
+  workspace: Pick<
+    WorkspaceManager,
+    'createWorktree' | 'commitAll' | 'saveUncommitted' | 'mergeBase' | 'beginMerge'
+  >;
   contextBuilder: { buildTaskFile: typeof buildTaskFile };
   config: () => ConfigV1;
   /** Whether the main repo still matches the snapshot taken when the task started. */
@@ -37,8 +40,12 @@ export type ImplementFlowInput = {
   taskId: string;
   subtaskId: string;
   agentId: string;
-  /** The subtask comes back from a merge conflict (Task 18): a `fix` run even in review round 0. */
-  conflictFix?: boolean;
+  /**
+   * The subtask comes back from a merge conflict (Task 18): a `fix` run even in review round 0, which resolves
+   * the conflicts of merging the integration branch into the subtask's branch. `conflicts` are the paths the
+   * merge check reported.
+   */
+  conflictFix?: { conflicts: string[] };
 };
 
 /** How one agent's attempt at a subtask ended; the Engine applies the state changes. */
@@ -76,6 +83,8 @@ export class ImplementFlow {
   /** What the failed runs of this flow left uncommitted, oldest first. */
   readonly savedChanges: SavedChanges[] = [];
   private corrected = false;
+  /** Conflicted paths of the merge begun for a conflict fix. */
+  private conflicts: string[] = [];
 
   constructor(deps: ImplementFlowDeps, input: ImplementFlowInput) {
     this.deps = deps;
@@ -92,6 +101,7 @@ export class ImplementFlow {
     const subtask = this.subtask(detail);
     this.kind = subtask.reviewRound > 0 || this.input.conflictFix ? 'fix' : 'implement';
     this.worktree = await this.ensureWorktree(detail, subtask);
+    if (this.input.conflictFix) await this.beginConflictMerge();
     this.current = this.startRun();
   }
 
@@ -170,6 +180,8 @@ export class ImplementFlow {
   private async next(delayMs: number): Promise<FlowEnd | undefined> {
     if (delayMs > 0) await this.deps.sleep(delayMs);
     if (this.deps.taskService.getTask(this.taskId).task.state !== 'running') return { kind: 'interrupted' };
+    // Saving a failed run's changes reset the worktree, which also dropped the merge in progress.
+    if (this.input.conflictFix) await this.beginConflictMerge();
     this.current = this.startRun();
     return undefined;
   }
@@ -191,13 +203,17 @@ export class ImplementFlow {
         plan: detail.plans.find((p) => p.id === subtask.planId),
         subtask,
         depSummaries: dependencySummaries(detail, subtask),
-        reviewFeedback: this.kind === 'fix' ? lastReviewOf(detail, subtask.id) : undefined,
+        reviewFeedback:
+          this.kind === 'fix' && !this.input.conflictFix ? lastReviewOf(detail, subtask.id) : undefined,
+        mergeConflicts: this.input.conflictFix
+          ? { branch: detail.task.integrationBranch, files: this.conflicts }
+          : undefined,
         runKind: this.kind,
         round: subtask.reviewRound,
       }),
     );
     const prompt = [
-      buildPrompt(this.kind),
+      this.input.conflictFix ? MERGE_CONFLICT_PROMPT : buildPrompt(this.kind),
       ...(this.correction ? [buildCorrectionPrompt(this.correction, 'report.v1')] : []),
     ];
     return runManager.start({
@@ -233,6 +249,23 @@ export class ImplementFlow {
       ...(subtask.baseCommit === undefined ? { baseCommit } : {}),
     });
     return worktree;
+  }
+
+  /**
+   * Merges the integration tip into the subtask's branch without committing, so the run resolves the
+   * conflicts and its commit concludes the merge. The tip becomes the subtask's base commit: the next
+   * review diffs against it (docs/decisions.md, P1.7). Harmless when the tip is already merged.
+   */
+  private async beginConflictMerge(): Promise<void> {
+    const detail = this.deps.taskService.getTask(this.taskId);
+    const { commit, conflicts } = await this.deps.workspace.beginMerge(
+      this.worktree,
+      detail.task.integrationBranch,
+    );
+    if (conflicts.length > 0 || this.conflicts.length === 0) {
+      this.conflicts = conflicts.length > 0 ? conflicts : (this.input.conflictFix?.conflicts ?? []);
+    }
+    await this.deps.taskService.updateSubtask(this.input.subtaskId, { baseCommit: commit });
   }
 
   /** Spec section 13: an unreadable status counts as a modification, the guard must not fail open. */

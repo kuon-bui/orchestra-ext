@@ -42,7 +42,8 @@ export const SUBTASK_TRANSITIONS: Record<SubtaskState, SubtaskState[]> = {
   in_progress: ['in_review', 'ready', 'blocked', ...ABORT_SUBTASK],
   in_review: ['approved', 'changes_requested', 'blocked', ...ABORT_SUBTASK],
   changes_requested: ['in_progress', ...ABORT_SUBTASK],
-  approved: ['merged', 'in_progress', ...ABORT_SUBTASK],
+  // `blocked`: merge conflicts the implementer's fix runs did not resolve (reason `merge_conflict`).
+  approved: ['merged', 'in_progress', 'blocked', ...ABORT_SUBTASK],
   blocked: ['ready', ...ABORT_SUBTASK],
   merged: [],
   skipped: [],

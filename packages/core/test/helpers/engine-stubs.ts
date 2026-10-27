@@ -36,8 +36,9 @@ export function fakeMerge({ store, taskService, workspace }: EngineModules): Int
           });
           worktrees.set(taskId, worktree);
         }
-        await workspace.mergeNoFf(worktree, branch, `[orchestra] merge ${key}: ${title}`);
+        const commit = await workspace.mergeNoFf(worktree, branch, `[orchestra] merge ${key}: ${title}`);
         await taskService.transitionSubtask(subtaskId, 'merged', 'stub merge');
+        return { kind: 'merged' as const, commit };
       });
     },
   };

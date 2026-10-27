@@ -2,9 +2,11 @@ import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { ConfigV1, CoreEvent, SubtaskState, TaskState } from '@orchestra/protocol';
 import { createConfiguredRegistry } from '../agents/from-config.ts';
 import type { AgentRegistry, AgentRegistryOptions } from '../agents/registry.ts';
+import type { LoadedConfig } from '../config/load.ts';
 import type { ConfigService } from '../config/watch.ts';
 import type { PermissionBroker } from '../policy/permission-broker.ts';
 import { createEventPublisher } from '../store/event-publisher.ts';
+import type { EventPublisher } from '../store/event-publisher.ts';
 import type { Store } from '../store/index.ts';
 import { createTranscriptWriter } from '../store/transcript.ts';
 import type { TranscriptWriter } from '../store/transcript.ts';
@@ -16,6 +18,7 @@ import type { StatusSnapshot, WorkspaceManager } from '../workspace/workspace-ma
 import { buildTaskFile } from './context-builder.ts';
 import { ImplementFlow } from './implement-flow.ts';
 import type { FlowEnd } from './implement-flow.ts';
+import { createIntegrator } from './integrator.ts';
 import { Planner } from './planner.ts';
 import { createReviewEngine } from './review-engine.ts';
 import { RunManager } from './run-manager.ts';
@@ -26,8 +29,25 @@ import { TaskService } from './task-service.ts';
 /** Reviews a subtask that reached `in_review` (Task 17); resolves once this round's verdict is applied. */
 export type ReviewEngine = { review(subtaskId: string): Promise<void> };
 
-/** Merges an `approved` subtask into the integration branch (Task 18). */
-export type Integrator = { mergeSubtask(subtaskId: string): Promise<unknown> };
+export type MergeOutcome =
+  | { kind: 'merged'; commit: string }
+  /** `git merge-tree` found conflicts; nothing was merged. */
+  | { kind: 'conflict'; conflicts: string[] }
+  /** Nothing was done: the subtask is no longer `approved` or the task no longer `running`. */
+  | { kind: 'skipped' };
+
+/** Merges subtasks into the integration branch and verifies the result (Task 18). */
+export type Integrator = {
+  /** Merges an `approved` subtask; a conflict is left to the Engine, which starts the fix run. */
+  mergeSubtask(subtaskId: string): Promise<MergeOutcome>;
+  /**
+   * Spec sections 7 and 8: once every subtask is `merged` or `skipped`, the task goes `integrating` and the
+   * verify commands run (with integrate_fix runs in between) until it reaches `awaiting_user_review`. Picks
+   * an `integrating` task up again (resume). Does nothing for a task that is not ready; never runs twice at
+   * once for a task. Resolves when this round of integration is over.
+   */
+  integrate?(taskId: string): Promise<void>;
+};
 
 /** What the review engine and the integrator are built from. */
 export type EngineModules = {
@@ -38,8 +58,15 @@ export type EngineModules = {
   scheduler: Scheduler;
   workspace: WorkspaceManager;
   config: () => ConfigV1;
+  /** The config with its trust state (`untrustedVerify`). */
+  loadedConfig: () => LoadedConfig;
+  broker: PermissionBroker;
+  /** Durable events (`integration.result`). */
+  publisher: EventPublisher;
   logger: Logger;
   clock: Clock;
+  /** Aborted as soon as the task leaves `state` (already aborted when it is not in it). */
+  signalWhile: (taskId: string, state: TaskState) => AbortSignal;
   /** True while the main repo matches the task's start snapshot; otherwise the task fails (Task 17). */
   guardMainRepo: (taskId: string) => Promise<boolean>;
   /**
@@ -61,7 +88,8 @@ export type EngineOptions = {
   transcripts?: (runId: string) => TranscriptWriter;
   /** Defaults to the real ReviewEngine; tests may stand in for it. */
   reviewEngine?: (modules: EngineModules) => ReviewEngine;
-  integrator: (modules: EngineModules) => Integrator;
+  /** Defaults to the real Integrator; tests may stand in for it. */
+  integrator?: (modules: EngineModules) => Integrator;
   /** Health probing of the agents; tests replace the probe so that no real agent is spawned for it. */
   registryOptions?: Pick<AgentRegistryOptions, 'probe' | 'healthTimeoutMs'>;
   /** Spec section 13 waits before retrying a rate-limited agent (default 30, 60, 120 s). */
@@ -74,6 +102,10 @@ const ACTIVE_RUN_STATES = ['queued', 'starting', 'running'];
 /** How often a run that needs a busy agent looks for a free slot. */
 const SLOT_POLL_MS = 250;
 const MAIN_REPO_MODIFIED = 'main_repo_modified';
+/** Blocked subtask reason: the implementer's fix runs did not resolve its merge conflicts. */
+export const MERGE_CONFLICT_REASON = 'merge_conflict';
+/** Fix runs a subtask gets for merge conflicts before it is blocked. */
+export const MAX_CONFLICT_FIXES = 2;
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -136,8 +168,10 @@ export class Engine {
    * a reassigned subtask's next flow can start before the previous one has finished its bookkeeping.
    */
   private readonly engaged = new Map<string, Map<string, number>>();
-  /** Aborted when the task leaves `running`; ends rate-limit waits early. */
+  /** By `<task>|<state>`: aborted when the task leaves that state (rate-limit waits, verify commands). */
   private readonly stopSignals = new Map<string, AbortController>();
+  /** Fix runs started for merge conflicts, by subtask. */
+  private readonly conflictRounds = new Map<string, number>();
   private readonly excluded = new Map<string, Set<string>>();
   private readonly timeoutReassigned = new Set<string>();
 
@@ -201,13 +235,17 @@ export class Engine {
       scheduler: this.scheduler,
       workspace,
       config,
+      loadedConfig: () => configService.get(),
+      broker: options.broker,
+      publisher: createEventPublisher(store, bus),
       logger,
       clock,
+      signalWhile: (taskId, state) => this.signalWhile(taskId, state),
       guardMainRepo: (taskId) => this.guardMainRepo(taskId),
       acquireSlot: (agentId, taskId, stillWanted) => this.acquireSlot(agentId, taskId, stillWanted),
     };
     this.reviewEngine = (options.reviewEngine ?? createReviewEngine)(modules);
-    this.integrator = options.integrator(modules);
+    this.integrator = (options.integrator ?? createIntegrator)(modules);
   }
 
   /** Starts reacting to events and config reloads. */
@@ -265,13 +303,13 @@ export class Engine {
    * then gives the agent's slot back); afterwards every failure ends as a subtask state. The slot is
    * released exactly once, when the agent's last run of the flow has ended.
    *
-   * A fix run for `changes_requested` (`startFix`) or, with Task 18, a merge conflict comes through here too
-   * (the caller acquires the slot); `conflictFix` makes a round-0 run a `fix`.
+   * A fix run for `changes_requested` or a merge conflict (`startFix`) comes through here too (the caller
+   * acquires the slot); `conflictFix` makes it resolve the conflicts of merging the integration branch.
    */
   async startSubtask(
     subtaskId: string,
     agentId: string,
-    options: { conflictFix?: boolean } = {},
+    options: { conflictFix?: { conflicts: string[] } } = {},
   ): Promise<void> {
     const subtask = this.store.subtasks.get(subtaskId);
     if (!subtask) throw new OrchestraError(ErrorCodes.NotFound, `subtask ${subtaskId} not found`);
@@ -390,6 +428,7 @@ export class Engine {
           // in between blocks the subtask again on the old health.
           this.excluded.delete(subtaskId);
           this.timeoutReassigned.delete(subtaskId);
+          this.conflictRounds.delete(subtaskId);
           this.registry.expireHealth();
           this.track(
             this.registry
@@ -401,14 +440,18 @@ export class Engine {
           );
         }
         if (to === 'merged' || to === 'skipped') {
-          // Task 18 hook: once every subtask is merged or skipped, integration starts from here.
+          // The integrator neither readies dependents nor ticks: this is the one place that does.
           this.track(
             this.taskService
               .markDependentsReady(taskId)
               .catch((error: unknown) =>
                 this.logger.warn('engine: could not ready dependents', { taskId, error: String(error) }),
               )
-              .finally(() => this.tick(taskId)),
+              .finally(() => {
+                this.tick(taskId);
+                // Once every subtask is merged or skipped, integration starts from here.
+                this.integrate(taskId);
+              }),
           );
         } else if (to === 'failed') {
           this.tick(taskId);
@@ -427,10 +470,9 @@ export class Engine {
   }
 
   private onTaskStateChanged(taskId: string, { from, to }: StateChange): void {
-    if (from === 'running') {
-      this.stopSignals.get(taskId)?.abort();
-      this.stopSignals.delete(taskId);
-    }
+    const key = `${taskId}|${from}`;
+    this.stopSignals.get(key)?.abort();
+    this.stopSignals.delete(key);
     if (TERMINAL_TASK_STATES.includes(to as TaskState)) {
       this.snapshots.delete(taskId);
       this.forgetSubtasks(taskId);
@@ -440,6 +482,7 @@ export class Engine {
     if (from !== 'paused') return;
     if (to === 'planning') this.startTask(taskId);
     if (to === 'running') this.resume(taskId);
+    if (to === 'integrating') this.integrate(taskId);
   }
 
   /**
@@ -465,6 +508,20 @@ export class Engine {
       }
     }
     this.tick(taskId);
+    // Paused during an integrate_fix run, or with every subtask already merged.
+    this.integrate(taskId);
+  }
+
+  /** Hands the task to the integrator, which starts only once every subtask is merged or skipped. */
+  private integrate(taskId: string): void {
+    if (!this.integrator.integrate) return;
+    this.track(
+      this.integrator
+        .integrate(taskId)
+        .catch((error: unknown) =>
+          this.logger.error('engine: integration failed', { taskId, error: messageOf(error) }),
+        ),
+    );
   }
 
   private async afterFlow(
@@ -522,17 +579,54 @@ export class Engine {
     const running = () => this.taskService.getTask(taskId).task.state === 'running';
     const state = () => this.store.subtasks.get(subtaskId)?.state;
     if (running() && state() === 'in_review') await this.reviewEngine.review(subtaskId);
-    if (running() && state() === 'changes_requested') await this.startFix(taskId, subtaskId);
-    else if (running() && state() === 'approved') await this.integrator.mergeSubtask(subtaskId);
+    if (running() && state() === 'changes_requested') {
+      await this.startFix(taskId, subtaskId, 'changes_requested');
+    } else if (running() && state() === 'approved') {
+      const merge = await this.integrator.mergeSubtask(subtaskId);
+      if (merge.kind === 'conflict' && running() && state() === 'approved') {
+        await this.resolveConflict(taskId, subtaskId, merge.conflicts);
+      }
+    }
+  }
+
+  /**
+   * Spec section 13, merge conflict: a `fix` run for the subtask's implementer that resolves the conflicts of
+   * merging the integration branch into the subtask's branch; the subtask is then reviewed again. After
+   * `MAX_CONFLICT_FIXES` such runs it is blocked (`merge_conflict`) for the user.
+   */
+  private async resolveConflict(taskId: string, subtaskId: string, conflicts: string[]): Promise<void> {
+    const rounds = this.conflictRounds.get(subtaskId) ?? 0;
+    if (rounds >= MAX_CONFLICT_FIXES) {
+      try {
+        await this.taskService.transitionSubtask(
+          subtaskId,
+          'blocked',
+          MERGE_CONFLICT_REASON,
+          { conflicts, conflictFixes: rounds },
+          'running',
+        );
+      } catch (error) {
+        if (!isInvalidState(error)) throw error;
+      }
+      return;
+    }
+    this.conflictRounds.set(subtaskId, rounds + 1);
+    await this.startFix(taskId, subtaskId, 'approved', { conflicts });
   }
 
   /**
    * Spec section 8, fix round: a `fix` run for the implementer that wrote the subtask, in its worktree, once
-   * the agent has a free slot. When this resolves the fix flow is running (or the subtask was settled, or
-   * waits for a resume because the task is paused); the flow releases the slot itself.
+   * the agent has a free slot; the subtask waits in `from` meanwhile. When this resolves the fix flow is
+   * running (or the subtask was settled, or waits for a resume because the task is paused); the flow
+   * releases the slot itself.
    */
-  private async startFix(taskId: string, subtaskId: string): Promise<void> {
-    const waiting = () => this.store.subtasks.get(subtaskId)?.state === 'changes_requested';
+  private async startFix(
+    taskId: string,
+    subtaskId: string,
+    from: 'changes_requested' | 'approved',
+    conflictFix?: { conflicts: string[] },
+  ): Promise<void> {
+    const waiting = () => this.store.subtasks.get(subtaskId)?.state === from;
     const agentId = this.store.subtasks.get(subtaskId)?.assignedAgent;
     if (agentId === undefined) throw new Error('no implementer to fix the subtask');
     if (!(await this.acquireSlot(agentId, taskId, waiting))) {
@@ -542,7 +636,7 @@ export class Engine {
       return;
     }
     try {
-      await this.startSubtask(subtaskId, agentId);
+      await this.startSubtask(subtaskId, agentId, conflictFix ? { conflictFix } : {});
     } catch (error) {
       this.registry.release(agentId);
       // startSubtask already put the subtask back (`ready`) or failed it unless it never got that far.
@@ -698,10 +792,17 @@ export class Engine {
 
   /** Waits for a rate limit to pass, but no longer than the task stays `running`. */
   private sleepWhileRunning(taskId: string, ms: number): Promise<void> {
-    if (this.taskService.getTask(taskId).task.state !== 'running') return Promise.resolve();
-    let stop = this.stopSignals.get(taskId);
-    if (!stop) this.stopSignals.set(taskId, (stop = new AbortController()));
-    return (this.options.sleep ?? abortableSleep)(ms, stop.signal);
+    const signal = this.signalWhile(taskId, 'running');
+    if (signal.aborted) return Promise.resolve();
+    return (this.options.sleep ?? abortableSleep)(ms, signal);
+  }
+
+  private signalWhile(taskId: string, state: TaskState): AbortSignal {
+    if (this.taskService.getTask(taskId).task.state !== state) return AbortSignal.abort();
+    const key = `${taskId}|${state}`;
+    let stop = this.stopSignals.get(key);
+    if (!stop) this.stopSignals.set(key, (stop = new AbortController()));
+    return stop.signal;
   }
 
   private exclude(subtaskId: string, agentId: string): void {
@@ -743,6 +844,7 @@ export class Engine {
     for (const subtask of this.store.subtasks.listByTask(taskId)) {
       this.excluded.delete(subtask.id);
       this.timeoutReassigned.delete(subtask.id);
+      this.conflictRounds.delete(subtask.id);
     }
   }
 

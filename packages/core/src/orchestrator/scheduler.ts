@@ -105,6 +105,21 @@ export class Scheduler {
   }
 
   /**
+   * An implementer for a run that belongs to no subtask (`integrate_fix`): the healthy `roles.implementers`
+   * agent with the fewest active runs, ties in configured order (one with a free slot first). Undefined when
+   * none is healthy. Reads cached health only.
+   */
+  pickImplementer(options: { exclude?: readonly string[] } = {}): string | undefined {
+    const { registry } = this.options;
+    const healthy = this.candidates(this.config().roles?.implementers, 'implementer').filter(
+      (id) => registry.isHealthy(id) && !options.exclude?.includes(id),
+    );
+    const free = (id: string) => registry.activeRuns(id) < (registry.config(id)?.maxConcurrent ?? 0);
+    const byLoad = (a: string, b: string) => registry.activeRuns(a) - registry.activeRuns(b);
+    return healthy.filter(free).sort(byLoad).at(0) ?? healthy.at(0);
+  }
+
+  /**
    * Whether an implementer the subtask may use (its excluded agents left out) could take it now (`start`),
    * later (`wait`: busy, or health unknown) or never (`block`: nobody healthy). Reads cached health only.
    */

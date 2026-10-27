@@ -27,6 +27,8 @@ describe('shipped scenarios', () => {
         'implement-crash-then-ok',
         'implement-ok',
         'implement-per-subtask',
+        'implement-shared-file',
+        'integrate-fix-ok',
         'permission',
         'plan-bad-schema-then-ok',
         'plan-cyclic',
@@ -78,6 +80,8 @@ describe('shipped scenarios', () => {
 
   it.each([
     ['implement-per-subtask', [true]],
+    ['implement-shared-file', [true]],
+    ['integrate-fix-ok', [true]],
     ['implement-crash-then-ok', [undefined, true]],
     ['implement-bad-report-then-ok', [false, true]],
     ['rate-limit-then-ok', [undefined, true]],

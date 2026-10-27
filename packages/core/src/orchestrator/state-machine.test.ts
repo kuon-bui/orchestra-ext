@@ -45,6 +45,7 @@ const ALLOWED_SUBTASK: [SubtaskState, SubtaskState][] = [
   ['changes_requested', 'in_progress'],
   ['approved', 'merged'],
   ['approved', 'in_progress'],
+  ['approved', 'blocked'],
   ['blocked', 'ready'],
   ...NON_TERMINAL_SUBTASK.flatMap((s): [SubtaskState, SubtaskState][] => [
     [s, 'skipped'],

@@ -1,0 +1,683 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { MOCK_AGENT_MAIN, scenarioPath } from '@orchestra/mock-agent';
+import type {
+  AgentRole,
+  ConfigV1,
+  CoreEvent,
+  PlanV1,
+  RunRecord,
+  SubtaskRecord,
+  TaskRecord,
+} from '@orchestra/protocol';
+import { ErrorCodes } from '@orchestra/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { autoApprove } from '../../test/helpers/engine-stubs.ts';
+import { createTempRepo } from '../../test/helpers/temp-repo.ts';
+import type { TempRepo } from '../../test/helpers/temp-repo.ts';
+import { loadConfig } from '../config/load.ts';
+import type { LoadedConfig } from '../config/load.ts';
+import { trustRepoAgent } from '../config/trust.ts';
+import { createPermissionBroker } from '../policy/permission-broker.ts';
+import { createEventPublisher } from '../store/event-publisher.ts';
+import { openStore } from '../store/index.ts';
+import type { Store } from '../store/index.ts';
+import { readTranscript } from '../store/transcript.ts';
+import { systemClock } from '../util/clock.ts';
+import { createEventBus } from '../util/event-bus.ts';
+import { createTestLogger } from '../util/log.ts';
+import { repoDataDir } from '../util/paths.ts';
+import { isAlive } from '../util/process-tree.ts';
+import { WorkspaceManager } from '../workspace/workspace-manager.ts';
+import { Engine, MAX_CONFLICT_FIXES } from './engine.ts';
+import type { EngineModules, ReviewEngine } from './engine.ts';
+import { UNTRUSTED_VERIFY_HINT, createIntegrator } from './integrator.ts';
+import { createVerifyRunner } from './verify-runner.ts';
+import type { RunVerifyCommand } from './verify-runner.ts';
+
+// Every run spawns the mock agent (a real Node process); verify commands are small Node scripts.
+vi.setConfig({ testTimeout: 60_000 });
+
+let home: string;
+let savedHome: string | undefined;
+let repo: TempRepo;
+let store: Store;
+let engine: Engine | undefined;
+
+beforeEach(() => {
+  home = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'orchestra-integ-')));
+  savedHome = process.env.ORCHESTRA_HOME;
+  process.env.ORCHESTRA_HOME = path.join(home, 'home');
+  repo = createTempRepo();
+  store = openStore(repo.path);
+  engine = undefined;
+  writeFileSync(path.join(home, 'verify.mjs'), VERIFY_SCRIPT);
+});
+
+afterEach(async () => {
+  if (engine) {
+    await engine.settled();
+    engine.dispose();
+  }
+  store.close();
+  repo.cleanup();
+  if (savedHome === undefined) delete process.env.ORCHESTRA_HOME;
+  else process.env.ORCHESTRA_HOME = savedHome;
+  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+const SECRET = 'sk-ant-' + 'z'.repeat(32);
+
+/** The verify command fixture: `<mode> <args...>`, run with the integration worktree as cwd. */
+const VERIFY_SCRIPT = `
+import { existsSync, writeFileSync, appendFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+const [mode, ...args] = process.argv.slice(2);
+if (mode === 'check') {
+  const [log, ...files] = args;
+  appendFileSync(log, process.cwd() + '\\n');
+  const missing = files.filter((f) => !existsSync(f));
+  if (missing.length > 0) {
+    console.log('token ${SECRET}');
+    console.error('FAIL missing ' + missing.join(', '));
+    process.exit(1);
+  }
+  console.log('all present');
+} else if (mode === 'mark') {
+  writeFileSync(args[0], 'ran');
+} else if (mode === 'hang') {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  writeFileSync(args[0], String(child.pid));
+  setInterval(() => {}, 1000);
+} else if (mode === 'hang-once') {
+  if (!existsSync(args[0])) {
+    writeFileSync(args[0], 'started');
+    setInterval(() => {}, 1000);
+  }
+}
+`;
+
+const verify = (...args: string[]) =>
+  [process.execPath, path.join(home, 'verify.mjs'), ...args].map((a) => `"${a}"`).join(' ');
+const checkLog = () => path.join(home, 'check.log');
+const check = (...files: string[]) => verify('check', checkLog(), ...files);
+
+type Scenario = string | object;
+type AgentSpec = { scenario: Scenario; maxConcurrent?: number };
+
+let scenarioCount = 0;
+function scenarioFile(scenario: Scenario): string {
+  if (typeof scenario === 'string') return scenarioPath(scenario);
+  const file = path.join(home, `scenario-${++scenarioCount}.json`);
+  writeFileSync(file, JSON.stringify(scenario));
+  return file;
+}
+
+function mockAgent(spec: AgentSpec, roles: AgentRole[]) {
+  return {
+    transport: 'acp' as const,
+    command: process.execPath,
+    args: [MOCK_AGENT_MAIN],
+    env: { ORCHESTRA_MOCK_SCENARIO: scenarioFile(spec.scenario) },
+    roles,
+    maxConcurrent: spec.maxConcurrent ?? 2,
+  };
+}
+
+const subtask = (key: string, extra: Partial<PlanV1['subtasks'][number]> = {}) => ({
+  key,
+  title: `Subtask ${key}`,
+  description: `Write src/${key}.txt.`,
+  paths: [`src/${key}.txt`],
+  acceptance: [`src/${key}.txt exists`],
+  dependsOn: [],
+  ...extra,
+});
+
+const planOf = (subtasks: ReturnType<typeof subtask>[], planVerify?: string[]): PlanV1 => ({
+  summary: 'test plan',
+  subtasks,
+  ...(planVerify ? { verify: planVerify } : {}),
+});
+
+type Harness = {
+  engine: Engine;
+  workspace: WorkspaceManager;
+  releases: string[];
+  verifyCalls: Parameters<RunVerifyCommand>[0][];
+  setLoaded: (loaded: LoadedConfig) => void;
+  /** ORCHESTRA_TASK.md of a worktree as it was when its changes were committed. */
+  taskFilesAtCommit: string[];
+};
+
+function baseConfig(opts: {
+  agents: Record<string, AgentSpec>;
+  implementers?: string[];
+  plan: PlanV1;
+  verify?: string[];
+  maxParallelRuns?: number;
+  maxIntegrationFixes?: number;
+  limits?: ConfigV1['limits'];
+  denyCommands?: string[];
+}): ConfigV1 {
+  return {
+    version: 1,
+    agents: {
+      planner: mockAgent({ scenario: { prompts: [[{ result: opts.plan }]] } }, ['planner']),
+      ...Object.fromEntries(
+        Object.entries(opts.agents).map(([id, spec]) => [id, mockAgent(spec, ['implementer'])]),
+      ),
+    },
+    roles: { planner: 'planner', implementers: opts.implementers ?? Object.keys(opts.agents), reviewers: [] },
+    orchestration: {
+      mode: 'auto',
+      maxParallelRuns: opts.maxParallelRuns ?? 3,
+      maxReviewRounds: 2,
+      ...(opts.maxIntegrationFixes === undefined ? {} : { maxIntegrationFixes: opts.maxIntegrationFixes }),
+    },
+    ...(opts.verify ? { verify: opts.verify } : {}),
+    limits: opts.limits ?? {},
+    ...(opts.denyCommands ? { permissions: { denyCommands: opts.denyCommands } } : {}),
+    git: { branchPrefix: 'orchestra/' },
+  };
+}
+
+function start(
+  opts: Parameters<typeof baseConfig>[0] & {
+    loaded?: LoadedConfig;
+    reviewEngine?: (modules: EngineModules) => ReviewEngine;
+  },
+): Harness {
+  let loaded: LoadedConfig = opts.loaded ?? {
+    config: baseConfig(opts),
+    errors: [],
+    warnings: [],
+    sources: [],
+    untrustedAgents: [],
+    untrustedVerify: false,
+  };
+  const bus = createEventBus();
+  const logger = createTestLogger();
+  const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+  const taskFilesAtCommit: string[] = [];
+  const commitAll = workspace.commitAll.bind(workspace);
+  vi.spyOn(workspace, 'commitAll').mockImplementation((worktree, message) => {
+    const file = path.join(worktree, 'ORCHESTRA_TASK.md');
+    if (existsSync(file)) taskFilesAtCommit.push(readFileSync(file, 'utf8'));
+    return commitAll(worktree, message);
+  });
+  const verifyCalls: Harness['verifyCalls'] = [];
+  const realRunner = createVerifyRunner();
+  const created = new Engine({
+    store,
+    bus,
+    workspace,
+    configService: { get: () => loaded, onChange: () => () => {} },
+    broker: createPermissionBroker({
+      store,
+      publisher: createEventPublisher(store, bus),
+      clock: systemClock,
+      asker: async () => 'deny',
+      logger,
+    }),
+    logger,
+    reviewEngine: opts.reviewEngine ?? autoApprove,
+    integrator: (modules) =>
+      createIntegrator(modules, {
+        runVerify: (input) => {
+          verifyCalls.push(input);
+          return realRunner(input);
+        },
+      }),
+    registryOptions: {
+      probe: async () => ({ ready: true, installed: true, authenticated: 'unknown', detail: 'ok' }),
+    },
+    rateLimitDelaysMs: [1, 1, 1],
+  });
+  const releases: string[] = [];
+  const release = created.registry.release.bind(created.registry);
+  vi.spyOn(created.registry, 'release').mockImplementation((id) => {
+    releases.push(id);
+    release(id);
+  });
+  created.start();
+  engine = created;
+  return {
+    engine: created,
+    workspace,
+    releases,
+    verifyCalls,
+    taskFilesAtCommit,
+    setLoaded: (next) => (loaded = next),
+  };
+}
+
+async function runTask(h: Harness): Promise<TaskRecord> {
+  const task = await h.engine.taskService.createTask({
+    title: 'Integrate',
+    description: 'Do it',
+    mode: 'auto',
+  });
+  await h.engine.settled();
+  return task;
+}
+
+const events = (taskId: string, type?: string): CoreEvent[] =>
+  store.events.since(0, taskId).filter((e) => type === undefined || e.type === type);
+const payloads = (taskId: string, type: string) =>
+  events(taskId, type).map((e) => e.payload as Record<string, unknown>);
+/** The task's states from plan approval on. */
+const taskStates = (taskId: string) => {
+  const states = payloads(taskId, 'task.state_changed').map((p) => p.to);
+  return states.slice(states.indexOf('running'));
+};
+const taskOf = (taskId: string) => store.tasks.get(taskId)!;
+const subtaskOf = (taskId: string, key: string): SubtaskRecord =>
+  store.subtasks.listByTask(taskId).find((s) => s.key === key)!;
+const runsOf = (taskId: string): RunRecord[] =>
+  store.runs.listByTask(taskId).filter((r) => r.kind !== 'plan');
+const promptOf = (runId: string): string =>
+  (readTranscript(repo.path, runId).find((r) => r.dir === 'in')?.data as { text: string }).text;
+const files = (ref: string) => repo.git(['ls-tree', '-r', '--name-only', ref]).split('\n');
+const lastStateChange = (taskId: string, to: string) =>
+  payloads(taskId, 'task.state_changed')
+    .filter((p) => p.to === to)
+    .at(-1);
+
+function expectMainRepoUntouched(head: string): void {
+  expect(repo.git(['rev-parse', 'HEAD'])).toBe(head);
+  expect(repo.git(['branch', '--show-current'])).toBe('main');
+  expect(repo.git(['status', '--porcelain'])).toBe('');
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 20_000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > until) throw new Error('timed out waiting for a condition');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+const IMPLEMENT = 'implement-per-subtask';
+
+describe('merging and verification', () => {
+  it('merges two subtasks --no-ff in the integration worktree, verifies there and waits for the user', async () => {
+    const head = repo.git(['rev-parse', 'HEAD']);
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1'), subtask('S2')]),
+      verify: [check('src/S1.txt', 'src/S2.txt'), check('README.md')],
+    });
+    const task = await runTask(h);
+
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    expect(taskOf(task.id).integration).toBeUndefined();
+    expect(taskStates(task.id)).toEqual(['running', 'integrating', 'awaiting_user_review']);
+    expect(lastStateChange(task.id, 'awaiting_user_review')).toMatchObject({ reason: 'verification passed' });
+
+    const integration = h.workspace.worktreePath(task.id, 'integration');
+    for (const key of ['S1', 'S2']) {
+      expect(subtaskOf(task.id, key).state).toBe('merged');
+      expect(files(task.integrationBranch)).toContain(`src/${key}.txt`);
+    }
+    const merges = repo.git(['log', '--merges', '--format=%s', task.integrationBranch]).split('\n').sort();
+    expect(merges).toEqual(['[orchestra] merge S1: Subtask S1', '[orchestra] merge S2: Subtask S2']);
+    expect(repo.git(['rev-parse', 'HEAD'], integration)).toBe(
+      repo.git(['rev-parse', task.integrationBranch]),
+    );
+
+    // Both commands ran in the integration worktree, in order.
+    expect(h.verifyCalls.map((c) => c.cwd)).toEqual([integration, integration]);
+    expect(readFileSync(checkLog(), 'utf8').trim().split('\n')).toEqual([integration, integration]);
+    const results = payloads(task.id, 'integration.result');
+    expect(results).toEqual([
+      expect.objectContaining({
+        scope: 'command',
+        ok: true,
+        command: check('src/S1.txt', 'src/S2.txt'),
+        exitCode: 0,
+      }),
+      expect.objectContaining({ scope: 'command', ok: true, command: check('README.md'), exitCode: 0 }),
+      expect.objectContaining({ scope: 'attempt', ok: true, attempt: 1, source: 'config' }),
+    ]);
+    const logPath = results[0]!.logPath as string;
+    expect(logPath).toBe(path.join(repoDataDir(repo.path), 'logs', task.id, 'verify-1-1.log'));
+    expect(readFileSync(logPath, 'utf8')).toContain('all present');
+    // Verify commands are policy decisions.
+    expect(payloads(task.id, 'permission.resolved')).toEqual([
+      expect.objectContaining({
+        tool: 'verify',
+        decision: 'allow_once',
+        decidedBy: 'policy',
+        reason: 'approved_config',
+      }),
+      expect.objectContaining({ tool: 'verify', decision: 'allow_once', decidedBy: 'policy' }),
+    ]);
+    expectMainRepoUntouched(head);
+  });
+
+  it("falls back to the approved plan's verify commands when the config has none", async () => {
+    const marker = path.join(home, 'plan-verify-ran');
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1')], [verify('mark', marker)]),
+    });
+    const task = await runTask(h);
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    expect(existsSync(marker)).toBe(true);
+    expect(payloads(task.id, 'integration.result').at(-1)).toMatchObject({ ok: true, source: 'plan' });
+    expect(payloads(task.id, 'permission.resolved')).toEqual([
+      expect.objectContaining({ tool: 'verify', reason: 'approved_plan' }),
+    ]);
+  });
+
+  it('serialises the merges of one task', async () => {
+    let approvals = 0;
+    // Both subtasks reach the merge at the same moment.
+    const approveTogether = ({ taskService }: EngineModules): ReviewEngine => ({
+      review: async (id) => {
+        await taskService.transitionSubtask(id, 'approved', 'stub review');
+        approvals++;
+        await waitFor(() => approvals === 2);
+      },
+    });
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1'), subtask('S2')]),
+      reviewEngine: approveTogether,
+    });
+    let active = 0;
+    let maxActive = 0;
+    const mergeNoFf = h.workspace.mergeNoFf.bind(h.workspace);
+    vi.spyOn(h.workspace, 'mergeNoFf').mockImplementation(async (...args) => {
+      maxActive = Math.max(maxActive, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      try {
+        return await mergeNoFf(...args);
+      } finally {
+        active--;
+      }
+    });
+    const task = await runTask(h);
+    expect(h.workspace.mergeNoFf).toHaveBeenCalledTimes(2);
+    expect(maxActive).toBe(1);
+    expect(store.subtasks.listByTask(task.id).map((s) => s.state)).toEqual(['merged', 'merged']);
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+  });
+
+  it('never integrates while a subtask is failed: the task stays running for the user', async () => {
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT }, beta: { scenario: 'crash' } },
+      plan: planOf([subtask('S1', { preferredAgent: 'alpha' }), subtask('S2', { preferredAgent: 'beta' })]),
+      verify: [check()],
+    });
+    const task = await runTask(h);
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    expect(subtaskOf(task.id, 'S2').state).toBe('failed');
+    expect(taskOf(task.id).state).toBe('running');
+    expect(taskStates(task.id)).toEqual(['running']);
+    expect(h.verifyCalls).toHaveLength(0);
+    expect(events(task.id, 'integration.result')).toHaveLength(0);
+    await expect(h.engine.taskService.startIntegration(task.id)).rejects.toMatchObject({
+      code: ErrorCodes.InvalidState,
+    });
+  });
+});
+
+describe('merge conflicts', () => {
+  it('has the implementer resolve a conflict in a fix run, reviews again and merges', async () => {
+    const h = start({
+      agents: { alpha: { scenario: 'implement-shared-file' } },
+      plan: planOf([subtask('S1'), subtask('S2')]),
+      maxParallelRuns: 2,
+    });
+    const task = await runTask(h);
+
+    expect(store.subtasks.listByTask(task.id).map((s) => s.state)).toEqual(['merged', 'merged']);
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    const fixRuns = runsOf(task.id).filter((r) => r.kind === 'fix');
+    expect(fixRuns).toHaveLength(1);
+    const fixed = store.subtasks.get(fixRuns[0]!.subtaskId!)!;
+    const other = store.subtasks.listByTask(task.id).find((s) => s.id !== fixed.id)!;
+
+    // The fix run was told about the conflict and resolved it on the subtask's branch.
+    const prompt = promptOf(fixRuns[0]!.id);
+    expect(prompt).toContain('You are resolving merge conflicts');
+    expect(prompt).not.toContain('issues the reviewer found');
+    const taskFile = h.taskFilesAtCommit.find((f) => f.includes('## Merge conflicts'))!;
+    expect(taskFile).toContain('`shared.txt`');
+    expect(taskFile).toContain(`\`${task.integrationBranch}\``);
+    expect(taskFile).toContain('kind: fix');
+
+    // The branch now merges the integration tip that held the other subtask; the next review diffed from there.
+    const otherMerge = repo
+      .git(['log', '--merges', '--format=%H %s', task.integrationBranch])
+      .split('\n')
+      .find((l) => l.endsWith(`merge ${other.key}: ${other.title}`))!
+      .split(' ')[0]!;
+    expect(fixed.baseCommit).toBe(otherMerge);
+    const parents = repo.git(['rev-list', '--parents', '-n', '1', fixed.headCommit!]).split(' ');
+    expect(parents).toHaveLength(3);
+    expect(parents).toContain(otherMerge);
+    const reviews = payloads(task.id, 'subtask.state_changed').filter(
+      (p) => p.subtaskId === fixed.id && p.to === 'in_review',
+    );
+    expect(reviews).toHaveLength(2);
+    expect(repo.git(['show', `${task.integrationBranch}:shared.txt`])).toBe(`written by ${fixed.key}`);
+    expect(h.releases).toHaveLength(3);
+  });
+
+  it(`blocks the subtask with merge_conflict after ${MAX_CONFLICT_FIXES} fix runs that leave the conflict`, async () => {
+    // The "fix" keeps rewriting the subtask's own file only, so the merge check keeps failing.
+    const h = start({
+      agents: { alpha: { scenario: 'implement-shared-file' } },
+      plan: planOf([subtask('S1'), subtask('S2')]),
+      maxParallelRuns: 2,
+    });
+    const merge = h.workspace.checkMerge.bind(h.workspace);
+    let calls = 0;
+    vi.spyOn(h.workspace, 'checkMerge').mockImplementation(async (target, source) => {
+      const result = await merge(target, source);
+      // From the second subtask on, every check reports the conflict.
+      return ++calls > 1 ? { clean: false, conflicts: ['shared.txt'] } : result;
+    });
+    const task = await runTask(h);
+    const blocked = store.subtasks.listByTask(task.id).find((s) => s.state === 'blocked')!;
+    expect(blocked).toBeDefined();
+    expect(
+      payloads(task.id, 'subtask.state_changed').filter(
+        (p) => p.subtaskId === blocked.id && p.to === 'blocked',
+      ),
+    ).toEqual([expect.objectContaining({ reason: 'merge_conflict', conflicts: ['shared.txt'] })]);
+    expect(runsOf(task.id).filter((r) => r.kind === 'fix')).toHaveLength(MAX_CONFLICT_FIXES);
+    expect(taskOf(task.id).state).toBe('running');
+  });
+});
+
+describe('integration fixes', () => {
+  it('runs integrate_fix in the integration worktree after a failed verify, commits it and verifies again', async () => {
+    const head = repo.git(['rev-parse', 'HEAD']);
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT }, fixer: { scenario: 'integrate-fix-ok' } },
+      implementers: ['fixer', 'alpha'],
+      plan: planOf([subtask('S1', { preferredAgent: 'alpha' })]),
+      verify: [check('src/S1.txt', 'src/fixed.txt')],
+    });
+    const startRun = vi.spyOn(h.engine.runManager, 'start');
+    const task = await runTask(h);
+
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    expect(taskOf(task.id).integration).toBeUndefined();
+    expect(taskStates(task.id)).toEqual([
+      'running',
+      'integrating',
+      'running',
+      'integrating',
+      'awaiting_user_review',
+    ]);
+    const fix = runsOf(task.id).find((r) => r.kind === 'integrate_fix')!;
+    const integration = h.workspace.worktreePath(task.id, 'integration');
+    expect(fix).toMatchObject({ agentId: 'fixer', state: 'succeeded' });
+    expect(fix.subtaskId).toBeUndefined();
+    expect(startRun.mock.calls.map(([input]) => input).filter((i) => i.kind === 'integrate_fix')).toEqual([
+      expect.objectContaining({ agentId: 'fixer', mode: 'edit', cwd: integration }),
+    ]);
+    expect(repo.git(['log', '-1', '--format=%s', task.integrationBranch])).toBe(
+      '[orchestra] integrate_fix 1 (fixer)',
+    );
+    expect(files(task.integrationBranch)).toContain('src/fixed.txt');
+
+    // The prompt carries the failing command and its output, redacted like the log on disk.
+    const prompt = promptOf(fix.id);
+    expect(prompt).toContain(check('src/S1.txt', 'src/fixed.txt'));
+    expect(prompt).toContain('FAIL missing src/fixed.txt');
+    expect(prompt).not.toContain(SECRET);
+    const results = payloads(task.id, 'integration.result');
+    expect(results.map((r) => [r.scope, r.attempt, r.ok])).toEqual([
+      ['command', 1, false],
+      ['attempt', 1, false],
+      ['command', 2, true],
+      ['attempt', 2, true],
+    ]);
+    const failedLog = readFileSync(results[0]!.logPath as string, 'utf8');
+    expect(failedLog).toContain('FAIL missing src/fixed.txt');
+    expect(failedLog).toContain('[REDACTED:anthropic]');
+    expect(failedLog).not.toContain(SECRET);
+    expect(results[0]).toMatchObject({ exitCode: 1 });
+    expect(h.releases.filter((id) => id === 'fixer')).toEqual(['fixer']);
+    for (const id of h.engine.registry.ids()) expect(h.engine.registry.activeRuns(id)).toBe(0);
+    expectMainRepoUntouched(head);
+  });
+
+  it('hands the task to the user with verifyFailed once the integration fixes are used up', async () => {
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1')]),
+      verify: [check('never-there.txt')],
+      maxIntegrationFixes: 1,
+    });
+    const task = await runTask(h);
+
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    expect(h.engine.taskService.getTask(task.id).task.integration).toEqual({ verifyFailed: true });
+    expect(lastStateChange(task.id, 'awaiting_user_review')).toMatchObject({
+      reason: 'verify_failed',
+      verifyFailed: true,
+      integrationFixes: 1,
+      command: check('never-there.txt'),
+    });
+    expect(runsOf(task.id).filter((r) => r.kind === 'integrate_fix')).toHaveLength(1);
+    expect(h.verifyCalls).toHaveLength(2);
+  });
+
+  it('kills a verify command that runs past runHardTimeoutSec, with its process tree, as a failure', async () => {
+    const pidFile = path.join(home, 'grandchild.pid');
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1')]),
+      verify: [verify('hang', pidFile)],
+      maxIntegrationFixes: 0,
+      limits: { runHardTimeoutSec: 3 },
+    });
+    const task = await runTask(h);
+
+    expect(h.verifyCalls.map((c) => c.timeoutMs)).toEqual([3000]);
+    expect(payloads(task.id, 'integration.result')[0]).toMatchObject({
+      ok: false,
+      exitCode: null,
+      timedOut: true,
+    });
+    expect(taskOf(task.id).integration).toEqual({ verifyFailed: true });
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    await waitFor(() => !isAlive(pid), 5000);
+  });
+
+  it('stops verification when the task is paused and verifies again after the resume', async () => {
+    const state = path.join(home, 'hang-once');
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1')]),
+      verify: [verify('hang-once', state)],
+    });
+    const task = await h.engine.taskService.createTask({ title: 'Pause', description: 'x', mode: 'auto' });
+    await waitFor(() => existsSync(state));
+    await h.engine.taskService.transitionTask(task.id, 'paused', 'user pause');
+    await h.engine.settled();
+    expect(taskOf(task.id).state).toBe('paused');
+    expect(events(task.id, 'integration.result')).toHaveLength(0);
+
+    await h.engine.taskService.transitionTask(task.id, 'integrating', 'user resume');
+    await h.engine.settled();
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    expect(h.verifyCalls).toHaveLength(2);
+  });
+});
+
+describe('verify command policy', () => {
+  it('runs no untrusted repo verify command and blocks with a hint; once trusted it runs', async () => {
+    const marker = path.join(home, 'repo-verify-ran');
+    mkdirSync(path.join(repo.path, '.orchestra'), { recursive: true });
+    writeFileSync(
+      path.join(repo.path, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({ version: 1, verify: [verify('mark', marker)] }),
+    );
+    const opts = { agents: { alpha: { scenario: IMPLEMENT } }, plan: planOf([subtask('S1')]) };
+    const homeDir = process.env.ORCHESTRA_HOME!;
+    const load = () => loadConfig(repo.path, { homeDir, overrides: baseConfig(opts) });
+    expect(load()).toMatchObject({ errors: [], untrustedVerify: true });
+    const h = start({ ...opts, loaded: load() });
+
+    const blocked = await runTask(h);
+    expect(h.verifyCalls).toHaveLength(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(taskOf(blocked.id).state).toBe('awaiting_user_review');
+    expect(taskOf(blocked.id).integration).toEqual({ verifyBlocked: 'untrusted_verify' });
+    expect(lastStateChange(blocked.id, 'awaiting_user_review')).toMatchObject({
+      reason: 'untrusted_verify',
+      verifyBlocked: 'untrusted_verify',
+      hint: UNTRUSTED_VERIFY_HINT,
+    });
+    expect(payloads(blocked.id, 'integration.result')).toEqual([
+      expect.objectContaining({ ok: false, reason: 'untrusted_verify' }),
+    ]);
+
+    trustRepoAgent({ repoPath: repo.path, homeDir });
+    h.setLoaded(load());
+    const trusted = await runTask(h);
+    expect(existsSync(marker)).toBe(true);
+    expect(taskOf(trusted.id).state).toBe('awaiting_user_review');
+    expect(taskOf(trusted.id).integration).toBeUndefined();
+  });
+
+  it('does not run a verify command that matches denyCommands', async () => {
+    const marker = path.join(home, 'denied-ran');
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1')]),
+      verify: [verify('mark', marker)],
+      denyCommands: ['node *verify.mjs mark*'],
+    });
+    const task = await runTask(h);
+    expect(h.verifyCalls).toHaveLength(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(taskOf(task.id).integration).toEqual({ verifyBlocked: 'denied_command' });
+    expect(payloads(task.id, 'permission.resolved')).toEqual([
+      expect.objectContaining({
+        tool: 'verify',
+        decision: 'reject',
+        decidedBy: 'policy',
+        reason: 'deny_list',
+      }),
+    ]);
+    expect(runsOf(task.id).filter((r) => r.kind === 'integrate_fix')).toHaveLength(0);
+  });
+});

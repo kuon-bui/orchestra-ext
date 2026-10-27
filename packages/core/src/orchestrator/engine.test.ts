@@ -151,7 +151,14 @@ function start(opts: {
     limits: opts.limits ?? {},
     git: { branchPrefix: 'orchestra/' },
   };
-  let loaded: LoadedConfig = { config, errors: [], warnings: [], sources: [], untrustedAgents: [] };
+  let loaded: LoadedConfig = {
+    config,
+    errors: [],
+    warnings: [],
+    sources: [],
+    untrustedAgents: [],
+    untrustedVerify: false,
+  };
   const listeners = new Set<(loaded: LoadedConfig) => void>();
   const reload = (change: (config: ConfigV1) => ConfigV1) => {
     loaded = { ...loaded, config: change(loaded.config) };

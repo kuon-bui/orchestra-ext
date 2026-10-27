@@ -10,6 +10,7 @@ import type {
   SubtaskState,
   TaskBudget,
   TaskDetail,
+  TaskIntegration,
   TaskMode,
   TaskRecord,
   TaskState,
@@ -156,12 +157,53 @@ export class TaskService {
     to: TaskState,
     reason?: string,
     payload?: Record<string, unknown>,
+    options: {
+      /** Checked inside the lock: the change is refused (InvalidState) unless the task is in this state. */
+      from?: TaskState;
+      /** Written with the state (null clears it). */
+      integration?: TaskIntegration | null;
+    } = {},
   ): Promise<TaskRecord> {
     return this.mutex.run(taskId, () =>
       this.publisher.transact((append) => {
         const task = this.store.tasks.get(taskId);
         if (!task) throw notFound('task', taskId);
+        if (options.from !== undefined && task.state !== options.from) {
+          throw new OrchestraError(
+            ErrorCodes.InvalidState,
+            `task ${taskId} is ${task.state}, not ${options.from}`,
+          );
+        }
+        if (options.integration !== undefined) {
+          this.store.tasks.update(taskId, { integration: options.integration });
+        }
         return toTaskRecord(this.applyTaskTransition(append, task, to, reason, payload));
+      }),
+    );
+  }
+
+  /**
+   * Spec section 7: `running → integrating`, only while every subtask is `merged` or `skipped` (checked
+   * inside the lock, InvalidState otherwise). Clears what the previous integration left in `integration`.
+   */
+  startIntegration(taskId: string): Promise<TaskRecord> {
+    return this.mutex.run(taskId, () =>
+      this.publisher.transact((append) => {
+        const task = this.store.tasks.get(taskId);
+        if (!task) throw notFound('task', taskId);
+        const subtasks = this.store.subtasks.listByTask(taskId);
+        const open = subtasks.filter((s) => s.state !== 'merged' && s.state !== 'skipped');
+        if (task.state !== 'running' || subtasks.length === 0 || open.length > 0) {
+          throw new OrchestraError(
+            ErrorCodes.InvalidState,
+            `task ${taskId} cannot integrate: it is ${task.state}` +
+              (open.length > 0 ? `, ${open.map((s) => `${s.key} is ${s.state}`).join(', ')}` : ''),
+          );
+        }
+        this.store.tasks.update(taskId, { integration: null });
+        return toTaskRecord(
+          this.applyTaskTransition(append, task, 'integrating', 'every subtask merged or skipped'),
+        );
       }),
     );
   }

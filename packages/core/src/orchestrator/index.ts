@@ -46,3 +46,10 @@ export {
   createReviewEngine,
   effectiveVerdict,
 } from './review-engine.ts';
+export { MAX_CONFLICT_FIXES, MERGE_CONFLICT_REASON } from './engine.ts';
+export type { MergeOutcome } from './engine.ts';
+export { INTEGRATION_KEY, UNTRUSTED_VERIFY_HINT, createIntegrator } from './integrator.ts';
+export type { IntegratorOptions } from './integrator.ts';
+export { createVerifyRunner, shellFor, verifyEnv } from './verify-runner.ts';
+export type { RunVerifyCommand, VerifyCommandInput, VerifyCommandResult } from './verify-runner.ts';
+export { MERGE_CONFLICT_PROMPT } from './prompts.ts';
