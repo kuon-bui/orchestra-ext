@@ -7,7 +7,7 @@ import { builtinAgents } from '../agents/registry.ts';
 import { orchestraHome } from '../util/paths.ts';
 import { DEFAULT_CONFIG } from './defaults.ts';
 import { tightenPermissions } from './tighten.ts';
-import { checkRepoTrust } from './trust.ts';
+import { checkRepoTrust, checkRepoVerifyTrust } from './trust.ts';
 
 export type LoadConfigOptions = {
   homeDir?: string;
@@ -20,6 +20,11 @@ export type LoadedConfig = {
   warnings: string[];
   sources: string[];
   untrustedAgents: string[];
+  /**
+   * The effective `verify` list comes from the repo config and the user has not trusted it (spec section 13):
+   * it must not run until `orchestra trust` approves it.
+   */
+  untrustedVerify: boolean;
 };
 
 /** Deep merge two objects. Arrays replace existing arrays. */
@@ -134,12 +139,19 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
     untrustedAgents.push(...trustCheck.untrusted);
   }
 
+  // 6. Trust check on the repo's verify commands, unless an override replaced them
+  const untrustedVerify =
+    repoPath !== undefined &&
+    options.overrides?.verify === undefined &&
+    checkRepoVerifyTrust(repoPath, repoConfig?.['verify'], homeDir).status === 'untrusted';
+
   return {
     config: merged as unknown as ConfigV1,
     errors,
     warnings,
     sources,
     untrustedAgents,
+    untrustedVerify,
   };
 }
 

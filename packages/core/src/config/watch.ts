@@ -5,6 +5,7 @@ import type { ConfigV1 } from '@orchestra/protocol';
 import { orchestraHome } from '../util/paths.ts';
 import { DEFAULT_CONFIG } from './defaults.ts';
 import { loadConfig } from './load.ts';
+import { getTrustFilePath } from './trust.ts';
 import type { LoadedConfig } from './load.ts';
 
 export type ConfigServiceOptions = {
@@ -63,6 +64,8 @@ export class ConfigService {
         warnings: next.warnings,
         sources: next.sources,
         untrustedAgents: next.untrustedAgents,
+        // The trust state belongs to the config kept, not to the one rejected.
+        untrustedVerify: this.current.untrustedVerify,
       };
     } else {
       this.current = next;
@@ -125,6 +128,8 @@ export class ConfigService {
     // 1. Home config: <home>/config.json
     const homeConfig = path.join(this.homeDir, 'config.json');
     this.watchFileOrDirectory(homeConfig, trigger);
+    // `orchestra trust` writes here; the repo's verify commands may run once it did.
+    this.watchFileOrDirectory(getTrustFilePath(this.homeDir), trigger);
 
     // 2. Repo config: <repo>/.orchestra/orchestra.config.json
     if (this.repoPath) {

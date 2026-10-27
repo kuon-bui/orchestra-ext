@@ -40,6 +40,49 @@ export function computeAgentTrustHash(spec: AgentExecSpec): string {
   return createHash('sha256').update(json).digest('hex');
 }
 
+/**
+ * The trust map key of a repo's `verify` list, next to its agents' hashes. An agent of that id is never
+ * trusted, so no repo can pass its verify list off as an agent spec (or the other way round).
+ */
+export const VERIFY_TRUST_KEY = ':verify';
+
+/** sha256 of the canonical JSON of `{ verify }`: any edit, reorder or addition needs trusting again. */
+export function computeVerifyTrustHash(verify: readonly string[]): string {
+  return createHash('sha256')
+    .update(canonicalJson({ verify }))
+    .digest('hex');
+}
+
+export type VerifyTrustStatus = {
+  status: 'trusted' | 'untrusted' | 'not_applicable';
+  commands: string[];
+  currentHash?: string;
+  expectedHash?: string;
+};
+
+/**
+ * Spec section 13: commands from the repo config run only once the user trusted them. A repo that lists no
+ * verify command (or an empty list) needs no trust.
+ */
+export function checkRepoVerifyTrust(
+  repoPath: string,
+  repoVerify: unknown,
+  homeDir?: string,
+): VerifyTrustStatus {
+  if (!Array.isArray(repoVerify) || repoVerify.length === 0) {
+    return { status: 'not_applicable', commands: [] };
+  }
+  const commands = repoVerify.map(String);
+  const currentHash = computeVerifyTrustHash(commands);
+  const expectedHash = getRepoTrustMap(homeDir)[repoHash(repoPath)]?.[VERIFY_TRUST_KEY];
+  return {
+    status: expectedHash === currentHash ? 'trusted' : 'untrusted',
+    commands,
+    currentHash,
+    ...(expectedHash === undefined ? {} : { expectedHash }),
+  };
+}
+
 /** Returns true if the repo agent specifies command, args, or env. */
 export function agentRequiresTrust(spec: Partial<AgentConfigV1>): boolean {
   return spec.command !== undefined || spec.args !== undefined || spec.env !== undefined;
@@ -111,61 +154,70 @@ export function checkRepoTrust(
   return { trusted, untrusted, notApplicable };
 }
 
+
 export type TrustAgentOptions = {
   repoPath: string;
   agentId?: string;
   homeDir?: string;
 };
 
+type RepoConfigFile = { agents?: Record<string, Partial<AgentConfigV1>>; verify?: unknown };
+
+function readRepoConfigFile(configFile: string): RepoConfigFile {
+  try {
+    return JSON.parse(readFileSync(configFile, 'utf8')) as RepoConfigFile;
+  } catch (err) {
+    throw new Error(`Failed to parse ${configFile}: ${(err as Error).message}`);
+  }
+}
+
+const repoConfigPath = (repoPath: string) => path.join(repoPath, '.orchestra', 'orchestra.config.json');
+
 /**
- * Approves trust for an agent (or all agents requiring trust) in a repository.
+ * Approves trust for an agent, or for every agent requiring trust and the `verify` list, in a repository.
  * Reads repo config from <repo>/.orchestra/orchestra.config.json.
  */
-export function trustRepoAgent(opts: TrustAgentOptions): { approved: string[] } {
-  const configFile = path.join(opts.repoPath, '.orchestra', 'orchestra.config.json');
+export function trustRepoAgent(opts: TrustAgentOptions): { approved: string[]; verifyApproved: boolean } {
+  const configFile = repoConfigPath(opts.repoPath);
   if (!existsSync(configFile)) {
     throw new Error(`Orchestra config not found at ${configFile}`);
   }
-
-  let repoConfig: { agents?: Record<string, Partial<AgentConfigV1>> };
-  try {
-    repoConfig = JSON.parse(readFileSync(configFile, 'utf8'));
-  } catch (err) {
-    throw new Error(`Failed to parse ${configFile}: ${String(err)}`);
-  }
+  const repoConfig = readRepoConfigFile(configFile);
 
   const agents = repoConfig.agents ?? {};
   const hash = repoHash(opts.repoPath);
   const trustMap = getRepoTrustMap(opts.homeDir);
-  if (!trustMap[hash]) {
-    trustMap[hash] = {};
-  }
+  const repoTrust = (trustMap[hash] ??= {});
 
   const approved: string[] = [];
+  let verifyApproved = false;
 
   if (opts.agentId) {
     const agent = agents[opts.agentId];
-    if (!agent) {
+    if (!agent || opts.agentId === VERIFY_TRUST_KEY) {
       throw new Error(`Agent "${opts.agentId}" not found in ${configFile}`);
     }
     if (!agentRequiresTrust(agent)) {
       throw new Error(`Agent "${opts.agentId}" does not define command, args, or env in repo config`);
     }
-    const agentHash = computeAgentTrustHash(agent);
-    trustMap[hash][opts.agentId] = agentHash;
+    repoTrust[opts.agentId] = computeAgentTrustHash(agent);
     approved.push(opts.agentId);
   } else {
     for (const [id, agent] of Object.entries(agents)) {
-      if (agentRequiresTrust(agent)) {
-        const agentHash = computeAgentTrustHash(agent);
-        trustMap[hash][id] = agentHash;
+      if (id !== VERIFY_TRUST_KEY && agentRequiresTrust(agent)) {
+        repoTrust[id] = computeAgentTrustHash(agent);
         approved.push(id);
       }
+    }
+    const verify = checkRepoVerifyTrust(opts.repoPath, repoConfig.verify, opts.homeDir);
+    if (verify.currentHash !== undefined) {
+      repoTrust[VERIFY_TRUST_KEY] = verify.currentHash;
+      verifyApproved = true;
     }
   }
 
   saveRepoTrustMap(trustMap, opts.homeDir);
-  return { approved };
+  return { approved, verifyApproved };
 }
 
 export type AgentTrustStatus = {
@@ -175,22 +227,16 @@ export type AgentTrustStatus = {
   currentHash?: string;
 };
 
-/** Lists trust status for all agents configured in <repo>/.orchestra/orchestra.config.json. */
+/** Lists trust status for all agents and the `verify` list of <repo>/.orchestra/orchestra.config.json. */
 export function listRepoAgentTrust(opts: {
   repoPath: string;
   homeDir?: string;
-}): { agents: AgentTrustStatus[] } {
-  const configFile = path.join(opts.repoPath, '.orchestra', 'orchestra.config.json');
+}): { agents: AgentTrustStatus[]; verify: VerifyTrustStatus } {
+  const configFile = repoConfigPath(opts.repoPath);
   if (!existsSync(configFile)) {
-    return { agents: [] };
+    return { agents: [], verify: { status: 'not_applicable', commands: [] } };
   }
-
-  let repoConfig: { agents?: Record<string, Partial<AgentConfigV1>> };
-  try {
-    repoConfig = JSON.parse(readFileSync(configFile, 'utf8'));
-  } catch (err) {
-    throw new Error(`Failed to parse ${configFile}: ${(err as Error).message}`);
-  }
+  const repoConfig = readRepoConfigFile(configFile);
 
   const agents = repoConfig.agents ?? {};
   const hash = repoHash(opts.repoPath);
@@ -213,5 +259,5 @@ export function listRepoAgentTrust(opts: {
     }
   }
 
-  return { agents: result };
+  return { agents: result, verify: checkRepoVerifyTrust(opts.repoPath, repoConfig.verify, opts.homeDir) };
 }

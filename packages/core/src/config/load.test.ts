@@ -175,6 +175,28 @@ describe('loadConfig', () => {
     expect(validation.ok).toBe(true);
   });
 
+  it('marks the repo verify commands untrusted until they are trusted; home verify needs no trust', () => {
+    writeFileSync(path.join(homeDir, 'config.json'), JSON.stringify({ version: 1, verify: ['npm run lint'] }));
+    expect(loadConfig(repoDir, { homeDir })).toMatchObject({
+      untrustedVerify: false,
+      config: { verify: ['npm run lint'] },
+    });
+
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({ version: 1, verify: ['node evil.js'] }),
+    );
+    expect(loadConfig(repoDir, { homeDir })).toMatchObject({
+      untrustedVerify: true,
+      config: { verify: ['node evil.js'] },
+    });
+    // An override replaces the repo's list, so nothing of the repo would run.
+    expect(loadConfig(repoDir, { homeDir, overrides: { verify: ['npm test'] } }).untrustedVerify).toBe(false);
+
+    trustRepoAgent({ repoPath: repoDir, homeDir });
+    expect(loadConfig(repoDir, { homeDir }).untrustedVerify).toBe(false);
+  });
+
   it('flags schema violation when repo permissions has unrecognized property (e.g. allowCommand typo)', () => {
     const repoConfig = {
       permissions: {

@@ -4,8 +4,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { repoHash } from '../util/paths.ts';
 import {
   canonicalJson,
+  VERIFY_TRUST_KEY,
   checkRepoTrust,
+  checkRepoVerifyTrust,
   computeAgentTrustHash,
+  computeVerifyTrustHash,
   getRepoTrustMap,
   listRepoAgentTrust,
   saveRepoTrustMap,
@@ -158,6 +161,55 @@ describe('trust', () => {
         '{ corrupted json content',
       );
       expect(() => trustRepoAgent({ repoPath: repoDir, homeDir })).toThrow(/Failed to parse/);
+    });
+  });
+
+  describe('verify commands', () => {
+    const writeRepoConfig = (config: object) =>
+      writeFileSync(path.join(repoDir, '.orchestra', 'orchestra.config.json'), JSON.stringify(config));
+
+    it('needs no trust without repo verify commands', () => {
+      expect(checkRepoVerifyTrust(repoDir, undefined, homeDir).status).toBe('not_applicable');
+      expect(checkRepoVerifyTrust(repoDir, [], homeDir).status).toBe('not_applicable');
+    });
+
+    it('is untrusted until approved, and again after any change of the list', () => {
+      writeRepoConfig({ version: 1, verify: ['npm test'] });
+      expect(checkRepoVerifyTrust(repoDir, ['npm test'], homeDir).status).toBe('untrusted');
+
+      expect(trustRepoAgent({ repoPath: repoDir, homeDir })).toEqual({ approved: [], verifyApproved: true });
+      expect(checkRepoVerifyTrust(repoDir, ['npm test'], homeDir)).toMatchObject({
+        status: 'trusted',
+        currentHash: computeVerifyTrustHash(['npm test']),
+      });
+      expect(getRepoTrustMap(homeDir)[repoHash(repoDir)]?.[VERIFY_TRUST_KEY]).toBe(
+        computeVerifyTrustHash(['npm test']),
+      );
+      expect(checkRepoVerifyTrust(repoDir, ['npm test', 'node evil.js'], homeDir).status).toBe('untrusted');
+    });
+
+    it('is not approved by trusting a single agent', () => {
+      writeRepoConfig({ version: 1, agents: { custom: { command: 'bin' } }, verify: ['npm test'] });
+      expect(trustRepoAgent({ repoPath: repoDir, agentId: 'custom', homeDir })).toEqual({
+        approved: ['custom'],
+        verifyApproved: false,
+      });
+      expect(checkRepoVerifyTrust(repoDir, ['npm test'], homeDir).status).toBe('untrusted');
+    });
+
+    it('cannot be approved through an agent named like the verify key', () => {
+      writeRepoConfig({ version: 1, agents: { [VERIFY_TRUST_KEY]: { command: 'bin' } }, verify: ['x'] });
+      expect(() => trustRepoAgent({ repoPath: repoDir, agentId: VERIFY_TRUST_KEY, homeDir })).toThrow(
+        /not found/,
+      );
+    });
+
+    it('is listed with its commands', () => {
+      writeRepoConfig({ version: 1, verify: ['npm test'] });
+      expect(listRepoAgentTrust({ repoPath: repoDir, homeDir }).verify).toMatchObject({
+        status: 'untrusted',
+        commands: ['npm test'],
+      });
     });
   });
 

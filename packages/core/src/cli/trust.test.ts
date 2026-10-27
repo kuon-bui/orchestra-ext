@@ -129,6 +129,26 @@ describe('orchestra trust CLI', () => {
     expect(out2()).toContain('untrusted: trusted');
   });
 
+  it('lists, checks and approves the repo verify commands', async () => {
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({ version: 1, verify: ['npm test'] }),
+    );
+
+    const { io: io1, stdout: out1 } = capture();
+    expect(await runCli(['trust', '--repo', repoDir, '--check', '--home', homeDir], io1)).toBe(1);
+    expect(out1()).toContain('verify: untrusted');
+    expect(out1()).toContain('npm test');
+
+    const { io: io2, stdout: out2 } = capture();
+    expect(await runCli(['trust', '--repo', repoDir, '--home', homeDir], io2)).toBe(0);
+    expect(out2()).toContain('Approved trust for the verify commands');
+
+    const { io: io3, stdout: out3 } = capture();
+    expect(await runCli(['trust', '--repo', repoDir, '--list', '--home', homeDir], io3)).toBe(0);
+    expect(out3()).toContain('verify: trusted');
+  });
+
   it('exits with code 1 and writes error to stderr when config JSON is corrupted with --check', async () => {
     writeFileSync(
       path.join(repoDir, '.orchestra', 'orchestra.config.json'),
