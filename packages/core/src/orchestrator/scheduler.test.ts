@@ -16,7 +16,7 @@ import { newId } from '../util/ids.ts';
 import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { Scheduler, providerOf } from './scheduler.ts';
-import type { StartSubtask } from './scheduler.ts';
+import type { SchedulerOptions, StartSubtask } from './scheduler.ts';
 import { TaskService } from './task-service.ts';
 
 let home: string;
@@ -77,6 +77,8 @@ function world(
     agents?: AgentConfig[];
     cfg?: ConfigV1;
     start?: (subtaskId: string, agentId: string) => Promise<void>;
+    excludedAgents?: SchedulerOptions['excludedAgents'];
+    engagedSubtasks?: SchedulerOptions['engagedSubtasks'];
   } = {},
 ): World {
   const agents = opts.agents ?? [
@@ -112,6 +114,8 @@ function world(
     registry,
     config: opts.cfg ?? config(),
     startSubtask,
+    excludedAgents: opts.excludedAgents,
+    engagedSubtasks: opts.engagedSubtasks,
   });
   return { registry, scheduler, health, probes, started, startSubtask };
 }
@@ -634,6 +638,69 @@ describe('pickReviewer', () => {
     const agents = [agent('claude', ['reviewer']), agent('claude-2', ['reviewer'])];
     const s = make(await registryWith(agents), config({}, { reviewers: ['claude-2'] }));
     expect(s.pickReviewer(sub, 'claude')).toBe('claude-2');
+  });
+});
+
+describe('excluded agents', () => {
+  it('never starts a subtask on an agent excluded for it, preferred or not', async () => {
+    const excluded = new Map<string, string[]>();
+    const w = world({ excludedAgents: (id) => excluded.get(id) ?? [] });
+    const task = await runningTask({
+      summary: 's',
+      subtasks: [spec('S1', [], { preferredAgent: 'claude' }), spec('S2')],
+    });
+    excluded.set(task.sub('S1'), ['claude']);
+    excluded.set(task.sub('S2'), ['codex']);
+    await w.scheduler.tick(task.id);
+    expect(w.started).toEqual([
+      { subtaskId: task.sub('S1'), agentId: 'codex' },
+      { subtaskId: task.sub('S2'), agentId: 'claude' },
+    ]);
+  });
+
+  it('blocks a subtask whose every healthy implementer is excluded', async () => {
+    const w = world({ excludedAgents: () => ['claude', 'codex'] });
+    const task = await runningTask(roots('S1'));
+    await w.scheduler.tick(task.id);
+    expect(w.started).toHaveLength(0);
+    expect(task.state('S1')).toBe('blocked');
+  });
+
+  it('implementerAvailability tells start, wait and block apart from cached health', async () => {
+    const excluded: string[] = [];
+    const w = world({
+      agents: [agent('claude', ['implementer'], 1), agent('codex', ['implementer'], 1)],
+      excludedAgents: () => excluded,
+    });
+    const task = await runningTask(roots('S1'));
+    await w.registry.ensureHealth();
+    expect(w.scheduler.implementerAvailability(task.id, task.sub('S1'))).toBe('start');
+    excluded.push('claude');
+    w.registry.acquire('codex');
+    expect(w.scheduler.implementerAvailability(task.id, task.sub('S1'))).toBe('wait');
+    excluded.push('codex');
+    expect(w.scheduler.implementerAvailability(task.id, task.sub('S1'))).toBe('block');
+  });
+});
+
+describe('engaged subtasks', () => {
+  it('counts a subtask the run-completion path still works on as a slot, once', async () => {
+    const engaged = new Set<string>();
+    const w = world({ cfg: config({ maxParallelRuns: 2 }), engagedSubtasks: () => engaged });
+    const task = await runningTask(roots('S1', 'S2', 'S3'));
+    await w.scheduler.tick(task.id);
+    expect(startedKeys(w)).toEqual(['S1', 'S2']);
+
+    // S1's run ended but its flow goes on (a retry is coming): its slot stays taken.
+    engaged.add(task.sub('S1'));
+    engaged.add(task.sub('S2'));
+    finishRun(w, task.sub('S1'));
+    await w.scheduler.tick(task.id);
+    expect(startedKeys(w)).toEqual(['S1', 'S2']);
+
+    engaged.delete(task.sub('S1'));
+    await w.scheduler.tick(task.id);
+    expect(startedKeys(w)).toEqual(['S1', 'S2', 'S3']);
   });
 });
 

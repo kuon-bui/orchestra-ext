@@ -53,8 +53,8 @@ describe('migrate', () => {
     const db = openDb(path.join(tmp, 'm.db'));
     try {
       expect(currentVersion(db)).toBe(0);
-      expect(migrate(db)).toBe(3);
-      expect(migrate(db)).toBe(3);
+      expect(migrate(db)).toBe(4);
+      expect(migrate(db)).toBe(4);
       const tables = db.sqlite
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -341,6 +341,9 @@ describe('repos', () => {
       reviewRound: 1,
       branch: 'b',
     });
+    const report = { status: 'done' as const, summary: 'did it', changedFiles: ['a.ts'] };
+    expect(s.subtasks.update(s1.id, { report })?.report).toEqual(report);
+    expect(s.subtasks.update(s1.id, { report: null })?.report).toBeUndefined();
   });
 
   it('stores runs (with pid), reviews and permission requests, listed by task', () => {
@@ -413,6 +416,6 @@ describe('openStore', () => {
     store = undefined;
     const again = open();
     expect(again.tasks.get(t.id)?.id).toBe(t.id);
-    expect(currentVersion(again.db)).toBe(3);
+    expect(currentVersion(again.db)).toBe(4);
   });
 });

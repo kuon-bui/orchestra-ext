@@ -45,6 +45,10 @@ export type CreateTaskInput = {
 
 export type ListTasksInput = { state?: TaskState; limit?: number; cursor?: string };
 
+export type SubtaskFields = Partial<
+  Pick<SubtaskRecord, 'assignedAgent' | 'worktreePath' | 'headCommit' | 'report'>
+>;
+
 const DEFAULT_PAGE = 50;
 const MAX_PAGE = 200;
 
@@ -184,6 +188,17 @@ export class TaskService {
         return this.applySubtaskTransition(append, subtask, to, reason, payload);
       }),
     );
+  }
+
+  /** Writes the working fields of a subtask (never its state); no event, these changes are bookkeeping. */
+  updateSubtask(subtaskId: string, fields: SubtaskFields): Promise<SubtaskRecord> {
+    const owner = this.store.subtasks.get(subtaskId);
+    if (!owner) return Promise.reject(notFound('subtask', subtaskId));
+    return this.mutex.run(owner.taskId, () => {
+      const updated = this.store.subtasks.update(subtaskId, fields);
+      if (!updated) throw notFound('subtask', subtaskId);
+      return updated;
+    });
   }
 
   /** Stores the next plan version; the previous `proposed` one becomes `superseded`. */

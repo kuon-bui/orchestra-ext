@@ -66,6 +66,7 @@ const SUBTASK_FIELDS: Fields<SubtaskRow> = {
   worktreePath: plain('worktree_path'),
   reviewRound: plain('review_round'),
   headCommit: plain('head_commit'),
+  report: json('report_json'),
 };
 
 const RUN_FIELDS: Fields<RunRow> = {

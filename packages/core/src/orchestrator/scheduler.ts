@@ -44,10 +44,20 @@ export type SchedulerOptions = {
   /** A getter picks up config reloads. */
   config: ConfigV1 | (() => ConfigV1);
   startSubtask: StartSubtask;
+  /** Agents never to pick for a subtask (one that timed out or stayed rate limited on it). */
+  excludedAgents?: (subtaskId: string) => readonly string[];
+  /**
+   * Subtasks of the task that the run-completion path is still working on between two of their runs (a
+   * retry, a correction, a rate-limit wait, the review that follows). Each one occupies a slot of
+   * `maxParallelRuns` like an active run, counted once together with its own runs.
+   */
+  engagedSubtasks?: (taskId: string) => Iterable<string>;
   logger?: Logger;
 };
 
 type Choice = { kind: 'start'; agentId: string } | { kind: 'wait' } | { kind: 'block' };
+
+export type ImplementerAvailability = Choice['kind'];
 
 /**
  * Decides which agent runs which `ready` subtask (spec sections 5 and 7). Pure policy plus the calls to
@@ -86,6 +96,17 @@ export class Scheduler {
     return candidates.find((id) => providerOf(id) !== provider) ?? candidates[0];
   }
 
+  /**
+   * Whether an implementer the subtask may use (its excluded agents left out) could take it now (`start`),
+   * later (`wait`: busy, or health unknown) or never (`block`: nobody healthy). Reads cached health only.
+   */
+  implementerAvailability(taskId: string, subtaskId: string): ImplementerAvailability {
+    const detail = this.options.taskService.getTask(taskId);
+    const subtask = detail.subtasks.find((s) => s.id === subtaskId);
+    if (!subtask) throw new OrchestraError(ErrorCodes.NotFound, `subtask ${subtaskId} not found`);
+    return this.choose(detail, subtask).kind;
+  }
+
   private config(): ConfigV1 {
     const { config } = this.options;
     return typeof config === 'function' ? config() : config;
@@ -107,8 +128,7 @@ export class Scheduler {
       const detail = taskService.getTask(taskId);
       if (detail.task.state !== 'running') return;
       const maxParallel = this.config().orchestration?.maxParallelRuns ?? DEFAULT_MAX_PARALLEL_RUNS;
-      const running = detail.runs.filter((r) => ACTIVE_RUN_STATES.includes(r.state)).length;
-      if (running >= maxParallel) return;
+      if (this.occupiedSlots(detail) >= maxParallel) return;
       const ready = this.readyInPlanOrder(detail).filter((s) => !offered.has(s.id));
       if (ready.length === 0) return;
 
@@ -158,6 +178,16 @@ export class Scheduler {
     }
   }
 
+  /** Active runs of the task plus engaged subtasks; a subtask with an active run counts once. */
+  private occupiedSlots(detail: TaskDetail): number {
+    const slots = new Set<string>();
+    for (const run of detail.runs) {
+      if (ACTIVE_RUN_STATES.includes(run.state)) slots.add(run.subtaskId ?? `run:${run.id}`);
+    }
+    for (const id of this.options.engagedSubtasks?.(detail.task.id) ?? []) slots.add(id);
+    return slots.size;
+  }
+
   /** `ready` subtasks in the order of the plan they came from (store order is not plan order). */
   private readyInPlanOrder(detail: TaskDetail): SubtaskRecord[] {
     const order = new Map<string, number>();
@@ -175,8 +205,11 @@ export class Scheduler {
 
     const state = (id: string) => registry.healthState(id);
     const free = (id: string) => registry.activeRuns(id) < (registry.config(id)?.maxConcurrent ?? 0);
-    const listed = this.candidates(config.roles?.implementers, 'implementer');
-    const preferredCandidates = preferred === undefined ? [] : this.candidates([preferred], 'implementer');
+    const excluded = new Set(this.options.excludedAgents?.(subtask.id) ?? []);
+    const allowed = (id: string) => !excluded.has(id);
+    const listed = this.candidates(config.roles?.implementers, 'implementer').filter(allowed);
+    const preferredCandidates =
+      preferred === undefined ? [] : this.candidates([preferred], 'implementer').filter(allowed);
     const pool = listed.filter((id) => state(id) === 'healthy');
 
     if (

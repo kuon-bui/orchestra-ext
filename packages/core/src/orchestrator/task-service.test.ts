@@ -425,6 +425,23 @@ describe('transitionSubtask', () => {
     expect(stored(task.id)).toHaveLength(before);
   });
 
+  it('updateSubtask writes the working fields without a state change or an event', async () => {
+    const { task, subtask } = await approvedTask();
+    const before = stored(task.id).length;
+    const report = { status: 'done' as const, summary: 's', changedFiles: [] };
+    const updated = await service.updateSubtask(subtask('S1'), {
+      assignedAgent: 'codex',
+      worktreePath: '/wt',
+      headCommit: 'abc',
+      report,
+    });
+    expect(updated).toMatchObject({ state: 'ready', assignedAgent: 'codex', worktreePath: '/wt', report });
+    expect(stored(task.id)).toHaveLength(before);
+    expect((await rejection(service.updateSubtask('nope', { headCommit: 'x' }))).code).toBe(
+      ErrorCodes.NotFound,
+    );
+  });
+
   it('rolls back with its event', async () => {
     const { task, subtask } = await approvedTask();
     const before = stored(task.id).length;

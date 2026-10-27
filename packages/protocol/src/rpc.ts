@@ -1,6 +1,6 @@
 import type { AgentCapabilities, HealthStatus } from './agent.ts';
 import type { ReviewDecision, RunKind, RunState, SubtaskState, TaskMode, TaskState } from './states.ts';
-import type { AgentRole, ConfigV1, PlanV1, ReviewV1 } from './types.ts';
+import type { AgentRole, ConfigV1, PlanV1, ReportV1, ReviewV1 } from './types.ts';
 
 /** Bumped only on breaking changes to this file. */
 export const PROTOCOL_VERSION = 1;
@@ -77,6 +77,8 @@ export type SubtaskRecord = {
   worktreePath?: string;
   reviewRound: number;
   headCommit?: string;
+  /** The implementer's last valid `report.v1`. */
+  report?: ReportV1;
 };
 
 export type RunRecord = {
