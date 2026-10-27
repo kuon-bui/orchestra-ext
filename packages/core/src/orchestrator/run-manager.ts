@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
-import type { AgentEvent, RunKind, SessionMode } from '@orchestra/protocol';
+import type { AgentEvent, ConfigV1, RunKind, SessionMode } from '@orchestra/protocol';
 import type { AgentAdapter, AgentSession, SessionHooks } from '../agents/types.ts';
 import type { PermissionBroker } from '../policy/permission-broker.ts';
 import { createEventPublisher } from '../store/event-publisher.ts';
@@ -51,6 +51,15 @@ export type RunHandle = {
   /** Settles when the run reached a terminal state; never rejects. */
   done: Promise<RunOutcome>;
 };
+
+/** The per-run timeouts of the config (`limits`, in seconds) in the shape `StartRunInput` takes. */
+export function runTimeouts(config: ConfigV1): NonNullable<StartRunInput['timeouts']> {
+  const ms = (seconds: number | undefined) => (seconds === undefined ? undefined : seconds * 1000);
+  return {
+    idleTimeoutMs: ms(config.limits?.runIdleTimeoutSec),
+    hardTimeoutMs: ms(config.limits?.runHardTimeoutSec),
+  };
+}
 
 type ActiveRun = { controller: AbortController; cancelRequested: boolean; done: Promise<RunOutcome> };
 type DoneEvent = Extract<AgentEvent, { kind: 'done' }>;

@@ -1,0 +1,74 @@
+import type { RunOutcome } from './run-outcome.ts';
+
+/** Spec section 13: what an agent's stop reason or error text says when it hit a rate limit or quota. */
+export const RATE_LIMIT_RE = /rate limit|429|quota/i;
+
+/** Spec section 13: waits before each retry of a rate-limited agent; after the last one it is replaced. */
+export const RATE_LIMIT_DELAYS_MS: readonly number[] = [30_000, 60_000, 120_000];
+
+/** How a run that did not succeed failed, in the terms of the spec section 13 error table. */
+export type RunFailure = 'not_authenticated' | 'timed_out' | 'cancelled' | 'rate_limited' | 'failed';
+
+export function classifyFailure(outcome: RunOutcome): RunFailure {
+  if (outcome.error?.kind === 'auth') return 'not_authenticated';
+  // Checked before the text: a timeout message carries its duration in ms, which may well contain "429".
+  if (outcome.state === 'timed_out') return 'timed_out';
+  if (outcome.state === 'cancelled') return 'cancelled';
+  if (outcome.error?.kind !== 'crash') {
+    const text = `${outcome.stopReason ?? ''}\n${outcome.error?.message ?? ''}`;
+    if (RATE_LIMIT_RE.test(text)) return 'rate_limited';
+  }
+  return 'failed';
+}
+
+/** Retries already spent on one agent within one attempt at a subtask. */
+export type RetryCounters = { failedRetries: number; rateLimitWaits: number };
+
+export const NO_RETRIES: RetryCounters = { failedRetries: 0, rateLimitWaits: 0 };
+
+export type NextStep =
+  /** Run again on the same agent, from the last commit, after `delayMs`. */
+  | { kind: 'retry'; delayMs: number }
+  /** Give the subtask to another implementer. */
+  | { kind: 'reassign'; reason: 'timed_out' | 'rate_limited' }
+  | { kind: 'fail'; reason: string }
+  /** Pause the task until the user signs the agent in. */
+  | { kind: 'pause' };
+
+/** A crashed or otherwise failed run is retried this many times on the same agent (spec section 13). */
+const FAILED_RETRIES = 1;
+
+/** What follows a failed run, per the spec section 13 error table. */
+export function nextStep(
+  failure: RunFailure,
+  outcome: RunOutcome,
+  counters: RetryCounters,
+  rateLimitDelaysMs: readonly number[] = RATE_LIMIT_DELAYS_MS,
+): { step: NextStep; counters: RetryCounters } {
+  switch (failure) {
+    case 'not_authenticated':
+      return { step: { kind: 'pause' }, counters };
+    case 'timed_out':
+      return { step: { kind: 'reassign', reason: 'timed_out' }, counters };
+    case 'cancelled':
+      return { step: { kind: 'fail', reason: 'run_cancelled' }, counters };
+    case 'rate_limited': {
+      const delayMs = rateLimitDelaysMs[counters.rateLimitWaits];
+      if (delayMs === undefined) return { step: { kind: 'reassign', reason: 'rate_limited' }, counters };
+      return {
+        step: { kind: 'retry', delayMs },
+        counters: { ...counters, rateLimitWaits: counters.rateLimitWaits + 1 },
+      };
+    }
+    case 'failed': {
+      if (counters.failedRetries < FAILED_RETRIES) {
+        return {
+          step: { kind: 'retry', delayMs: 0 },
+          counters: { ...counters, failedRetries: counters.failedRetries + 1 },
+        };
+      }
+      const why = outcome.error?.message ?? outcome.stopReason ?? outcome.state;
+      return { step: { kind: 'fail', reason: `agent_failed: ${why}` }, counters };
+    }
+  }
+}

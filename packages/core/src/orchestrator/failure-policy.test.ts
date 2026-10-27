@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest';
+import { NO_RETRIES, RATE_LIMIT_DELAYS_MS, classifyFailure, nextStep } from './failure-policy.ts';
+import type { RunOutcome } from './run-outcome.ts';
+
+const outcome = (over: Partial<RunOutcome>): RunOutcome => ({ state: 'failed', finalText: '', ...over });
+
+describe('classifyFailure', () => {
+  it.each<[string, RunOutcome, string]>([
+    ['auth error', outcome({ error: { kind: 'auth', message: 'not_authenticated' } }), 'not_authenticated'],
+    [
+      'timeout whose duration contains 429',
+      outcome({
+        state: 'timed_out',
+        error: { kind: 'timeout', message: 'agent idle timeout after 4290 ms' },
+      }),
+      'timed_out',
+    ],
+    ['cancel', outcome({ state: 'cancelled', stopReason: 'cancelled' }), 'cancelled'],
+    [
+      'rate limit in the error text',
+      outcome({ error: { kind: 'other', message: 'session/prompt failed: Rate limit reached' } }),
+      'rate_limited',
+    ],
+    ['HTTP 429', outcome({ error: { kind: 'other', message: 'upstream returned 429' } }), 'rate_limited'],
+    ['quota stop reason', outcome({ stopReason: 'quota_exceeded' }), 'rate_limited'],
+    [
+      'crash, whatever its text',
+      outcome({ error: { kind: 'crash', message: 'agent exited unexpectedly (exit code 429)' } }),
+      'failed',
+    ],
+    [
+      'refusal',
+      outcome({ stopReason: 'refusal', error: { kind: 'other', message: 'agent stopped' } }),
+      'failed',
+    ],
+  ])('%s', (_name, o, expected) => {
+    expect(classifyFailure(o)).toBe(expected);
+  });
+});
+
+describe('nextStep', () => {
+  const failed = outcome({ error: { kind: 'crash', message: 'boom' } });
+
+  it('retries a failed run once on the same agent, then fails the subtask', () => {
+    const first = nextStep('failed', failed, NO_RETRIES);
+    expect(first.step).toEqual({ kind: 'retry', delayMs: 0 });
+    expect(nextStep('failed', failed, first.counters).step).toEqual({
+      kind: 'fail',
+      reason: 'agent_failed: boom',
+    });
+  });
+
+  it('waits 30, 60 and 120 s for a rate limit and then reassigns', () => {
+    let counters = NO_RETRIES;
+    const delays: number[] = [];
+    for (;;) {
+      const next = nextStep('rate_limited', failed, counters);
+      counters = next.counters;
+      if (next.step.kind !== 'retry') {
+        expect(next.step).toEqual({ kind: 'reassign', reason: 'rate_limited' });
+        break;
+      }
+      delays.push(next.step.delayMs);
+    }
+    expect(delays).toEqual([30_000, 60_000, 120_000]);
+    expect(delays).toEqual(RATE_LIMIT_DELAYS_MS);
+  });
+
+  it('takes injected rate-limit delays', () => {
+    expect(nextStep('rate_limited', failed, NO_RETRIES, [5]).step).toEqual({ kind: 'retry', delayMs: 5 });
+  });
+
+  it('reassigns a timeout, pauses for a login and fails a cancelled run', () => {
+    expect(nextStep('timed_out', failed, NO_RETRIES).step).toEqual({ kind: 'reassign', reason: 'timed_out' });
+    expect(nextStep('not_authenticated', failed, NO_RETRIES).step).toEqual({ kind: 'pause' });
+    expect(nextStep('cancelled', failed, NO_RETRIES).step).toEqual({ kind: 'fail', reason: 'run_cancelled' });
+  });
+
+  it('keeps the crash and rate-limit budgets apart', () => {
+    const afterWait = nextStep('rate_limited', failed, NO_RETRIES).counters;
+    expect(nextStep('failed', failed, afterWait).step).toEqual({ kind: 'retry', delayMs: 0 });
+  });
+});

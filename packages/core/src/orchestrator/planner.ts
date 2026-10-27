@@ -9,6 +9,7 @@ import { TASK_FILE } from './context-builder.ts';
 import type { buildTaskFile } from './context-builder.ts';
 import { buildPrompt } from './prompts.ts';
 import { RESULT_FILE, buildCorrectionPrompt, extractResult } from './result-extractor.ts';
+import { runTimeouts } from './run-manager.ts';
 import type { RunManager } from './run-manager.ts';
 import type { TaskService } from './task-service.ts';
 import { validatePlanSemantics } from './plan-validate.ts';
@@ -26,7 +27,8 @@ export type PlannerOptions = {
   workspace: Pick<WorkspaceManager, 'createWorktree' | 'removeWorktree' | 'deleteBranch'>;
   contextBuilder: { buildTaskFile: typeof buildTaskFile };
   registry: Pick<AgentRegistry, 'config'>;
-  config: ConfigV1;
+  /** A getter picks up config reloads. */
+  config: ConfigV1 | (() => ConfigV1);
   logger?: Logger;
 };
 
@@ -68,7 +70,7 @@ export class Planner {
       );
     }
     const task = current.state === 'draft' ? await taskService.transitionTask(taskId, 'planning') : current;
-    const agentId = task.plannerAgent ?? this.options.config.roles?.planner;
+    const agentId = task.plannerAgent ?? this.config().roles?.planner;
     const fail = (reason: string) => taskService.transitionTask(taskId, 'failed', reason);
     if (!agentId) return fail('planning failed: no planner agent is configured');
     const agent = this.options.registry.config(agentId);
@@ -78,7 +80,7 @@ export class Planner {
     const worktreeInput = {
       taskId,
       key: 'plan',
-      branch: `${this.options.config.git?.branchPrefix ?? 'orchestra/'}${taskId}-plan`,
+      branch: `${this.config().git?.branchPrefix ?? 'orchestra/'}${taskId}-plan`,
       startPoint: task.baseCommit,
     };
     let worktree: string | undefined;
@@ -133,7 +135,8 @@ export class Planner {
     round: number,
     feedback: string[] | undefined,
   ): Promise<Attempt> {
-    const { runManager, contextBuilder, config } = this.options;
+    const { runManager, contextBuilder } = this.options;
+    const config = this.config();
     // A result left behind by a failed run must not be mistaken for this run's answer.
     rmSync(path.join(worktree, RESULT_FILE), { force: true });
     writeFileSync(
@@ -148,10 +151,7 @@ export class Planner {
       cwd: worktree,
       mode: 'read_only',
       prompt: prompt.join('\n\n'),
-      timeouts: {
-        idleTimeoutMs: secondsToMs(config.limits?.runIdleTimeoutSec),
-        hardTimeoutMs: secondsToMs(config.limits?.runHardTimeoutSec),
-      },
+      timeouts: runTimeouts(config),
     });
     const outcome = await done;
     if (outcome.state !== 'succeeded') {
@@ -163,6 +163,11 @@ export class Planner {
     const { errors, warnings } = validatePlanSemantics(extracted.value);
     if (errors.length > 0) return { ok: false, errors, answered: true };
     return { ok: true, plan: extracted.value, warnings };
+  }
+
+  private config(): ConfigV1 {
+    const { config } = this.options;
+    return typeof config === 'function' ? config() : config;
   }
 
   private isPlanning(taskId: string): boolean {
@@ -179,10 +184,6 @@ export class Planner {
       logger?.warn('could not remove the plan worktree and branch', { worktree, branch, error: String(e) });
     }
   }
-}
-
-function secondsToMs(seconds: number | undefined): number | undefined {
-  return seconds === undefined ? undefined : seconds * 1000;
 }
 
 function failureReason(attempts: number, errors: string[]): string {

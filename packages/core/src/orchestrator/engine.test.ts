@@ -1,0 +1,587 @@
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { MOCK_AGENT_MAIN, scenarioPath } from '@orchestra/mock-agent';
+import type {
+  AgentRole,
+  ConfigV1,
+  CoreEvent,
+  PlanV1,
+  RunRecord,
+  SubtaskRecord,
+  TaskRecord,
+} from '@orchestra/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { autoApprove, fakeMerge } from '../../test/helpers/engine-stubs.ts';
+import { createTempRepo } from '../../test/helpers/temp-repo.ts';
+import type { TempRepo } from '../../test/helpers/temp-repo.ts';
+import type { LoadedConfig } from '../config/load.ts';
+import { createPermissionBroker } from '../policy/permission-broker.ts';
+import { createEventPublisher } from '../store/event-publisher.ts';
+import { openStore } from '../store/index.ts';
+import type { Store } from '../store/index.ts';
+import { readTranscript } from '../store/transcript.ts';
+import { systemClock } from '../util/clock.ts';
+import { createEventBus } from '../util/event-bus.ts';
+import { createTestLogger } from '../util/log.ts';
+import { repoDataDir } from '../util/paths.ts';
+import { WorkspaceManager } from '../workspace/workspace-manager.ts';
+import { Engine } from './engine.ts';
+
+// Every run spawns the mock agent (a real Node process).
+vi.setConfig({ testTimeout: 60_000 });
+
+let home: string;
+let savedHome: string | undefined;
+let repo: TempRepo;
+let store: Store;
+let engine: Engine | undefined;
+
+beforeEach(() => {
+  home = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'orchestra-engine-')));
+  savedHome = process.env.ORCHESTRA_HOME;
+  process.env.ORCHESTRA_HOME = path.join(home, 'home');
+  repo = createTempRepo();
+  store = openStore(repo.path);
+  engine = undefined;
+});
+
+afterEach(async () => {
+  if (engine) {
+    await engine.settled();
+    engine.dispose();
+  }
+  store.close();
+  repo.cleanup();
+  if (savedHome === undefined) delete process.env.ORCHESTRA_HOME;
+  else process.env.ORCHESTRA_HOME = savedHome;
+  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+type Scenario = string | object;
+type AgentSpec = {
+  scenario: Scenario;
+  maxConcurrent?: number;
+  /** Shares one prompt counter across the agent's processes, so `prompts[n]` is its n-th run. */
+  stateful?: boolean;
+};
+
+const IMPLEMENT = 'implement-per-subtask';
+let scenarioCount = 0;
+
+function scenarioFile(scenario: Scenario): string {
+  if (typeof scenario === 'string') return scenarioPath(scenario);
+  const file = path.join(home, `scenario-${++scenarioCount}.json`);
+  writeFileSync(file, JSON.stringify(scenario));
+  return file;
+}
+
+function mockAgent(id: string, spec: AgentSpec, roles: AgentRole[]) {
+  return {
+    transport: 'acp' as const,
+    command: process.execPath,
+    args: [MOCK_AGENT_MAIN],
+    env: {
+      ORCHESTRA_MOCK_SCENARIO: scenarioFile(spec.scenario),
+      ...(spec.stateful ? { ORCHESTRA_MOCK_STATE_FILE: path.join(home, `state-${id}`) } : {}),
+    },
+    roles,
+    maxConcurrent: spec.maxConcurrent ?? 2,
+  };
+}
+
+const subtask = (key: string, dependsOn: string[] = []) => ({
+  key,
+  title: `Subtask ${key}`,
+  description: `Write src/${key}.txt.`,
+  paths: [`src/${key}.txt`],
+  acceptance: [`src/${key}.txt exists`],
+  dependsOn,
+});
+
+const planOf = (...subtasks: ReturnType<typeof subtask>[]): PlanV1 => ({ summary: 'test plan', subtasks });
+
+type Harness = {
+  engine: Engine;
+  sleeps: number[];
+  releases: string[];
+  /** Changes the config the way a reload does: listeners of the config service are told. */
+  reload: (change: (config: ConfigV1) => ConfigV1) => void;
+  health: Map<string, boolean>;
+};
+
+function start(opts: {
+  agents: Record<string, AgentSpec>;
+  plan: PlanV1;
+  maxParallelRuns?: number;
+  limits?: ConfigV1['limits'];
+  rateLimitDelaysMs?: number[];
+}): Harness {
+  const implementers = Object.keys(opts.agents);
+  const config: ConfigV1 = {
+    version: 1,
+    agents: {
+      planner: mockAgent('planner', { scenario: { prompts: [[{ result: opts.plan }]] } }, ['planner']),
+      ...Object.fromEntries(
+        Object.entries(opts.agents).map(([id, spec]) => [id, mockAgent(id, spec, ['implementer'])]),
+      ),
+    },
+    roles: { planner: 'planner', implementers, reviewers: [] },
+    orchestration: { mode: 'auto', maxParallelRuns: opts.maxParallelRuns ?? 3, maxReviewRounds: 2 },
+    limits: opts.limits ?? {},
+    git: { branchPrefix: 'orchestra/' },
+  };
+  let loaded: LoadedConfig = { config, errors: [], warnings: [], sources: [], untrustedAgents: [] };
+  const listeners = new Set<(loaded: LoadedConfig) => void>();
+  const reload = (change: (config: ConfigV1) => ConfigV1) => {
+    loaded = { ...loaded, config: change(loaded.config) };
+    for (const listener of listeners) listener(loaded);
+  };
+  const health = new Map<string, boolean>();
+  const bus = createEventBus();
+  const logger = createTestLogger();
+  const sleeps: number[] = [];
+  const created = new Engine({
+    store,
+    bus,
+    workspace: new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) }),
+    configService: {
+      get: () => loaded,
+      onChange: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+    broker: createPermissionBroker({
+      store,
+      publisher: createEventPublisher(store, bus),
+      clock: systemClock,
+      asker: async () => 'deny',
+      logger,
+    }),
+    logger,
+    reviewEngine: autoApprove,
+    integrator: fakeMerge,
+    registryOptions: {
+      probe: async (c) => {
+        const ready = health.get(c.id) ?? true;
+        return { ready, installed: true, authenticated: 'unknown', detail: ready ? 'ok' : 'down' };
+      },
+    },
+    rateLimitDelaysMs: opts.rateLimitDelaysMs ?? [1, 1, 1],
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    },
+  });
+  const releases: string[] = [];
+  const release = created.registry.release.bind(created.registry);
+  vi.spyOn(created.registry, 'release').mockImplementation((id) => {
+    releases.push(id);
+    release(id);
+  });
+  created.start();
+  engine = created;
+  return { engine: created, sleeps, releases, reload, health };
+}
+
+const newTask = (h: Harness): Promise<TaskRecord> =>
+  h.engine.taskService.createTask({ title: 'Engine test', description: 'Do the subtasks', mode: 'auto' });
+
+async function runTask(h: Harness): Promise<TaskRecord> {
+  const task = await newTask(h);
+  await h.engine.settled();
+  return task;
+}
+
+const events = (taskId: string, type?: string): CoreEvent[] =>
+  store.events.since(0, taskId).filter((e) => type === undefined || e.type === type);
+
+const taskOf = (taskId: string) => store.tasks.get(taskId)!;
+
+const subtaskOf = (taskId: string, key: string): SubtaskRecord =>
+  store.subtasks.listByTask(taskId).find((s) => s.key === key)!;
+
+const runsOf = (taskId: string, key?: string): RunRecord[] => {
+  const id = key === undefined ? undefined : subtaskOf(taskId, key).id;
+  return store.runs
+    .listByTask(taskId)
+    .filter((r) => r.kind !== 'plan' && (id === undefined || r.subtaskId === id));
+};
+
+const lastReason = (taskId: string, type: 'task.state_changed' | 'subtask.state_changed', to: string) =>
+  (
+    events(taskId, type)
+      .filter((e) => (e.payload as { to: string }).to === to)
+      .at(-1)?.payload as { reason?: string } | undefined
+  )?.reason;
+
+const promptOf = (runId: string): string =>
+  (readTranscript(repo.path, runId).find((r) => r.dir === 'in')?.data as { text: string }).text;
+
+/** One release per flow (each `in_progress` transition) and no slot left taken. */
+function expectSlotsBalanced(h: Harness, taskId: string): void {
+  const flows = events(taskId, 'subtask.state_changed').filter(
+    (e) => (e.payload as { to: string }).to === 'in_progress',
+  );
+  expect(h.releases).toHaveLength(flows.length);
+  for (const id of h.engine.registry.ids()) expect(h.engine.registry.activeRuns(id)).toBe(0);
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 20_000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > until) throw new Error('timed out waiting for a condition');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+/** The highest number of implement runs of the task that were active at the same time. */
+function maxConcurrentRuns(taskId: string): number {
+  const implementRuns = new Set(runsOf(taskId).map((r) => r.id));
+  let active = 0;
+  let max = 0;
+  for (const e of events(taskId)) {
+    if (!e.runId || !implementRuns.has(e.runId)) continue;
+    if (e.type === 'run.started') max = Math.max(max, ++active);
+    if (e.type === 'run.ended') active--;
+  }
+  return max;
+}
+
+const sleepThenImplement = (ms: number) => ({
+  prompts: [
+    [
+      { sleep: ms },
+      { writeFile: { path: 'src/{{subtaskKey}}.txt', content: '{{subtaskKey}} done\n', via: 'direct' } },
+      { result: { status: 'done', summary: 'done', changedFiles: ['src'] } },
+    ],
+  ],
+});
+
+describe('implement flow', () => {
+  it('runs independent subtasks in parallel up to maxParallelRuns, each committed on its own branch', async () => {
+    const h = start({
+      agents: { alpha: { scenario: sleepThenImplement(600), maxConcurrent: 3 } },
+      plan: planOf(subtask('S1'), subtask('S2'), subtask('S3')),
+      maxParallelRuns: 2,
+    });
+    const task = await runTask(h);
+
+    expect(maxConcurrentRuns(task.id)).toBe(2);
+    for (const key of ['S1', 'S2', 'S3']) {
+      const s = subtaskOf(task.id, key);
+      expect(s).toMatchObject({
+        state: 'merged',
+        assignedAgent: 'alpha',
+        branch: `orchestra/${task.id}-${key}`,
+      });
+      expect(repo.git(['log', '-1', '--format=%s', s.branch!])).toBe(
+        `[orchestra] ${key}: Subtask ${key} (alpha)`,
+      );
+      expect(repo.git(['rev-parse', s.branch!])).toBe(s.headCommit);
+      expect(repo.git(['ls-tree', '-r', '--name-only', s.branch!])).toContain(`src/${key}.txt`);
+      expect(s.report).toMatchObject({ status: 'done' });
+    }
+    expect(runsOf(task.id).map((r) => [r.kind, r.state])).toEqual([
+      ['implement', 'succeeded'],
+      ['implement', 'succeeded'],
+      ['implement', 'succeeded'],
+    ]);
+    const started = events(task.id, 'run.started').map((e) => e.payload);
+    expect(started.filter((p) => (p as { kind: string }).kind === 'implement')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'implement', mode: 'edit', agentId: 'alpha' }),
+      ]),
+    );
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('starts a dependent subtask only after its dependency is merged, from the integration tip', async () => {
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf(subtask('S1'), subtask('S2', ['S1'])),
+    });
+    const task = await runTask(h);
+
+    const s1 = subtaskOf(task.id, 'S1');
+    const s2 = subtaskOf(task.id, 'S2');
+    expect([s1.state, s2.state]).toEqual(['merged', 'merged']);
+    const merged = events(task.id, 'subtask.state_changed').find(
+      (e) =>
+        (e.payload as { subtaskId: string; to: string }).subtaskId === s1.id &&
+        (e.payload as { to: string }).to === 'merged',
+    )!;
+    const s2Started = events(task.id, 'run.started').find(
+      (e) => (e.payload as { subtaskId: string }).subtaskId === s2.id,
+    )!;
+    expect(s2Started.seq).toBeGreaterThan(merged.seq);
+    // S2's worktree was made from the integration branch, which already held S1's merged work.
+    expect(existsSync(path.join(s2.worktreePath!, 'src', 'S1.txt'))).toBe(true);
+    expect(repo.git(['ls-tree', '-r', '--name-only', task.integrationBranch])).toContain('src/S2.txt');
+    expect(repo.git(['ls-tree', '-r', '--name-only', task.integrationBranch])).toContain('src/S1.txt');
+    // The dependency's report reaches the dependent through the task file.
+    expect(promptOf(runsOf(task.id, 'S2')[0]!.id)).toContain('ORCHESTRA_TASK.md');
+    expectSlotsBalanced(h, task.id);
+  });
+});
+
+describe('failure handling', () => {
+  it('retries a crashed run once on the same agent from the last commit, stashing its changes', async () => {
+    const h = start({
+      agents: { alpha: { scenario: 'implement-crash-then-ok', stateful: true } },
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    const s1 = subtaskOf(task.id, 'S1');
+    expect(s1.state).toBe('merged');
+    expect(runsOf(task.id).map((r) => [r.agentId, r.state])).toEqual([
+      ['alpha', 'failed'],
+      ['alpha', 'succeeded'],
+    ]);
+    const files = repo.git(['ls-tree', '-r', '--name-only', s1.branch!]);
+    expect(files).toContain('src/S1.txt');
+    expect(files).not.toContain('src/S1-partial.txt');
+    expect(repo.git(['stash', 'list'])).toContain(`uncommitted changes of run ${runsOf(task.id)[0]!.id}`);
+    expect(h.releases).toEqual(['alpha']);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('fails the subtask when the retry crashes too', async () => {
+    const h = start({ agents: { alpha: { scenario: 'crash' } }, plan: planOf(subtask('S1')) });
+    const task = await runTask(h);
+    expect(subtaskOf(task.id, 'S1').state).toBe('failed');
+    expect(lastReason(task.id, 'subtask.state_changed', 'failed')).toMatch(/^agent_failed: /);
+    expect(runsOf(task.id)).toHaveLength(2);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('retries a timed-out run once on another implementer', async () => {
+    const h = start({
+      agents: { alpha: { scenario: 'hang' }, beta: { scenario: IMPLEMENT } },
+      plan: planOf(subtask('S1')),
+      limits: { runIdleTimeoutSec: 0.5 },
+    });
+    const task = await runTask(h);
+
+    const s1 = subtaskOf(task.id, 'S1');
+    expect(s1).toMatchObject({ state: 'merged', assignedAgent: 'beta' });
+    expect(runsOf(task.id).map((r) => [r.agentId, r.state])).toEqual([
+      ['alpha', 'timed_out'],
+      ['beta', 'succeeded'],
+    ]);
+    expect(lastReason(task.id, 'subtask.state_changed', 'ready')).toBe('timed_out on alpha; reassigning');
+    expect(repo.git(['log', '-1', '--format=%s', s1.branch!])).toBe('[orchestra] S1: Subtask S1 (beta)');
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('fails the subtask with timed_out when the other implementer times out too', async () => {
+    const h = start({
+      agents: { alpha: { scenario: 'hang' }, beta: { scenario: 'hang' } },
+      plan: planOf(subtask('S1')),
+      limits: { runIdleTimeoutSec: 0.5 },
+    });
+    const task = await runTask(h);
+    expect(subtaskOf(task.id, 'S1').state).toBe('failed');
+    expect(lastReason(task.id, 'subtask.state_changed', 'failed')).toBe('timed_out');
+    expect(runsOf(task.id).map((r) => r.agentId)).toEqual(['alpha', 'beta']);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('asks once for a corrected report and accepts it', async () => {
+    const h = start({
+      agents: { alpha: { scenario: 'implement-bad-report-then-ok', stateful: true } },
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    const s1 = subtaskOf(task.id, 'S1');
+    expect(s1.state).toBe('merged');
+    expect(s1.report).toMatchObject({ summary: 'Corrected the report.' });
+    const [first, second] = runsOf(task.id);
+    expect(runsOf(task.id)).toHaveLength(2);
+    expect(promptOf(first!.id)).not.toContain('does not conform');
+    expect(promptOf(second!.id)).toContain('does not conform to orchestra/report.v1');
+    expect(h.releases).toEqual(['alpha']);
+  });
+
+  it('fails the subtask when the corrected report is invalid again', async () => {
+    const h = start({ agents: { alpha: { scenario: 'bad-schema' } }, plan: planOf(subtask('S1')) });
+    const task = await runTask(h);
+    expect(subtaskOf(task.id, 'S1').state).toBe('failed');
+    expect(lastReason(task.id, 'subtask.state_changed', 'failed')).toMatch(/^invalid_report: /);
+    expect(runsOf(task.id)).toHaveLength(2);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('waits after a rate limit and retries the same agent', async () => {
+    const h = start({
+      agents: { alpha: { scenario: 'rate-limit-then-ok', stateful: true } },
+      plan: planOf(subtask('S1')),
+      rateLimitDelaysMs: [7, 8, 9],
+    });
+    const task = await runTask(h);
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    expect(runsOf(task.id).map((r) => [r.agentId, r.state])).toEqual([
+      ['alpha', 'failed'],
+      ['alpha', 'succeeded'],
+    ]);
+    expect(h.sleeps).toEqual([7]);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('gives a subtask that stays rate limited to another agent after three waits', async () => {
+    const limited = { prompts: [[{ error: { message: 'You exceeded your current quota' } }]] };
+    const h = start({
+      agents: { alpha: { scenario: limited }, beta: { scenario: IMPLEMENT } },
+      plan: planOf(subtask('S1')),
+      rateLimitDelaysMs: [1, 2, 3],
+    });
+    const task = await runTask(h);
+    expect(subtaskOf(task.id, 'S1')).toMatchObject({ state: 'merged', assignedAgent: 'beta' });
+    expect(runsOf(task.id).map((r) => r.agentId)).toEqual(['alpha', 'alpha', 'alpha', 'alpha', 'beta']);
+    expect(h.sleeps).toEqual([1, 2, 3]);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('pauses the task with a login hint when the agent is not signed in', async () => {
+    const h = start({
+      agents: { alpha: { scenario: { requireAuth: true, authFails: true, prompts: [[{ say: 'hi' }]] } } },
+      plan: planOf(subtask('S1'), subtask('S2')),
+      maxParallelRuns: 1,
+    });
+    const task = await runTask(h);
+    expect(taskOf(task.id).state).toBe('paused');
+    expect(lastReason(task.id, 'task.state_changed', 'paused')).toBe(
+      'not_authenticated: alpha. Sign in to the alpha CLI.',
+    );
+    expect(subtaskOf(task.id, 'S1').state).toBe('ready');
+    expect(subtaskOf(task.id, 'S2').state).toBe('ready');
+    expect(runsOf(task.id)).toHaveLength(1);
+    expectSlotsBalanced(h, task.id);
+  });
+});
+
+describe('main-repo guard', () => {
+  it('fails the task when a run modified the main repo and cancels the runs still in flight', async () => {
+    const writer = {
+      prompts: [
+        [
+          { writeFile: { path: path.join(repo.path, 'intruder.txt'), content: 'x', via: 'direct' } },
+          { result: { status: 'done', summary: 'wrote outside', changedFiles: [] } },
+        ],
+      ],
+    };
+    const h = start({
+      agents: {
+        alpha: { scenario: writer, maxConcurrent: 1 },
+        beta: { scenario: sleepThenImplement(20_000) },
+      },
+      plan: planOf(subtask('S1'), subtask('S2')),
+    });
+    const startedAt = Date.now();
+    const task = await runTask(h);
+
+    expect(taskOf(task.id).state).toBe('failed');
+    expect(lastReason(task.id, 'task.state_changed', 'failed')).toBe('main_repo_modified');
+    expect(subtaskOf(task.id, 'S1').state).toBe('failed');
+    expect(subtaskOf(task.id, 'S2').state).toBe('cancelled');
+    expect(runsOf(task.id, 'S2').map((r) => r.state)).toEqual(['cancelled']);
+    expect(Date.now() - startedAt).toBeLessThan(15_000);
+    expectSlotsBalanced(h, task.id);
+  });
+});
+
+describe('task controls mid-flight', () => {
+  it('starts nothing new while the task is paused and carries on after the resume', async () => {
+    const h = start({
+      agents: { alpha: { scenario: sleepThenImplement(1500) } },
+      plan: planOf(subtask('S1'), subtask('S2')),
+      maxParallelRuns: 1,
+    });
+    const task = await newTask(h);
+    await waitFor(() => runsOf(task.id).length === 1);
+    await h.engine.taskService.transitionTask(task.id, 'paused', 'user pause');
+    await h.engine.settled();
+
+    // The run in flight finished and was committed; nothing else started and nothing was reviewed.
+    expect(runsOf(task.id).map((r) => r.state)).toEqual(['succeeded']);
+    const started = store.subtasks.listByTask(task.id).find((s) => s.state === 'in_review')!;
+    expect(started.headCommit).toBeDefined();
+    expect(
+      store.subtasks
+        .listByTask(task.id)
+        .map((s) => s.state)
+        .sort(),
+    ).toEqual(['in_review', 'ready']);
+
+    await h.engine.taskService.transitionTask(task.id, 'running', 'user resume');
+    await h.engine.settled();
+    expect(store.subtasks.listByTask(task.id).map((s) => s.state)).toEqual(['merged', 'merged']);
+    expect(runsOf(task.id)).toHaveLength(2);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('cancels the runs in flight when the task is cancelled and starts nothing new', async () => {
+    const h = start({
+      agents: { alpha: { scenario: sleepThenImplement(20_000) } },
+      plan: planOf(subtask('S1'), subtask('S2')),
+      maxParallelRuns: 1,
+    });
+    const task = await newTask(h);
+    await waitFor(() => runsOf(task.id).some((r) => r.state === 'running'));
+    await h.engine.taskService.transitionTask(task.id, 'cancelled', 'user cancel');
+    await h.engine.settled();
+
+    expect(runsOf(task.id).map((r) => r.state)).toEqual(['cancelled']);
+    expect(
+      store.subtasks
+        .listByTask(task.id)
+        .map((s) => s.state)
+        .sort(),
+    ).toEqual(['cancelled', 'ready']);
+    expectSlotsBalanced(h, task.id);
+  });
+});
+
+describe('wiring', () => {
+  it('publishes agent.health_changed through the store', async () => {
+    const h = start({ agents: { alpha: { scenario: IMPLEMENT } }, plan: planOf(subtask('S1')) });
+    await h.engine.registry.ensureHealth();
+    h.health.set('alpha', false);
+    await h.engine.registry.refreshHealth(['alpha']);
+    const stored = store.events.since(0).filter((e) => e.type === 'agent.health_changed');
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      taskId: null,
+      payload: { agentId: 'alpha', health: { ready: false } },
+    });
+  });
+
+  it('ticks the scheduler of running tasks when the config changes', async () => {
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf(subtask('S1')),
+      maxParallelRuns: 0,
+    });
+    const task = await runTask(h);
+    expect(taskOf(task.id).state).toBe('running');
+    expect(runsOf(task.id)).toHaveLength(0);
+
+    h.reload((config) => ({ ...config, orchestration: { ...config.orchestration, maxParallelRuns: 1 } }));
+    await h.engine.settled();
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+  });
+
+  it('plans a task only once however often planning is asked for', async () => {
+    const h = start({ agents: { alpha: { scenario: IMPLEMENT } }, plan: planOf(subtask('S1')) });
+    const plan = vi.spyOn(h.engine.planner, 'plan');
+    const task = await newTask(h);
+    h.engine.startTask(task.id);
+    h.engine.startTask(task.id);
+    await h.engine.settled();
+    expect(plan).toHaveBeenCalledOnce();
+    expect(store.runs.listByTask(task.id).filter((r) => r.kind === 'plan')).toHaveLength(1);
+  });
+});

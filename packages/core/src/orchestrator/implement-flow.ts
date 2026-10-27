@@ -1,0 +1,261 @@
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
+import type { ConfigV1, ReportV1, RunKind, SubtaskRecord, TaskDetail } from '@orchestra/protocol';
+import type { Logger } from '../util/log.ts';
+import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
+import { TASK_FILE } from './context-builder.ts';
+import type { DependencySummary, buildTaskFile } from './context-builder.ts';
+import { NO_RETRIES, classifyFailure, nextStep } from './failure-policy.ts';
+import type { RetryCounters } from './failure-policy.ts';
+import { buildPrompt } from './prompts.ts';
+import { RESULT_FILE, buildCorrectionPrompt, extractResult } from './result-extractor.ts';
+import { runTimeouts } from './run-manager.ts';
+import type { RunHandle, RunManager } from './run-manager.ts';
+import type { RunOutcome } from './run-outcome.ts';
+import { TERMINAL_TASK_STATES } from './state-machine.ts';
+import type { TaskService } from './task-service.ts';
+
+export type ImplementFlowDeps = {
+  taskService: Pick<TaskService, 'getTask' | 'updateSubtask'>;
+  runManager: Pick<RunManager, 'start'>;
+  workspace: Pick<WorkspaceManager, 'createWorktree' | 'commitAll' | 'stashUncommitted'>;
+  contextBuilder: { buildTaskFile: typeof buildTaskFile };
+  config: () => ConfigV1;
+  /** Whether the main repo still matches the snapshot taken when the task started. */
+  mainRepoUnchanged: (taskId: string) => Promise<boolean>;
+  sleep: (ms: number) => Promise<void>;
+  rateLimitDelaysMs?: readonly number[];
+  logger?: Logger;
+};
+
+export type ImplementFlowInput = {
+  taskId: string;
+  subtaskId: string;
+  agentId: string;
+  /** The subtask comes back from a merge conflict (Task 18): a `fix` run even in review round 0. */
+  conflictFix?: boolean;
+};
+
+/** How one agent's attempt at a subtask ended; the Engine applies the state changes. */
+export type FlowEnd =
+  | { kind: 'reported'; report: ReportV1; runId: string }
+  | { kind: 'reassign'; reason: 'timed_out' | 'rate_limited' }
+  | { kind: 'failed'; reason: string }
+  | { kind: 'not_authenticated' }
+  /** The task left `running`; no further run was started. */
+  | { kind: 'interrupted' }
+  | { kind: 'main_repo_modified' };
+
+/** Keeps the reason stored with a failed subtask readable. */
+const MAX_REASON_ERRORS = 5;
+
+/**
+ * One agent's attempt at one subtask (spec section 8, step "Thực thi", and the section 13 error table):
+ * the implement (or fix) run, then on the same agent and in the same worktree a correction run for a
+ * report that fails `report.v1`, a retry after a crash, or retries after rate-limit waits. Every run
+ * that succeeds is committed; every run that fails leaves its uncommitted changes in a stash, so the
+ * next run starts from the last commit.
+ */
+export class ImplementFlow {
+  private readonly deps: ImplementFlowDeps;
+  private readonly input: ImplementFlowInput;
+  private readonly taskId: string;
+  private worktree = '';
+  private kind: RunKind = 'implement';
+  private current: RunHandle | undefined;
+  private counters: RetryCounters = NO_RETRIES;
+  /** Errors of the invalid report the next run must correct; set once at most. */
+  private correction: string[] | undefined;
+  private corrected = false;
+
+  constructor(deps: ImplementFlowDeps, input: ImplementFlowInput) {
+    this.deps = deps;
+    this.input = input;
+    this.taskId = input.taskId;
+  }
+
+  /**
+   * Prepares the worktree and starts the first run; when this resolves the run row exists. Throws only
+   * before a run was started, including when the task is no longer `running`.
+   */
+  async start(): Promise<void> {
+    const detail = this.deps.taskService.getTask(this.taskId);
+    const subtask = this.subtask(detail);
+    this.kind = subtask.reviewRound > 0 || this.input.conflictFix ? 'fix' : 'implement';
+    this.worktree = await this.ensureWorktree(detail, subtask);
+    this.current = this.startRun();
+  }
+
+  /** Waits for the runs to end and decides what comes next. Never throws. */
+  async finish(): Promise<FlowEnd> {
+    try {
+      for (;;) {
+        const handle = this.current;
+        if (!handle) throw new Error('the flow was not started');
+        const outcome = await handle.done;
+        const end = await this.afterRun(handle.runId, outcome);
+        if (end) return end;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.deps.logger?.error('implement flow failed', { subtaskId: this.input.subtaskId, error: message });
+      return { kind: 'failed', reason: `orchestrator_error: ${message}` };
+    }
+  }
+
+  /** Returns how the flow ends, or undefined after starting the next run. */
+  private async afterRun(runId: string, outcome: RunOutcome): Promise<FlowEnd | undefined> {
+    const { taskService, workspace } = this.deps;
+    if (TERMINAL_TASK_STATES.includes(taskService.getTask(this.taskId).task.state)) {
+      return { kind: 'interrupted' };
+    }
+    if (!(await this.mainRepoUnchanged())) return { kind: 'main_repo_modified' };
+
+    if (outcome.state === 'succeeded') {
+      const subtask = this.subtask(taskService.getTask(this.taskId));
+      const commit = await workspace.commitAll(
+        this.worktree,
+        `[orchestra] ${subtask.key}: ${subtask.title} (${this.input.agentId})`,
+      );
+      if (commit) await taskService.updateSubtask(subtask.id, { headCommit: commit });
+      const extracted = extractResult(this.worktree, outcome.finalText, 'report.v1');
+      if (extracted.ok) {
+        await taskService.updateSubtask(subtask.id, { report: extracted.value });
+        return { kind: 'reported', report: extracted.value, runId };
+      }
+      // Spec section 8: one correction, then the run counts as failed.
+      if (this.corrected) return { kind: 'failed', reason: `invalid_report: ${summarise(extracted.errors)}` };
+      this.corrected = true;
+      this.correction = extracted.errors;
+      return this.next(0);
+    }
+
+    await this.stash(runId);
+    const failure = classifyFailure(outcome);
+    const { step, counters } = nextStep(failure, outcome, this.counters, this.deps.rateLimitDelaysMs);
+    this.counters = counters;
+    this.deps.logger?.warn('implement run did not succeed', {
+      runId,
+      subtaskId: this.input.subtaskId,
+      state: outcome.state,
+      failure,
+      next: step.kind,
+    });
+    switch (step.kind) {
+      case 'retry':
+        return this.next(step.delayMs);
+      case 'reassign':
+        return { kind: 'reassign', reason: step.reason };
+      case 'fail':
+        return { kind: 'failed', reason: step.reason };
+      case 'pause':
+        return { kind: 'not_authenticated' };
+    }
+  }
+
+  /** Starts the next run after `delayMs`, unless the task stopped running meanwhile. */
+  private async next(delayMs: number): Promise<FlowEnd | undefined> {
+    if (delayMs > 0) await this.deps.sleep(delayMs);
+    if (this.deps.taskService.getTask(this.taskId).task.state !== 'running') return { kind: 'interrupted' };
+    this.current = this.startRun();
+    return undefined;
+  }
+
+  /** Writes the task file and starts a run; refuses (throws) unless the task is `running`. */
+  private startRun(): RunHandle {
+    const { taskService, runManager, contextBuilder } = this.deps;
+    const detail = taskService.getTask(this.taskId);
+    if (detail.task.state !== 'running') {
+      throw new OrchestraError(ErrorCodes.InvalidState, `task ${this.taskId} is ${detail.task.state}`);
+    }
+    const subtask = this.subtask(detail);
+    // A result left behind by an earlier run must not be mistaken for this run's answer.
+    rmSync(path.join(this.worktree, RESULT_FILE), { force: true });
+    writeFileSync(
+      path.join(this.worktree, TASK_FILE),
+      contextBuilder.buildTaskFile({
+        task: detail.task,
+        plan: detail.plans.find((p) => p.id === subtask.planId),
+        subtask,
+        depSummaries: dependencySummaries(detail, subtask),
+        reviewFeedback:
+          this.kind === 'fix'
+            ? detail.reviews.filter((r) => r.subtaskId === subtask.id).at(-1)?.body
+            : undefined,
+        runKind: this.kind,
+        round: subtask.reviewRound,
+      }),
+    );
+    const prompt = [
+      buildPrompt(this.kind),
+      ...(this.correction ? [buildCorrectionPrompt(this.correction, 'report.v1')] : []),
+    ];
+    return runManager.start({
+      taskId: this.taskId,
+      subtaskId: subtask.id,
+      kind: this.kind,
+      agentId: this.input.agentId,
+      cwd: this.worktree,
+      mode: 'edit',
+      prompt: prompt.join('\n\n'),
+      timeouts: runTimeouts(this.deps.config()),
+    });
+  }
+
+  /** The subtask's worktree: reused when it still exists (fix rounds), else made from the integration tip. */
+  private async ensureWorktree(detail: TaskDetail, subtask: SubtaskRecord): Promise<string> {
+    if (subtask.worktreePath && existsSync(subtask.worktreePath)) return subtask.worktreePath;
+    const prefix = this.deps.config().git?.branchPrefix ?? 'orchestra/';
+    const worktree = await this.deps.workspace.createWorktree({
+      taskId: this.taskId,
+      key: subtask.key,
+      branch: subtask.branch ?? `${prefix}${this.taskId}-${subtask.key}`,
+      // Used only for a new branch; the integration branch's tip already holds every merged dependency.
+      startPoint: detail.task.integrationBranch,
+    });
+    await this.deps.taskService.updateSubtask(subtask.id, { worktreePath: worktree });
+    return worktree;
+  }
+
+  /** Spec section 13: an unreadable status counts as a modification, the guard must not fail open. */
+  private async mainRepoUnchanged(): Promise<boolean> {
+    try {
+      return await this.deps.mainRepoUnchanged(this.taskId);
+    } catch (error) {
+      this.deps.logger?.error('could not check the main repo', { taskId: this.taskId, error: String(error) });
+      return false;
+    }
+  }
+
+  private async stash(runId: string): Promise<void> {
+    try {
+      await this.deps.workspace.stashUncommitted(
+        this.worktree,
+        `[orchestra] uncommitted changes of run ${runId}`,
+      );
+    } catch (error) {
+      this.deps.logger?.warn('could not stash the changes of a failed run', { runId, error: String(error) });
+    }
+  }
+
+  private subtask(detail: Pick<TaskDetail, 'subtasks'>): SubtaskRecord {
+    const found = detail.subtasks.find((s) => s.id === this.input.subtaskId);
+    if (!found) throw new OrchestraError(ErrorCodes.NotFound, `subtask ${this.input.subtaskId} not found`);
+    return found;
+  }
+}
+
+function dependencySummaries(detail: TaskDetail, subtask: SubtaskRecord): DependencySummary[] {
+  return subtask.dependsOn.flatMap((id) => {
+    const dep = detail.subtasks.find((s) => s.id === id);
+    return dep?.report ? [{ key: dep.key, title: dep.title, report: dep.report }] : [];
+  });
+}
+
+function summarise(errors: string[]): string {
+  const shown = errors.slice(0, MAX_REASON_ERRORS).join('; ');
+  return errors.length > MAX_REASON_ERRORS
+    ? `${shown}; and ${errors.length - MAX_REASON_ERRORS} more`
+    : shown;
+}
