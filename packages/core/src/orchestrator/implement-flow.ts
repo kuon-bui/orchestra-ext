@@ -22,7 +22,7 @@ export type ImplementFlowDeps = {
   runManager: Pick<RunManager, 'start'>;
   workspace: Pick<
     WorkspaceManager,
-    'createWorktree' | 'commitAll' | 'saveUncommitted' | 'mergeBase' | 'beginMerge'
+    'createWorktree' | 'commitAll' | 'saveUncommitted' | 'mergeBase' | 'beginMerge' | 'unresolvedConflicts'
   >;
   contextBuilder: { buildTaskFile: typeof buildTaskFile };
   config: () => ConfigV1;
@@ -58,7 +58,9 @@ export type FlowEnd =
   | { kind: 'unavailable'; detail: string }
   /** The task left `running`; no further run was started. */
   | { kind: 'interrupted' }
-  | { kind: 'main_repo_modified' };
+  | { kind: 'main_repo_modified' }
+  /** A conflict fix left conflict markers in these files twice; nothing of it was committed. */
+  | { kind: 'unresolved_conflicts'; files: string[] };
 
 /** Keeps the reason stored with a failed subtask readable. */
 const MAX_REASON_ERRORS = 5;
@@ -85,6 +87,10 @@ export class ImplementFlow {
   private corrected = false;
   /** Conflicted paths of the merge begun for a conflict fix. */
   private conflicts: string[] = [];
+  /** The integration commit the conflict fix merges; it becomes the base commit once the merge is committed. */
+  private mergingTip: string | undefined;
+  /** Files a conflict-fix run left with markers; the one retry is told about them. */
+  private unresolved: string[] | undefined;
 
   constructor(deps: ImplementFlowDeps, input: ImplementFlowInput) {
     this.deps = deps;
@@ -131,12 +137,17 @@ export class ImplementFlow {
     if (!(await this.mainRepoUnchanged())) return { kind: 'main_repo_modified' };
 
     if (outcome.state === 'succeeded') {
+      if (this.input.conflictFix) {
+        const unresolved = await workspace.unresolvedConflicts(this.worktree, this.conflicts);
+        if (unresolved.length > 0) return this.unresolvedConflicts(runId, unresolved);
+      }
       const subtask = this.subtask(taskService.getTask(this.taskId));
       const commit = await workspace.commitAll(
         this.worktree,
         `[orchestra] ${subtask.key}: ${subtask.title} (${this.input.agentId})`,
       );
       if (commit) await taskService.updateSubtask(subtask.id, { headCommit: commit });
+      if (this.input.conflictFix) await this.recordMergedBase();
       const extracted = extractResult(this.worktree, outcome.finalText, 'report.v1');
       if (extracted.ok) {
         await taskService.updateSubtask(subtask.id, { report: extracted.value });
@@ -215,6 +226,12 @@ export class ImplementFlow {
     const prompt = [
       this.input.conflictFix ? MERGE_CONFLICT_PROMPT : buildPrompt(this.kind),
       ...(this.correction ? [buildCorrectionPrompt(this.correction, 'report.v1')] : []),
+      ...(this.unresolved
+        ? [
+            `Your previous attempt left conflict markers in ${this.unresolved.join(', ')} and was not ` +
+              'committed. The merge has been started again: resolve every conflict completely this time.',
+          ]
+        : []),
     ];
     return runManager.start({
       taskId: this.taskId,
@@ -253,8 +270,7 @@ export class ImplementFlow {
 
   /**
    * Merges the integration tip into the subtask's branch without committing, so the run resolves the
-   * conflicts and its commit concludes the merge. The tip becomes the subtask's base commit: the next
-   * review diffs against it (docs/decisions.md, P1.7). Harmless when the tip is already merged.
+   * conflicts and its commit concludes the merge. Harmless when the tip is already merged.
    */
   private async beginConflictMerge(): Promise<void> {
     const detail = this.deps.taskService.getTask(this.taskId);
@@ -262,10 +278,39 @@ export class ImplementFlow {
       this.worktree,
       detail.task.integrationBranch,
     );
+    this.mergingTip = commit;
     if (conflicts.length > 0 || this.conflicts.length === 0) {
       this.conflicts = conflicts.length > 0 ? conflicts : (this.input.conflictFix?.conflicts ?? []);
     }
-    await this.deps.taskService.updateSubtask(this.input.subtaskId, { baseCommit: commit });
+  }
+
+  /**
+   * Once the merge is committed, the merged tip becomes the subtask's base commit: the next review diffs
+   * against it (docs/decisions.md, P1.7). Not before: a merge dropped by a failed run would leave a base that
+   * is no ancestor of HEAD, and the review diff would show the integration's changes as reverted.
+   */
+  private async recordMergedBase(): Promise<void> {
+    const tip = this.mergingTip;
+    if (tip === undefined) return;
+    const base = await this.deps.workspace.mergeBase(tip, 'HEAD', { cwd: this.worktree });
+    if (base === tip) await this.deps.taskService.updateSubtask(this.input.subtaskId, { baseCommit: tip });
+  }
+
+  /**
+   * A conflict-fix run that left conflict markers is never committed: its changes are saved (which also
+   * ends the merge) and the run is retried once with the merge begun again; a second such run ends the flow.
+   */
+  private async unresolvedConflicts(runId: string, files: string[]): Promise<FlowEnd | undefined> {
+    this.deps.logger?.warn('conflict fix left conflict markers', {
+      subtaskId: this.input.subtaskId,
+      runId,
+      files,
+    });
+    const unsaved = await this.saveChanges(runId);
+    if (unsaved) return { kind: 'failed', reason: `workspace_dirty: ${unsaved}` };
+    if (this.unresolved !== undefined) return { kind: 'unresolved_conflicts', files };
+    this.unresolved = files;
+    return this.next(0);
   }
 
   /** Spec section 13: an unreadable status counts as a modification, the guard must not fail open. */

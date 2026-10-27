@@ -112,7 +112,8 @@ const checkLog = () => path.join(home, 'check.log');
 const check = (...files: string[]) => verify('check', checkLog(), ...files);
 
 type Scenario = string | object;
-type AgentSpec = { scenario: Scenario; maxConcurrent?: number };
+/** `stateful`: one prompt counter across the agent's processes, so `prompts[n]` is its n-th run. */
+type AgentSpec = { scenario: Scenario; maxConcurrent?: number; stateful?: string };
 
 let scenarioCount = 0;
 function scenarioFile(scenario: Scenario): string {
@@ -127,7 +128,10 @@ function mockAgent(spec: AgentSpec, roles: AgentRole[]) {
     transport: 'acp' as const,
     command: process.execPath,
     args: [MOCK_AGENT_MAIN],
-    env: { ORCHESTRA_MOCK_SCENARIO: scenarioFile(spec.scenario) },
+    env: {
+      ORCHESTRA_MOCK_SCENARIO: scenarioFile(spec.scenario),
+      ...(spec.stateful ? { ORCHESTRA_MOCK_STATE_FILE: path.join(home, `state-${spec.stateful}`) } : {}),
+    },
     roles,
     maxConcurrent: spec.maxConcurrent ?? 2,
   };
@@ -436,6 +440,94 @@ describe('merging and verification', () => {
 });
 
 describe('merge conflicts', () => {
+  const sharedReport = { status: 'done', summary: 'done', changedFiles: ['shared.txt'] };
+  /** S1 (alpha) merges first; S2 (beta) then conflicts, and beta's later runs do `fixSteps`. */
+  const conflictPair = (fixSteps: object[]) => ({
+    agents: {
+      alpha: { scenario: 'implement-shared-file' },
+      beta: {
+        scenario: {
+          prompts: [
+            [
+              { sleep: 1500 },
+              { writeFile: { path: 'shared.txt', content: 'written by {{subtaskKey}}\n', via: 'direct' } },
+              { result: sharedReport },
+            ],
+            fixSteps,
+          ],
+        },
+        stateful: 'beta',
+      },
+    },
+    plan: planOf([subtask('S1', { preferredAgent: 'alpha' }), subtask('S2', { preferredAgent: 'beta' })]),
+    maxParallelRuns: 2,
+  });
+
+  it.each([
+    [
+      'leaves conflict markers',
+      [
+        {
+          writeFile: {
+            path: 'shared.txt',
+            content: '<<<<<<< HEAD\nwritten by S2\n=======\nwritten by S1\n>>>>>>> int\n',
+            via: 'direct',
+          },
+        },
+        { result: sharedReport },
+      ],
+    ],
+    ['changes nothing', [{ result: sharedReport }]],
+  ])(
+    'never commits a conflict fix that %s: one retry, then blocked merge_conflict',
+    async (_name, fixSteps) => {
+      const h = start(conflictPair(fixSteps));
+      const task = await runTask(h);
+
+      const s2 = subtaskOf(task.id, 'S2');
+      expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+      expect(s2.state).toBe('blocked');
+      expect(
+        payloads(task.id, 'subtask.state_changed')
+          .filter((p) => p.subtaskId === s2.id)
+          .at(-1),
+      ).toMatchObject({
+        to: 'blocked',
+        reason: 'merge_conflict',
+        conflicts: ['shared.txt'],
+        unresolved: true,
+      });
+      const fixes = runsOf(task.id).filter((r) => r.kind === 'fix');
+      expect(fixes.map((r) => [r.subtaskId, r.state])).toEqual([
+        [s2.id, 'succeeded'],
+        [s2.id, 'succeeded'],
+      ]);
+      expect(promptOf(fixes[1]!.id)).toContain('left conflict markers in shared.txt');
+      // Nothing was committed: the branch holds only the implementation, no merge commit with markers.
+      expect(repo.git(['rev-list', '--parents', '-n', '1', s2.branch!]).split(' ')).toHaveLength(2);
+      expect(repo.git(['show', `${s2.branch}:shared.txt`])).toBe('written by S2');
+      expect(repo.git(['show', `refs/orchestra/stash/${fixes[0]!.id}:shared.txt`])).toContain('<<<<<<<');
+      expect(await h.workspace.mergeInProgress(s2.worktreePath!)).toBe(false);
+      expect(s2.baseCommit).toBe(task.baseCommit);
+      expect(taskOf(task.id).state).toBe('running');
+    },
+  );
+
+  it('keeps the base commit when the conflict fix fails and its merge is dropped', async () => {
+    const h = start(conflictPair([{ exit: 3 }]));
+    const task = await runTask(h);
+
+    const s2 = subtaskOf(task.id, 'S2');
+    expect(s2.state).toBe('failed');
+    expect(
+      runsOf(task.id)
+        .filter((r) => r.kind === 'fix')
+        .map((r) => r.state),
+    ).toEqual(['failed', 'failed']);
+    expect(s2.baseCommit).toBe(task.baseCommit);
+    expect(await h.workspace.mergeInProgress(s2.worktreePath!)).toBe(false);
+  });
+
   it('has the implementer resolve a conflict in a fix run, reviews again and merges', async () => {
     const h = start({
       agents: { alpha: { scenario: 'implement-shared-file' } },

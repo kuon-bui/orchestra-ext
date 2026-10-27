@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { GitCli, GitError } from './git.ts';
@@ -24,6 +24,7 @@ const IDENTITY_ARGS = [
 const BUSY_RE =
   /permission denied|resource busy|used by another process|directory not empty|failed to delete/i;
 const OID_RE = /^[0-9a-f]{40,64}$/;
+const CONFLICT_MARKER_RE = /^(?:<{7}|>{7}|\|{7})(?: |\r?$)/m;
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 /**
@@ -288,6 +289,44 @@ export class WorkspaceManager {
     return { commit, conflicts };
   }
 
+  /** True while a merge is in progress in the worktree (`MERGE_HEAD` exists). */
+  async mergeInProgress(worktree: string): Promise<boolean> {
+    const result = await this.git.run(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], {
+      cwd: worktree,
+      allowFail: true,
+    });
+    return result.code === 0;
+  }
+
+  /**
+   * The paths of a begun merge whose working-tree file still holds a conflict marker line (`<<<<<<< `,
+   * `>>>>>>> ` or the diff3 `||||||| `), among `paths` and the paths the index still lists as unmerged. A lone
+   * `=======` line is not counted: it is also a legitimate line (a Markdown heading underline).
+   */
+  async unresolvedConflicts(worktree: string, paths: readonly string[]): Promise<string[]> {
+    const { stdout } = await this.git.run(['diff', '--name-only', '-z', '--diff-filter=U'], {
+      cwd: worktree,
+    });
+    const candidates = [...new Set([...paths, ...splitNul(stdout)])];
+    return candidates.filter((p) => {
+      const file = path.join(worktree, p);
+      if (!isStrictlyInside(worktree, file) || !existsSync(file) || !statSync(file).isFile()) return false;
+      return CONFLICT_MARKER_RE.test(readFileSync(file, 'utf8'));
+    });
+  }
+
+  /** Ends a merge left in progress, putting the worktree back to HEAD. No-op without one. */
+  private async abortLeftoverMerge(worktree: string): Promise<void> {
+    if (!(await this.mergeInProgress(worktree))) return;
+    await this.git.run(['merge', '--abort'], { cwd: worktree, allowFail: true });
+    if (await this.mergeInProgress(worktree)) {
+      await this.git.run(['reset', '-q', '--merge'], { cwd: worktree, allowFail: true });
+    }
+    if (await this.mergeInProgress(worktree)) {
+      await this.git.run(['reset', '-q', '--hard', 'HEAD'], { cwd: worktree });
+    }
+  }
+
   async readFileAtRef(ref: string, filePath: string): Promise<string> {
     const { stdout } = await this.git.run(['show', `${ref}:${filePath.replaceAll('\\', '/')}`]);
     return stdout;
@@ -333,7 +372,11 @@ export class WorkspaceManager {
       await this.git.run(['read-tree', 'HEAD'], withIndex);
       await this.git.run(['add', '-A'], withIndex);
       const tree = await this.git.text(['write-tree'], withIndex);
-      if (tree === (await this.git.text(['rev-parse', 'HEAD^{tree}'], { cwd: worktree }))) return null;
+      if (tree === (await this.git.text(['rev-parse', 'HEAD^{tree}'], { cwd: worktree }))) {
+        // Nothing to keep, but a merge begun for the run must not outlive it (the reset below would end it).
+        await this.abortLeftoverMerge(worktree);
+        return null;
+      }
       const commit = await this.git.text(
         [...IDENTITY_ARGS, 'commit-tree', tree, '-p', 'HEAD', '-m', message],
         { cwd: worktree },

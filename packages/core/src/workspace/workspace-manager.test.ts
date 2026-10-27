@@ -370,6 +370,49 @@ describe('merging', () => {
     expect(await wm.commitAll(dir, 'nothing')).toBeNull();
   });
 
+  it('reports the conflicted paths that still hold conflict markers', async () => {
+    const integration = await branchWith('int', 'a.txt', 'one\n');
+    const dir = await worktree('k1');
+    write(dir, 'a.txt', 'two\n');
+    await wm.commitAll(dir, 'work k1');
+    await wm.beginMerge(dir, integration);
+    expect(await wm.mergeInProgress(dir)).toBe(true);
+
+    // Untouched: the markers git wrote are still there (and a.txt is still unmerged in the index).
+    expect(await wm.unresolvedConflicts(dir, [])).toEqual(['a.txt']);
+    write(dir, 'a.txt', '<<<<<<< HEAD\r\ntwo\r\n=======\r\none\r\n>>>>>>> int\r\n');
+    expect(await wm.unresolvedConflicts(dir, ['a.txt'])).toEqual(['a.txt']);
+    write(dir, 'a.txt', 'one\n=======\ntwo\n');
+    expect(await wm.unresolvedConflicts(dir, ['a.txt'])).toEqual([]);
+  });
+
+  it('saveUncommitted ends a merge left in progress even when there is nothing to save', async () => {
+    const integration = await branchWith('int', 'a.txt', 'one\n');
+    const dir = await worktree('k1');
+    write(dir, 'a.txt', 'two\n');
+    await wm.commitAll(dir, 'work k1');
+    const head = repo.git(['rev-parse', 'HEAD'], dir);
+    await wm.beginMerge(dir, integration);
+    write(dir, 'a.txt', 'two\n');
+
+    expect(await wm.saveUncommitted(dir, 'refs/orchestra/stash/r1', 'nothing')).toBeNull();
+    expect(await wm.mergeInProgress(dir)).toBe(false);
+    expect(repo.git(['rev-parse', 'HEAD'], dir)).toBe(head);
+    expect(repo.git(['status', '--porcelain'], dir)).toBe('');
+    expect((await wm.beginMerge(dir, integration)).conflicts).toEqual(['a.txt']);
+  });
+
+  it('saveUncommitted keeps the markers of a begun merge and ends the merge', async () => {
+    const integration = await branchWith('int', 'a.txt', 'one\n');
+    const dir = await worktree('k1');
+    write(dir, 'a.txt', 'two\n');
+    await wm.commitAll(dir, 'work k1');
+    await wm.beginMerge(dir, integration);
+    const saved = await wm.saveUncommitted(dir, 'refs/orchestra/stash/r2', 'markers');
+    expect(repo.git(['show', `${saved}:a.txt`])).toContain('<<<<<<<');
+    expect(await wm.mergeInProgress(dir)).toBe(false);
+  });
+
   it('beginMerge of a ref that merges cleanly reports no conflicts', async () => {
     const integration = await branchWith('int', 'c.txt', 'c\n');
     const dir = await worktree('k1');

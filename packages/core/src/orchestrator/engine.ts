@@ -567,6 +567,14 @@ export class Engine {
         await this.failTask(taskId, MAIN_REPO_MODIFIED);
         await settle('failed', MAIN_REPO_MODIFIED);
         return;
+      case 'unresolved_conflicts':
+        // The bound of conflict fixes: the user decides how the conflict is resolved.
+        await this.settleSubtask(subtaskId, 'blocked', MERGE_CONFLICT_REASON, {
+          ...payload,
+          conflicts: end.files,
+          unresolved: true,
+        });
+        return;
     }
   }
 
