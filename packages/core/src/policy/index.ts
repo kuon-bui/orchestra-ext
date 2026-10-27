@@ -18,4 +18,5 @@ export type {
   PolicyRules,
   RunPermissionContext,
   Verdict,
+  VerifyDecisionInput,
 } from './permission-broker.ts';

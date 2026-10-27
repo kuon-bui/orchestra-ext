@@ -135,10 +135,27 @@ export type RunPermissionContext = {
   signal?: AbortSignal;
 };
 
+export type VerifyDecisionInput = {
+  taskId: string;
+  /** The command line as configured (run through a shell). */
+  command: string;
+  /** Where the config or the approved plan listed it. */
+  source: 'config' | 'plan';
+  /** Patterns of the current config, checked on top of the broker's own deny list. */
+  denyCommands?: readonly string[];
+};
+
 export type PermissionBroker = {
   hooksFor(
     ctx: RunPermissionContext,
   ): Pick<SessionHooks, 'onPermission' | 'onFsRead' | 'onFsWrite' | 'onTerminal'>;
+  /**
+   * Spec section 8, step "Tích hợp": a verify command was approved with the config or the plan, so the policy
+   * decides it alone and nobody is asked. It is denied when it matches a deny list, else allowed. The decision
+   * is published as `permission.resolved` (`decidedBy: 'policy'`, `tool: 'verify'`); it has no
+   * `permission_requests` row, those belong to a run.
+   */
+  decideVerify(input: VerifyDecisionInput): 'allow' | 'deny';
 };
 
 type Decided = NonNullable<PermissionRequestRecord['decision']>;
@@ -351,7 +368,33 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
     return answerWith(pick(['reject_once', 'reject_always']));
   }
 
+  function decideVerify(input: VerifyDecisionInput): 'allow' | 'deny' {
+    const command = normalizeCommandLine(input.command);
+    const patterns = [...(rules.denyCommands ?? DEFAULT_DENY_COMMANDS), ...(input.denyCommands ?? [])];
+    const denied = patterns.some((p) => matchesCommand(p, command));
+    const decision: Decided = denied ? 'reject' : 'allow_once';
+    const reason = denied ? 'deny_list' : `approved_${input.source}`;
+    const now = clock.now();
+    publisher.transact((append) => {
+      append({
+        taskId: input.taskId,
+        type: 'permission.resolved',
+        ts: now,
+        payload: {
+          requestId: newId(),
+          tool: 'verify',
+          detail: { command: input.command, source: input.source },
+          decision,
+          decidedBy: 'policy',
+          reason,
+        },
+      });
+    });
+    return denied ? 'deny' : 'allow';
+  }
+
   return {
+    decideVerify,
     hooksFor(ctx) {
       const signal = ctx.signal ?? new AbortController().signal;
       return {
