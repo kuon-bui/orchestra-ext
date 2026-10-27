@@ -38,7 +38,8 @@ export const SUBTASK_TRANSITIONS: Record<SubtaskState, SubtaskState[]> = {
   pending: ['ready', ...ABORT_SUBTASK],
   // `blocked` here is "no healthy agent left" (spec §13, reason `no_agent`).
   ready: ['in_progress', 'blocked', ...ABORT_SUBTASK],
-  in_progress: ['in_review', 'ready', ...ABORT_SUBTASK],
+  // `blocked`: the agent could not start and no other healthy implementer is left (spec §13).
+  in_progress: ['in_review', 'ready', 'blocked', ...ABORT_SUBTASK],
   in_review: ['approved', 'changes_requested', 'blocked', ...ABORT_SUBTASK],
   changes_requested: ['in_progress', ...ABORT_SUBTASK],
   approved: ['merged', 'in_progress', ...ABORT_SUBTASK],

@@ -2,7 +2,8 @@ import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { AgentEvent, RunState } from '@orchestra/protocol';
 import { AgentCrashedError, RunTimeoutError } from '../agents/errors.ts';
 
-export type RunErrorKind = 'timeout' | 'crash' | 'auth' | 'other';
+/** `unavailable`: the session could not be started (not installed, spawn failed, ...), login aside. */
+export type RunErrorKind = 'timeout' | 'crash' | 'auth' | 'unavailable' | 'other';
 
 export type RunOutcome = {
   state: RunState;
@@ -51,15 +52,13 @@ export function classifyRunEnd({ done, error, partialText }: RunEnd): RunOutcome
     };
   }
   if (error !== undefined) {
-    const auth =
-      error instanceof OrchestraError &&
-      error.code === ErrorCodes.AgentUnavailable &&
-      error.message === 'not_authenticated';
+    const unavailable = error instanceof OrchestraError && error.code === ErrorCodes.AgentUnavailable;
+    const auth = unavailable && error.message === 'not_authenticated';
     return {
       ...base,
       state: 'failed',
       error: {
-        kind: auth ? 'auth' : 'other',
+        kind: auth ? 'auth' : unavailable ? 'unavailable' : 'other',
         message: errorMessage(error),
         detail: error instanceof OrchestraError ? error.data : undefined,
       },

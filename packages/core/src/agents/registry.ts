@@ -214,6 +214,24 @@ export class AgentRegistry {
     await Promise.all(ids.filter((id) => this.configs.has(id)).map((id) => this.probe(id)));
   }
 
+  /**
+   * Records that a session of the agent could not be started (spec section 13: not installed, spawn
+   * failed): it is cached as not ready, so selection skips it, and `agent.health_changed` is published
+   * when that is news. The next `refreshHealth` (or config change) replaces it with a real probe.
+   */
+  markUnavailable(id: string, detail: string): void {
+    const config = this.configs.get(id);
+    if (!config) return;
+    const previous = this.cachedHealth(id);
+    this.store(id, {
+      ready: false,
+      installed: previous?.installed ?? false,
+      authenticated: previous?.authenticated ?? 'unknown',
+      detail,
+      ...(config.hint ? { hint: config.hint } : {}),
+    });
+  }
+
   /** Reserves a slot for a run of `id`; false when the agent is at its `maxConcurrent` (nothing reserved). */
   acquire(id: string): boolean {
     const config = this.configs.get(id);

@@ -38,6 +38,7 @@ const ALLOWED_SUBTASK: [SubtaskState, SubtaskState][] = [
   ['ready', 'blocked'],
   ['in_progress', 'in_review'],
   ['in_progress', 'ready'],
+  ['in_progress', 'blocked'],
   ['in_review', 'approved'],
   ['in_review', 'changes_requested'],
   ['in_review', 'blocked'],

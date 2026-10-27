@@ -134,6 +134,30 @@ describe('agent.health_changed', () => {
     expect(emitted).toHaveLength(1);
   });
 
+  it('markUnavailable caches the agent as not ready and publishes the change until a probe says otherwise', async () => {
+    const { registry, calls } = probed([cfg('a', { hint: 'install a' })]);
+    await registry.ensureHealth();
+    registry.markUnavailable('a', 'command_not_found');
+    expect(registry.healthState('a')).toBe('unhealthy');
+    expect(registry.cachedHealth('a')).toMatchObject({
+      ready: false,
+      detail: 'command_not_found',
+      hint: 'install a',
+    });
+    expect(stored()).toHaveLength(1);
+    expect(stored()[0]?.payload).toMatchObject({ agentId: 'a', health: { ready: false } });
+
+    registry.markUnavailable('a', 'command_not_found'); // no news
+    await registry.ensureHealth(); // served from the cache, no probe
+    expect(stored()).toHaveLength(1);
+    expect(calls).toEqual(['a']);
+
+    await registry.refreshHealth(['a']);
+    expect(registry.isHealthy('a')).toBe(true);
+    expect(stored()).toHaveLength(2);
+    registry.markUnavailable('ghost', 'x'); // unknown agents are ignored
+  });
+
   it('works without a publisher', async () => {
     const { registry, answers } = probed([cfg('a')], false);
     await registry.refreshHealth();
