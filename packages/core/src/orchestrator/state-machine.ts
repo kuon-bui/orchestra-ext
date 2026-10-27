@@ -36,7 +36,8 @@ export const TASK_TRANSITIONS: Record<TaskState, TaskState[]> = {
 
 export const SUBTASK_TRANSITIONS: Record<SubtaskState, SubtaskState[]> = {
   pending: ['ready', ...ABORT_SUBTASK],
-  ready: ['in_progress', ...ABORT_SUBTASK],
+  // `blocked` here is "no healthy agent left" (spec §13, reason `no_agent`).
+  ready: ['in_progress', 'blocked', ...ABORT_SUBTASK],
   in_progress: ['in_review', 'ready', ...ABORT_SUBTASK],
   in_review: ['approved', 'changes_requested', 'blocked', ...ABORT_SUBTASK],
   changes_requested: ['in_progress', ...ABORT_SUBTASK],

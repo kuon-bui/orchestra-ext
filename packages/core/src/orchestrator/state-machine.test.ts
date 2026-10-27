@@ -35,6 +35,7 @@ const ALLOWED_TASK: [TaskState, TaskState][] = [
 const ALLOWED_SUBTASK: [SubtaskState, SubtaskState][] = [
   ['pending', 'ready'],
   ['ready', 'in_progress'],
+  ['ready', 'blocked'],
   ['in_progress', 'in_review'],
   ['in_progress', 'ready'],
   ['in_review', 'approved'],

@@ -1,13 +1,17 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AgentRole, HealthStatus } from '@orchestra/protocol';
+import type { AgentInfo, AgentRole, HealthStatus } from '@orchestra/protocol';
+import type { EventPublisher } from '../store/event-publisher.ts';
+import { systemClock } from '../util/clock.ts';
+import type { Clock } from '../util/clock.ts';
 import { which } from '../util/which.ts';
 import { AcpAdapter } from './acp/acp-adapter.ts';
 import type { AgentAdapter } from './types.ts';
 
 export type AgentConfig = {
   id: string;
-  transport: 'acp';
+  /** `headless` agents are listed but never ready until P3. */
+  transport: 'acp' | 'headless';
   /** Executable name (resolved on PATH) or absolute path. */
   command: string;
   args?: string[];
@@ -56,21 +60,60 @@ export function builtinAgents(packageDir: string = CORE_PACKAGE_DIR): AgentConfi
 
 export type AgentRegistryOptions = {
   healthTimeoutMs?: number;
+  /** Makes `agent.health_changed` durable (appended in a transaction, emitted after commit). */
+  publisher?: EventPublisher;
+  clock?: Pick<Clock, 'now'>;
+  /** Replaces the real adapter probe (tests must never spawn real agents for health). */
+  probe?: (config: AgentConfig) => Promise<HealthStatus>;
 };
 
-/** The configured agents and their adapters. Config loading arrives with the config module. */
+type HealthEntry = {
+  health: HealthStatus;
+  /** Config changed since the probe: not served as current, kept only to detect a change on re-probe. */
+  stale: boolean;
+};
+
+const HEADLESS_UNSUPPORTED: HealthStatus = {
+  ready: false,
+  installed: false,
+  authenticated: 'unknown',
+  detail: 'headless agents are unsupported until P3',
+  hint: 'Configure the agent with transport "acp".',
+};
+
+// Fields that decide whether the cached health still describes the agent (roles and capacity do not).
+const launchKey = (c: AgentConfig): string =>
+  JSON.stringify([c.transport, c.command, c.args, c.env, c.hint, c.untrusted === true]);
+
+const sameHealth = (a: HealthStatus, b: HealthStatus): boolean =>
+  a.ready === b.ready && a.detail === b.detail && a.hint === b.hint;
+
+/**
+ * The configured agents, their adapters, a health cache and the per-agent active-run counters.
+ *
+ * Health is probed once per agent on first use (`ensureHealth`) and then served from the cache until
+ * `refreshHealth` or a config change; selection code reads `isHealthy` and never probes by itself.
+ */
 export class AgentRegistry {
   private readonly configs = new Map<string, AgentConfig>();
   private readonly adapterMap = new Map<string, AgentAdapter>();
   private readonly healthTimeoutMs: number;
+  private readonly publisher?: EventPublisher;
+  private readonly clock: Pick<Clock, 'now'>;
+  private readonly probeOverride?: AgentRegistryOptions['probe'];
+  private readonly entries = new Map<string, HealthEntry>();
+  private readonly probing = new Map<string, Promise<HealthStatus>>();
+  /** Bumped when an agent's config changes so a probe of the old config cannot fill the cache. */
+  private readonly generations = new Map<string, number>();
+  private readonly active = new Map<string, number>();
 
   constructor(configs: AgentConfig[], options: AgentRegistryOptions = {}) {
     this.healthTimeoutMs = options.healthTimeoutMs ?? HEALTH_TIMEOUT_MS;
-    for (const config of configs) {
-      if (this.configs.has(config.id)) throw new Error(`duplicate agent id: ${config.id}`);
-      this.configs.set(config.id, config);
-      this.adapterMap.set(config.id, this.adapterFor(config));
-    }
+    this.publisher = options.publisher;
+    this.clock = options.clock ?? systemClock;
+    this.probeOverride = options.probe;
+    assertUniqueIds(configs);
+    for (const config of configs) this.install(config);
   }
 
   ids(): string[] {
@@ -81,14 +124,107 @@ export class AgentRegistry {
     return this.configs.get(id);
   }
 
-  /** The adapters by agent id, in the shape `RunManager` takes. */
+  /**
+   * The adapters by agent id, in the shape `RunManager` takes. The map is live: `update` changes it in
+   * place, so a holder sees added, removed and replaced adapters (sessions already open keep theirs).
+   */
   adapters(): Map<string, AgentAdapter> {
     return this.adapterMap;
   }
 
   /**
+   * Applies a new agent list (config reload): adds, removes and replaces agents. Counters of running
+   * sessions are untouched. An agent whose launch settings changed loses its cached health.
+   */
+  update(configs: AgentConfig[]): void {
+    assertUniqueIds(configs);
+    const next = new Set(configs.map((c) => c.id));
+    for (const id of this.ids()) {
+      if (next.has(id)) continue;
+      this.configs.delete(id);
+      this.adapterMap.delete(id);
+      this.entries.delete(id);
+      this.probing.delete(id);
+      this.bump(id);
+    }
+    for (const config of configs) {
+      const previous = this.configs.get(config.id);
+      if (!previous) {
+        this.install(config);
+        continue;
+      }
+      this.configs.set(config.id, config);
+      if (launchKey(previous) === launchKey(config)) continue;
+      this.adapterMap.delete(config.id);
+      const adapter = this.adapterFor(config);
+      if (adapter) this.adapterMap.set(config.id, adapter);
+      const entry = this.entries.get(config.id);
+      if (entry) entry.stale = true;
+      this.probing.delete(config.id);
+      this.bump(config.id);
+    }
+  }
+
+  /** Cached health, or undefined when it was never probed or the agent's config changed since. */
+  cachedHealth(id: string): HealthStatus | undefined {
+    const entry = this.entries.get(id);
+    return entry && !entry.stale ? entry.health : undefined;
+  }
+
+  /** Healthy means a ready cached probe and a trusted configuration. Never probes. */
+  isHealthy(id: string): boolean {
+    const config = this.configs.get(id);
+    if (!config || config.untrusted) return false;
+    return this.cachedHealth(id)?.ready === true;
+  }
+
+  /** Probes the given agents (default: all) that have no current cached health; others are not touched. */
+  async ensureHealth(ids: string[] = this.ids()): Promise<void> {
+    const missing = ids.filter((id) => this.configs.has(id) && !this.cachedHealth(id));
+    await Promise.all(missing.map((id) => this.probe(id)));
+  }
+
+  /** Probes the given agents (default: all) again and publishes `agent.health_changed` for any change. */
+  async refreshHealth(ids: string[] = this.ids()): Promise<void> {
+    await Promise.all(ids.filter((id) => this.configs.has(id)).map((id) => this.probe(id)));
+  }
+
+  /** Reserves a slot for a run of `id`; false when the agent is at its `maxConcurrent` (nothing reserved). */
+  acquire(id: string): boolean {
+    const config = this.configs.get(id);
+    if (!config || this.activeRuns(id) >= config.maxConcurrent) return false;
+    this.active.set(id, this.activeRuns(id) + 1);
+    return true;
+  }
+
+  /** Gives back a slot taken by `acquire`. Whoever acquired it releases it when the run is over. */
+  release(id: string): void {
+    const count = this.activeRuns(id);
+    if (count <= 1) this.active.delete(id);
+    else this.active.set(id, count - 1);
+  }
+
+  activeRuns(id: string): number {
+    return this.active.get(id) ?? 0;
+  }
+
+  /** For `agents.list`: probes agents never probed, then reports the cached health. */
+  async listAgents(): Promise<AgentInfo[]> {
+    await this.ensureHealth();
+    return [...this.configs.values()].map((config) => {
+      const health = this.cachedHealth(config.id) ?? HEADLESS_UNSUPPORTED;
+      const info: AgentInfo = { id: config.id, transport: config.transport, roles: config.roles, health };
+      const adapter = this.adapterMap.get(config.id);
+      if (adapter) info.capabilities = adapter.capabilities;
+      if (health.version) info.version = health.version;
+      return info;
+    });
+  }
+
+  /**
    * Spawns the agent, sends `initialize`, kills it. Never calls `authenticate`, so login problems only
-   * show up when a session is opened (`authenticated` stays `'unknown'`).
+   * show up when a session is opened (`authenticated` stays `'unknown'`). Does not touch the cache; use
+   * `refreshHealth` for that.
    */
   async healthCheck(id: string): Promise<HealthStatus> {
     const config = this.configs.get(id);
@@ -110,14 +246,59 @@ export class AgentRegistry {
         hint: 'run `orchestra trust`',
       };
     }
+    if (config.transport !== 'acp') return HEADLESS_UNSUPPORTED;
+    if (this.probeOverride) return this.probeOverride(config);
     // A dedicated adapter so the short startup bound does not apply to real sessions.
-    const probe = this.adapterFor(config, this.healthTimeoutMs);
+    const probe = this.adapterFor(config, this.healthTimeoutMs) as AcpAdapter;
     const status = await probe.healthCheck();
     if (!status.ready && status.installed && config.hint) return { ...status, hint: config.hint };
     return status;
   }
 
-  private adapterFor(config: AgentConfig, startupTimeoutMs?: number): AcpAdapter {
+  private install(config: AgentConfig): void {
+    this.configs.set(config.id, config);
+    const adapter = this.adapterFor(config);
+    if (adapter) this.adapterMap.set(config.id, adapter);
+  }
+
+  private bump(id: string): void {
+    this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
+  }
+
+  /** One probe per agent at a time; the result is cached only if the agent's config did not change meanwhile. */
+  private probe(id: string): Promise<HealthStatus> {
+    const running = this.probing.get(id);
+    if (running) return running;
+    const generation = this.generations.get(id) ?? 0;
+    const run = this.healthCheck(id)
+      .then((health) => {
+        if ((this.generations.get(id) ?? 0) === generation && this.configs.has(id)) this.store(id, health);
+        return health;
+      })
+      .finally(() => {
+        if (this.probing.get(id) === run) this.probing.delete(id);
+      });
+    this.probing.set(id, run);
+    return run;
+  }
+
+  /** Caches the probe and publishes `agent.health_changed` when it differs from what was known before. */
+  private store(id: string, health: HealthStatus): void {
+    const previous = this.entries.get(id)?.health;
+    this.entries.set(id, { health, stale: false });
+    if (!previous || sameHealth(previous, health)) return;
+    this.publisher?.transact((append) => {
+      append({
+        taskId: null,
+        type: 'agent.health_changed',
+        ts: this.clock.now(),
+        payload: { agentId: id, health },
+      });
+    });
+  }
+
+  private adapterFor(config: AgentConfig, startupTimeoutMs?: number): AcpAdapter | undefined {
+    if (config.transport !== 'acp') return undefined;
     return new AcpAdapter({
       id: config.id,
       command: config.command,
@@ -125,5 +306,13 @@ export class AgentRegistry {
       env: config.env,
       startupTimeoutMs,
     });
+  }
+}
+
+function assertUniqueIds(configs: AgentConfig[]): void {
+  const seen = new Set<string>();
+  for (const config of configs) {
+    if (seen.has(config.id)) throw new Error(`duplicate agent id: ${config.id}`);
+    seen.add(config.id);
   }
 }

@@ -39,10 +39,7 @@ export function deepMerge<T extends Record<string, unknown>>(target: T, source: 
       typeof targetVal === 'object' &&
       !Array.isArray(targetVal)
     ) {
-      output[key] = deepMerge(
-        targetVal as Record<string, unknown>,
-        sourceVal as Record<string, unknown>,
-      );
+      output[key] = deepMerge(targetVal as Record<string, unknown>, sourceVal as Record<string, unknown>);
     } else if (Array.isArray(sourceVal)) {
       output[key] = [...sourceVal];
     } else {
@@ -144,7 +141,8 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
 }
 
 /**
- * Builds AgentConfig array for AgentRegistry from LoadedConfig.
+ * Builds AgentConfig array for AgentRegistry from LoadedConfig (headless agents included: the registry
+ * lists them as not ready).
  * Sets untrusted: true for agents listed in loaded.untrustedAgents
  * without mutating the underlying loaded.config.
  */
@@ -154,20 +152,20 @@ export function buildRegistryAgentConfigs(loaded: LoadedConfig): AgentConfig[] {
   const builtins = builtinAgents();
 
   for (const [id, agent] of Object.entries(loaded.config.agents ?? {})) {
-    if (agent.transport === 'acp') {
-      const builtin = builtins.find((b) => b.id === id);
-      result.push({
-        id,
-        transport: 'acp',
-        command: agent.command,
-        args: agent.args,
-        env: agent.env,
-        roles: (agent.roles as AgentRole[]) ?? ['implementer'],
-        maxConcurrent: agent.maxConcurrent ?? 1,
-        hint: builtin?.hint,
-        untrusted: untrustedSet.has(id),
-      });
-    }
+    const builtin = builtins.find((b) => b.id === id);
+    // The default config names the adapter bare; the pinned copy shipped with core wins (spec §5).
+    const isDefaultCommand = agent.command === DEFAULT_CONFIG.agents?.[id]?.command;
+    result.push({
+      id,
+      transport: agent.transport,
+      command: builtin && isDefaultCommand ? builtin.command : agent.command,
+      args: agent.args,
+      env: agent.env,
+      roles: (agent.roles as AgentRole[]) ?? ['implementer'],
+      maxConcurrent: agent.maxConcurrent ?? 1,
+      hint: builtin?.hint,
+      untrusted: untrustedSet.has(id),
+    });
   }
   return result;
 }

@@ -1,0 +1,538 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { AgentRole, ConfigV1, CoreEvent, HealthStatus, PlanV1, SubtaskState } from '@orchestra/protocol';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createTempRepo } from '../../test/helpers/temp-repo.ts';
+import type { TempRepo } from '../../test/helpers/temp-repo.ts';
+import { AgentRegistry } from '../agents/registry.ts';
+import type { AgentConfig } from '../agents/registry.ts';
+import { DEFAULT_CONFIG } from '../config/defaults.ts';
+import { openStore } from '../store/index.ts';
+import type { Store } from '../store/index.ts';
+import { systemClock } from '../util/clock.ts';
+import { createEventBus } from '../util/event-bus.ts';
+import { newId } from '../util/ids.ts';
+import { repoDataDir } from '../util/paths.ts';
+import { WorkspaceManager } from '../workspace/workspace-manager.ts';
+import { Scheduler, providerOf } from './scheduler.ts';
+import type { StartSubtask } from './scheduler.ts';
+import { TaskService } from './task-service.ts';
+
+let home: string;
+let savedHome: string | undefined;
+let repo: TempRepo;
+let store: Store;
+let service: TaskService;
+let emitted: CoreEvent[];
+
+beforeEach(() => {
+  home = mkdtempSync(path.join(os.tmpdir(), 'orchestra-sched-'));
+  savedHome = process.env.ORCHESTRA_HOME;
+  process.env.ORCHESTRA_HOME = path.join(home, 'home');
+  repo = createTempRepo();
+  store = openStore(repo.path);
+  const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+  emitted = [];
+  const bus = createEventBus();
+  bus.on('*', (e) => emitted.push(e));
+  service = new TaskService({ store, bus, clock: systemClock, workspace });
+});
+
+afterEach(() => {
+  store.close();
+  repo.cleanup();
+  if (savedHome === undefined) delete process.env.ORCHESTRA_HOME;
+  else process.env.ORCHESTRA_HOME = savedHome;
+  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+const agent = (id: string, roles: AgentRole[], maxConcurrent = 2): AgentConfig => ({
+  id,
+  transport: 'acp',
+  command: 'never-spawned',
+  roles,
+  maxConcurrent,
+});
+
+const config = (over: Partial<NonNullable<ConfigV1['orchestration']>> = {}, roles: ConfigV1['roles'] = {}) =>
+  ({
+    ...DEFAULT_CONFIG,
+    roles: { planner: 'claude', implementers: ['codex', 'claude'], reviewers: ['claude', 'codex'], ...roles },
+    orchestration: { ...DEFAULT_CONFIG.orchestration, ...over },
+  }) satisfies ConfigV1;
+
+type World = {
+  registry: AgentRegistry;
+  scheduler: Scheduler;
+  health: Map<string, boolean>;
+  probes: string[];
+  started: { subtaskId: string; agentId: string }[];
+  startSubtask: StartSubtask;
+};
+
+/** Health comes from `health` (default: ready); real adapters are never probed. */
+function world(
+  opts: {
+    agents?: AgentConfig[];
+    cfg?: ConfigV1;
+    start?: (subtaskId: string, agentId: string) => Promise<void>;
+  } = {},
+): World {
+  const agents = opts.agents ?? [
+    agent('claude', ['planner', 'implementer', 'reviewer']),
+    agent('codex', ['implementer', 'reviewer']),
+  ];
+  const health = new Map<string, boolean>();
+  const probes: string[] = [];
+  const registry = new AgentRegistry(agents, {
+    probe: async (c): Promise<HealthStatus> => {
+      probes.push(c.id);
+      const ready = health.get(c.id) ?? true;
+      return { ready, installed: ready, authenticated: 'unknown' };
+    },
+  });
+  const started: World['started'] = [];
+  const startSubtask: StartSubtask = async (subtaskId, agentId) => {
+    await opts.start?.(subtaskId, agentId);
+    await service.transitionSubtask(subtaskId, 'in_progress');
+    const sub = store.subtasks.get(subtaskId)!;
+    store.runs.insert({
+      id: newId(),
+      taskId: sub.taskId,
+      subtaskId,
+      kind: 'implement',
+      agentId,
+      state: 'running',
+    });
+    started.push({ subtaskId, agentId });
+  };
+  const scheduler = new Scheduler({
+    taskService: service,
+    registry,
+    config: opts.cfg ?? config(),
+    startSubtask,
+  });
+  return { registry, scheduler, health, probes, started, startSubtask };
+}
+
+const spec = (key: string, dependsOn: string[] = [], over: Record<string, unknown> = {}) => ({
+  key,
+  title: `Subtask ${key}`,
+  description: `Do ${key}`,
+  paths: [`src/${key}`],
+  acceptance: ['it works'],
+  dependsOn,
+  ...over,
+});
+
+async function runningTask(plan: PlanV1) {
+  const task = await service.createTask({ title: 't', description: 'd', mode: 'step' });
+  await service.transitionTask(task.id, 'planning');
+  await service.savePlan(task.id, plan, 'planner');
+  await service.transitionTask(task.id, 'awaiting_plan_approval');
+  await service.approvePlan(task.id, 1);
+  const byKey = () => new Map(service.getTask(task.id).subtasks.map((s) => [s.key, s]));
+  return {
+    id: task.id,
+    sub: (key: string) => byKey().get(key)!.id,
+    state: (key: string): SubtaskState => byKey().get(key)!.state,
+  };
+}
+
+const roots = (...keys: string[]): PlanV1 => ({ summary: 's', subtasks: keys.map((k) => spec(k)) });
+
+/** Ends the run of a subtask as the run-completion path would: run finished, slot released. */
+function finishRun(w: World, subtaskId: string): void {
+  const run = store.runs
+    .listByTask(store.subtasks.get(subtaskId)!.taskId)
+    .find((r) => r.subtaskId === subtaskId)!;
+  store.runs.update(run.id, { state: 'succeeded' });
+  w.registry.release(run.agentId);
+}
+
+const startedKeys = (w: World) => w.started.map((s) => store.subtasks.get(s.subtaskId)!.key);
+
+describe('ordering', () => {
+  it('starts roots in plan order and a dependent only after its dependencies are merged', async () => {
+    const w = world();
+    const task = await runningTask({
+      summary: 's',
+      subtasks: [spec('S3', ['S1', 'S2']), spec('S2'), spec('S1')],
+    });
+    await w.scheduler.tick(task.id);
+    expect(startedKeys(w)).toEqual(['S2', 'S1']);
+    expect(task.state('S3')).toBe('pending');
+
+    for (const key of ['S1', 'S2']) {
+      finishRun(w, task.sub(key));
+      for (const to of ['in_review', 'approved', 'merged'] as const)
+        await service.transitionSubtask(task.sub(key), to);
+    }
+    await service.markDependentsReady(task.id);
+    await w.scheduler.tick(task.id);
+    expect(startedKeys(w)).toEqual(['S2', 'S1', 'S3']);
+  });
+
+  it('does nothing when no subtask is ready', async () => {
+    const w = world();
+    const task = await runningTask(roots('S1'));
+    await w.scheduler.tick(task.id);
+    await w.scheduler.tick(task.id);
+    expect(w.started).toHaveLength(1);
+  });
+});
+
+describe('concurrency limits', () => {
+  it('never exceeds maxParallelRuns of the task, counted from stored runs', async () => {
+    const w = world({ cfg: config({ maxParallelRuns: 2 }) });
+    const task = await runningTask(roots('S1', 'S2', 'S3', 'S4'));
+    await w.scheduler.tick(task.id);
+    expect(startedKeys(w)).toEqual(['S1', 'S2']);
+
+    finishRun(w, task.sub('S1'));
+    await w.scheduler.tick(task.id);
+    expect(startedKeys(w)).toEqual(['S1', 'S2', 'S3']);
+  });
+
+  it('counts queued and starting runs, and ignores runs of other tasks', async () => {
+    const w = world({ cfg: config({ maxParallelRuns: 2 }) });
+    const task = await runningTask(roots('S1', 'S2', 'S3'));
+    const other = await runningTask(roots('S9'));
+    const insert = (taskId: string, state: 'queued' | 'starting' | 'running') =>
+      store.runs.insert({ id: newId(), taskId, kind: 'implement', agentId: 'codex', state });
+    insert(task.id, 'queued');
+    insert(other.id, 'running');
+    await w.scheduler.tick(task.id);
+    expect(startedKeys(w)).toEqual(['S1']);
+    insert(task.id, 'starting');
+    await w.scheduler.tick(task.id);
+    expect(startedKeys(w)).toEqual(['S1']);
+  });
+
+  it("respects each agent's maxConcurrent and waits, leaving the subtask ready", async () => {
+    const w = world({
+      agents: [agent('claude', ['implementer'], 1), agent('codex', ['implementer'], 1)],
+      cfg: config({ maxParallelRuns: 5 }),
+    });
+    const task = await runningTask(roots('S1', 'S2', 'S3'));
+    await w.scheduler.tick(task.id);
+    expect(w.started.map((s) => s.agentId).sort()).toEqual(['claude', 'codex']);
+    expect(task.state('S3')).toBe('ready');
+
+    finishRun(w, task.sub('S1'));
+    await w.scheduler.tick(task.id);
+    expect(startedKeys(w)).toEqual(['S1', 'S2', 'S3']);
+    expect(w.registry.activeRuns(w.started[0]!.agentId)).toBe(1);
+  });
+});
+
+describe('implementer selection', () => {
+  it('takes the least loaded healthy agent, ties by roles.implementers order', async () => {
+    const w = world({ cfg: config({ maxParallelRuns: 9 }) });
+    const task = await runningTask(roots('S1', 'S2', 'S3'));
+    w.registry.acquire('codex');
+    w.registry.acquire('codex');
+    // codex is full (2 of 2), so both go to claude.
+    await w.scheduler.tick(task.id);
+    expect(w.started.map((s) => s.agentId)).toEqual(['claude', 'claude']);
+
+    w.registry.release('codex');
+    w.registry.release('codex');
+    const w2 = world({ cfg: config({ maxParallelRuns: 9 }) });
+    const task2 = await runningTask(roots('S1', 'S2', 'S3', 'S4'));
+    await w2.scheduler.tick(task2.id);
+    expect(w2.started.map((s) => s.agentId)).toEqual(['codex', 'claude', 'codex', 'claude']);
+  });
+
+  it('honours a healthy preferredAgent with the implementer role', async () => {
+    const w = world();
+    const task = await runningTask({
+      summary: 's',
+      subtasks: [spec('S1', [], { preferredAgent: 'claude' })],
+    });
+    await w.scheduler.tick(task.id);
+    expect(w.started).toEqual([{ subtaskId: task.sub('S1'), agentId: 'claude' }]);
+  });
+
+  it('ignores a preferredAgent that is unhealthy, lacks the role, is unknown or is full', async () => {
+    const agents = [
+      agent('claude', ['implementer'], 1),
+      agent('codex', ['implementer']),
+      agent('rev', ['reviewer']),
+    ];
+    const cases: [string, (w: World) => void][] = [
+      ['unhealthy', (w) => w.health.set('claude', false)],
+      ['not an implementer', () => {}],
+      ['unknown', () => {}],
+      ['full', (w) => void w.registry.acquire('claude')],
+    ];
+    for (const [name, setup] of cases) {
+      const w = world({ agents });
+      const preferredAgent = name === 'not an implementer' ? 'rev' : name === 'unknown' ? 'ghost' : 'claude';
+      const task = await runningTask({ summary: 's', subtasks: [spec('S1', [], { preferredAgent })] });
+      setup(w);
+      await w.scheduler.tick(task.id);
+      expect(
+        w.started.map((s) => s.agentId),
+        name,
+      ).toEqual(['codex']);
+    }
+  });
+
+  it('waits for a busy preferredAgent that is outside roles.implementers instead of blocking', async () => {
+    const w = world({
+      agents: [agent('solo', ['implementer'], 1)],
+      cfg: config({}, { implementers: [] }),
+    });
+    const task = await runningTask({ summary: 's', subtasks: [spec('S1', [], { preferredAgent: 'solo' })] });
+    w.registry.acquire('solo');
+    await w.scheduler.tick(task.id);
+    expect(w.started).toHaveLength(0);
+    expect(task.state('S1')).toBe('ready');
+  });
+
+  it('only considers agents named in roles.implementers (or with the role when none are listed)', async () => {
+    const w = world({ cfg: config({}, { implementers: ['codex'] }) });
+    const task = await runningTask(roots('S1', 'S2', 'S3'));
+    await w.scheduler.tick(task.id);
+    expect(w.started.map((s) => s.agentId)).toEqual(['codex', 'codex']);
+    expect(task.state('S3')).toBe('ready');
+  });
+});
+
+describe('no healthy agent', () => {
+  it('blocks ready subtasks with reason no_agent and stops', async () => {
+    const w = world();
+    w.health.set('claude', false);
+    w.health.set('codex', false);
+    const task = await runningTask(roots('S1', 'S2'));
+    await w.scheduler.tick(task.id);
+    expect(w.started).toHaveLength(0);
+    expect(task.state('S1')).toBe('blocked');
+    expect(task.state('S2')).toBe('blocked');
+    const blocked = emitted.filter(
+      (e) => e.type === 'subtask.state_changed' && (e.payload as { to: string }).to === 'blocked',
+    );
+    expect(blocked).toHaveLength(2);
+    expect(blocked[0]?.payload).toMatchObject({ from: 'ready', to: 'blocked', reason: 'no_agent' });
+  });
+
+  it('treats an untrusted agent as unhealthy', async () => {
+    const w = world({ agents: [{ ...agent('claude', ['implementer']), untrusted: true }] });
+    const task = await runningTask(roots('S1'));
+    await w.scheduler.tick(task.id);
+    expect(task.state('S1')).toBe('blocked');
+  });
+
+  it('does not block when agents are healthy but busy', async () => {
+    const w = world({ agents: [agent('claude', ['implementer'], 1)] });
+    w.registry.acquire('claude');
+    const task = await runningTask(roots('S1'));
+    await w.scheduler.tick(task.id);
+    expect(task.state('S1')).toBe('ready');
+  });
+});
+
+describe('task state', () => {
+  it('does not schedule or touch subtasks of a paused task, then resumes scheduling', async () => {
+    const w = world();
+    w.health.set('claude', false);
+    w.health.set('codex', false);
+    const task = await runningTask(roots('S1'));
+    await service.transitionTask(task.id, 'paused');
+    await w.scheduler.tick(task.id);
+    expect(task.state('S1')).toBe('ready');
+    expect(w.probes).toEqual([]);
+
+    w.health.set('codex', true);
+    await service.transitionTask(task.id, 'running');
+    await w.scheduler.tick(task.id);
+    expect(w.started.map((s) => s.agentId)).toEqual(['codex']);
+  });
+
+  it.each(['cancelled', 'failed'] as const)('ignores a %s task', async (to) => {
+    const w = world();
+    const task = await runningTask(roots('S1'));
+    await service.transitionTask(task.id, to);
+    await w.scheduler.tick(task.id);
+    expect(w.started).toHaveLength(0);
+  });
+
+  it('ignores a task that is not running yet', async () => {
+    const w = world();
+    const draft = await service.createTask({ title: 't', description: 'd', mode: 'step' });
+    await w.scheduler.tick(draft.id);
+    expect(w.started).toHaveLength(0);
+  });
+});
+
+describe('re-entrancy', () => {
+  it('starts each subtask once when ticks for the same task overlap', async () => {
+    let gate = 0;
+    const w = world({
+      cfg: config({ maxParallelRuns: 9 }),
+      start: () => new Promise((resolve) => setTimeout(resolve, 5 + gate++)),
+    });
+    const task = await runningTask(roots('S1', 'S2', 'S3'));
+    await Promise.all([w.scheduler.tick(task.id), w.scheduler.tick(task.id), w.scheduler.tick(task.id)]);
+    expect(startedKeys(w).sort()).toEqual(['S1', 'S2', 'S3']);
+    expect(w.registry.activeRuns('codex') + w.registry.activeRuns('claude')).toBe(3);
+  });
+
+  it('does not let a slow start of one task hold up another task', async () => {
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => (release = resolve));
+    let slowId = '';
+    const w = world({ start: (id) => (id === slowId ? hold : Promise.resolve()) });
+    const slow = await runningTask(roots('S1'));
+    const fast = await runningTask(roots('S2'));
+    slowId = slow.sub('S1');
+    const first = w.scheduler.tick(slow.id);
+    await w.scheduler.tick(fast.id);
+    expect(startedKeys(w)).toEqual(['S2']);
+    release();
+    await first;
+    expect(startedKeys(w)).toEqual(['S2', 'S1']);
+  });
+
+  it('probes health once, then serves later ticks from the cache', async () => {
+    const w = world();
+    const task = await runningTask(roots('S1', 'S2'));
+    await w.scheduler.tick(task.id);
+    await w.scheduler.tick(task.id);
+    expect(w.probes.sort()).toEqual(['claude', 'codex']);
+  });
+
+  it('releases the slot and leaves the subtask ready when startSubtask throws, retrying on the next tick', async () => {
+    let fail = true;
+    const logged: string[] = [];
+    const w = world({
+      start: async () => {
+        if (fail) throw new Error('boom');
+      },
+    });
+    const scheduler = new Scheduler({
+      taskService: service,
+      registry: w.registry,
+      config: config(),
+      startSubtask: w.startSubtask,
+      logger: { warn: (m: string) => void logged.push(m) } as never,
+    });
+    const task = await runningTask(roots('S1'));
+    await scheduler.tick(task.id);
+    expect(task.state('S1')).toBe('ready');
+    expect(w.registry.activeRuns('codex')).toBe(0);
+    expect(logged).toEqual(['scheduler: startSubtask failed']);
+
+    fail = false;
+    await scheduler.tick(task.id);
+    expect(task.state('S1')).toBe('in_progress');
+  });
+
+  it('does not offer a subtask twice in one tick if startSubtask leaves it ready', async () => {
+    const calls: string[] = [];
+    const w = world();
+    const scheduler = new Scheduler({
+      taskService: service,
+      registry: w.registry,
+      config: config(),
+      startSubtask: async (id) => void calls.push(id),
+    });
+    const task = await runningTask(roots('S1'));
+    await scheduler.tick(task.id);
+    expect(calls).toEqual([task.sub('S1')]);
+  });
+
+  it('follows a config getter', async () => {
+    let current = config({ maxParallelRuns: 1 });
+    const w = world();
+    const scheduler = new Scheduler({
+      taskService: service,
+      registry: w.registry,
+      config: () => current,
+      startSubtask: w.startSubtask,
+    });
+    const task = await runningTask(roots('S1', 'S2'));
+    await scheduler.tick(task.id);
+    expect(w.started).toHaveLength(1);
+    current = config({ maxParallelRuns: 2 });
+    await scheduler.tick(task.id);
+    expect(w.started).toHaveLength(2);
+  });
+});
+
+describe('pickReviewer', () => {
+  const registryWith = async (agents: AgentConfig[], unhealthy: string[] = []) => {
+    const registry = new AgentRegistry(agents, {
+      probe: async (c) => ({ ready: !unhealthy.includes(c.id), installed: true, authenticated: 'unknown' }),
+    });
+    await registry.ensureHealth();
+    return registry;
+  };
+  const make = (registry: AgentRegistry, cfg: ConfigV1) =>
+    new Scheduler({ taskService: service, registry, config: cfg, startSubtask: async () => {} });
+  const sub = { id: 'S' };
+  const all = [
+    agent('claude', ['implementer', 'reviewer']),
+    agent('codex', ['implementer', 'reviewer']),
+    agent('agy', ['reviewer']),
+  ];
+
+  it('is never the implementer when different reviewers are required', async () => {
+    const s = make(await registryWith(all), config({}, { reviewers: ['claude', 'codex'] }));
+    expect(s.pickReviewer(sub, 'claude')).toBe('codex');
+    expect(s.pickReviewer(sub, 'codex')).toBe('claude');
+  });
+
+  it('prefers a different provider when the same-provider agent is listed first', async () => {
+    const agents = [
+      agent('custom', ['reviewer']),
+      agent('claude', ['reviewer']),
+      agent('codex', ['reviewer']),
+    ];
+    const s = make(
+      await registryWith(agents),
+      config({ requireDifferentReviewer: false }, { reviewers: ['claude', 'codex', 'custom'] }),
+    );
+    expect(s.pickReviewer(sub, 'claude')).toBe('codex');
+  });
+
+  it('may reuse the implementer when allowed and nobody else qualifies', async () => {
+    const s = make(
+      await registryWith(all),
+      config({ requireDifferentReviewer: false }, { reviewers: ['claude'] }),
+    );
+    expect(s.pickReviewer(sub, 'claude')).toBe('claude');
+  });
+
+  it('is undefined when different reviewers are required and none exists', async () => {
+    const s = make(await registryWith(all), config({}, { reviewers: ['claude'] }));
+    expect(s.pickReviewer(sub, 'claude')).toBeUndefined();
+  });
+
+  it('skips unhealthy agents and agents without the reviewer role', async () => {
+    const s = make(await registryWith(all, ['codex']), config({}, { reviewers: ['codex', 'claude', 'agy'] }));
+    expect(s.pickReviewer(sub, 'claude')).toBe('agy');
+    const noRole = make(
+      await registryWith([agent('claude', ['implementer']), agent('codex', ['implementer'])]),
+      config({}, { reviewers: ['codex'] }),
+    );
+    expect(noRole.pickReviewer(sub, 'claude')).toBeUndefined();
+  });
+
+  it('falls back to the same provider when it is all there is', async () => {
+    const agents = [agent('claude', ['reviewer']), agent('claude-2', ['reviewer'])];
+    const s = make(await registryWith(agents), config({}, { reviewers: ['claude-2'] }));
+    expect(s.pickReviewer(sub, 'claude')).toBe('claude-2');
+  });
+});
+
+describe('providerOf', () => {
+  it('maps the built-in families and leaves custom agents as their own provider', () => {
+    expect(providerOf('claude')).toBe('anthropic');
+    expect(providerOf('codex')).toBe('openai');
+    expect(providerOf('agy')).toBe('google');
+    expect(providerOf('my-agent')).toBe('my-agent');
+  });
+});

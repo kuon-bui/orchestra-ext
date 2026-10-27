@@ -14,3 +14,4 @@ export type {
 } from './types.ts';
 export { AgentRegistry, HEALTH_TIMEOUT_MS, builtinAgents, resolveBundledBin } from './registry.ts';
 export type { AgentConfig, AgentRegistryOptions } from './registry.ts';
+export { createConfiguredRegistry } from './from-config.ts';

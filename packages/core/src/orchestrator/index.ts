@@ -27,3 +27,5 @@ export { MAX_PLAN_ATTEMPTS, Planner } from './planner.ts';
 export type { PlannerOptions } from './planner.ts';
 export { validatePlanSemantics } from './plan-validate.ts';
 export type { PlanOverlap, PlanSemantics } from './plan-validate.ts';
+export { NO_AGENT_REASON, Scheduler, providerOf } from './scheduler.ts';
+export type { SchedulerOptions, SchedulerRegistry, StartSubtask } from './scheduler.ts';
