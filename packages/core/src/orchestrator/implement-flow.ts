@@ -19,7 +19,7 @@ import type { TaskService } from './task-service.ts';
 export type ImplementFlowDeps = {
   taskService: Pick<TaskService, 'getTask' | 'updateSubtask'>;
   runManager: Pick<RunManager, 'start'>;
-  workspace: Pick<WorkspaceManager, 'createWorktree' | 'commitAll' | 'stashUncommitted'>;
+  workspace: Pick<WorkspaceManager, 'createWorktree' | 'commitAll' | 'saveUncommitted'>;
   contextBuilder: { buildTaskFile: typeof buildTaskFile };
   config: () => ConfigV1;
   /** Whether the main repo still matches the snapshot taken when the task started. */
@@ -28,6 +28,9 @@ export type ImplementFlowDeps = {
   rateLimitDelaysMs?: readonly number[];
   logger?: Logger;
 };
+
+/** Uncommitted changes of a failed run, kept as a commit under `ref` (never in the user's stash list). */
+export type SavedChanges = { runId: string; ref: string; commit: string };
 
 export type ImplementFlowInput = {
   taskId: string;
@@ -43,6 +46,8 @@ export type FlowEnd =
   | { kind: 'reassign'; reason: 'timed_out' | 'rate_limited' }
   | { kind: 'failed'; reason: string }
   | { kind: 'not_authenticated' }
+  /** The agent could not be started at all (not installed, spawn failed). */
+  | { kind: 'unavailable'; detail: string }
   /** The task left `running`; no further run was started. */
   | { kind: 'interrupted' }
   | { kind: 'main_repo_modified' };
@@ -54,7 +59,7 @@ const MAX_REASON_ERRORS = 5;
  * One agent's attempt at one subtask (spec section 8, step "Thực thi", and the section 13 error table):
  * the implement (or fix) run, then on the same agent and in the same worktree a correction run for a
  * report that fails `report.v1`, a retry after a crash, or retries after rate-limit waits. Every run
- * that succeeds is committed; every run that fails leaves its uncommitted changes in a stash, so the
+ * that succeeds is committed; every run that fails has its uncommitted changes saved under `refs/orchestra/stash/<runId>`, so the
  * next run starts from the last commit.
  */
 export class ImplementFlow {
@@ -67,6 +72,8 @@ export class ImplementFlow {
   private counters: RetryCounters = NO_RETRIES;
   /** Errors of the invalid report the next run must correct; set once at most. */
   private correction: string[] | undefined;
+  /** What the failed runs of this flow left uncommitted, oldest first. */
+  readonly savedChanges: SavedChanges[] = [];
   private corrected = false;
 
   constructor(deps: ImplementFlowDeps, input: ImplementFlowInput) {
@@ -131,7 +138,7 @@ export class ImplementFlow {
       return this.next(0);
     }
 
-    await this.stash(runId);
+    await this.saveChanges(runId);
     const failure = classifyFailure(outcome);
     const { step, counters } = nextStep(failure, outcome, this.counters, this.deps.rateLimitDelaysMs);
     this.counters = counters;
@@ -151,6 +158,8 @@ export class ImplementFlow {
         return { kind: 'failed', reason: step.reason };
       case 'pause':
         return { kind: 'not_authenticated' };
+      case 'unavailable':
+        return { kind: 'unavailable', detail: step.detail };
     }
   }
 
@@ -228,14 +237,18 @@ export class ImplementFlow {
     }
   }
 
-  private async stash(runId: string): Promise<void> {
+  /** Keeps what the failed run left uncommitted and resets the worktree to its last commit. */
+  private async saveChanges(runId: string): Promise<void> {
+    const ref = `refs/orchestra/stash/${runId}`;
     try {
-      await this.deps.workspace.stashUncommitted(
+      const commit = await this.deps.workspace.saveUncommitted(
         this.worktree,
+        ref,
         `[orchestra] uncommitted changes of run ${runId}`,
       );
+      if (commit) this.savedChanges.push({ runId, ref, commit });
     } catch (error) {
-      this.deps.logger?.warn('could not stash the changes of a failed run', { runId, error: String(error) });
+      this.deps.logger?.warn('could not save the changes of a failed run', { runId, error: String(error) });
     }
   }
 

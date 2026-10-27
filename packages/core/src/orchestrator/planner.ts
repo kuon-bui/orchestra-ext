@@ -29,6 +29,11 @@ export type PlannerOptions = {
   registry: Pick<AgentRegistry, 'config'>;
   /** A getter picks up config reloads. */
   config: ConfigV1 | (() => ConfigV1);
+  /**
+   * Checked after every planner run; false stops planning (the guard has already failed the task, e.g.
+   * because the main repo was modified).
+   */
+  guard?: (taskId: string) => Promise<boolean>;
   logger?: Logger;
 };
 
@@ -154,6 +159,9 @@ export class Planner {
       timeouts: runTimeouts(config),
     });
     const outcome = await done;
+    if (this.options.guard && !(await this.options.guard(task.id))) {
+      return { ok: false, errors: ['stopped by the guard after the planner run'], answered: false };
+    }
     if (outcome.state !== 'succeeded') {
       const why = outcome.error?.message ?? outcome.stopReason ?? 'no reason given';
       return { ok: false, errors: [`the planner run ${outcome.state}: ${why}`], answered: false };

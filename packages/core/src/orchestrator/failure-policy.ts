@@ -7,10 +7,18 @@ export const RATE_LIMIT_RE = /rate limit|429|quota/i;
 export const RATE_LIMIT_DELAYS_MS: readonly number[] = [30_000, 60_000, 120_000];
 
 /** How a run that did not succeed failed, in the terms of the spec section 13 error table. */
-export type RunFailure = 'not_authenticated' | 'timed_out' | 'cancelled' | 'rate_limited' | 'failed';
+export type RunFailure =
+  | 'not_authenticated'
+  /** The session could not be started at all: not installed, spawn failed, unknown agent. */
+  | 'unavailable'
+  | 'timed_out'
+  | 'cancelled'
+  | 'rate_limited'
+  | 'failed';
 
 export function classifyFailure(outcome: RunOutcome): RunFailure {
   if (outcome.error?.kind === 'auth') return 'not_authenticated';
+  if (outcome.error?.kind === 'unavailable') return 'unavailable';
   // Checked before the text: a timeout message carries its duration in ms, which may well contain "429".
   if (outcome.state === 'timed_out') return 'timed_out';
   if (outcome.state === 'cancelled') return 'cancelled';
@@ -33,7 +41,9 @@ export type NextStep =
   | { kind: 'reassign'; reason: 'timed_out' | 'rate_limited' }
   | { kind: 'fail'; reason: string }
   /** Pause the task until the user signs the agent in. */
-  | { kind: 'pause' };
+  | { kind: 'pause' }
+  /** Mark the agent not ready and give the subtask to another implementer. */
+  | { kind: 'unavailable'; detail: string };
 
 /** A crashed or otherwise failed run is retried this many times on the same agent (spec section 13). */
 const FAILED_RETRIES = 1;
@@ -48,6 +58,11 @@ export function nextStep(
   switch (failure) {
     case 'not_authenticated':
       return { step: { kind: 'pause' }, counters };
+    case 'unavailable':
+      return {
+        step: { kind: 'unavailable', detail: outcome.error?.message ?? 'agent unavailable' },
+        counters,
+      };
     case 'timed_out':
       return { step: { kind: 'reassign', reason: 'timed_out' }, counters };
     case 'cancelled':

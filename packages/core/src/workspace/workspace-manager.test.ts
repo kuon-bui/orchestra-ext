@@ -341,32 +341,50 @@ describe('readFileAtRef', () => {
   });
 });
 
-describe('stashUncommitted', () => {
-  it('stashes tracked and untracked changes but not the excluded files', async () => {
+describe('saveUncommitted', () => {
+  it('saves tracked and untracked changes under its ref, resets the worktree and keeps excluded files', async () => {
     const dir = await worktree('k1');
+    const head = repo.git(['rev-parse', 'HEAD'], dir);
     write(dir, 'README.md', '# edited\n');
     write(dir, 'untracked.txt', 'u');
     write(dir, 'ORCHESTRA_RESULT.json', '{}');
 
-    const sha = await wm.stashUncommitted(dir, 'orchestra: run crashed');
-    expect(sha).toBe(repo.git(['rev-parse', 'refs/stash']));
-    expect(repo.git(['stash', 'list'], dir)).toContain('orchestra: run crashed');
+    const sha = await wm.saveUncommitted(dir, 'refs/orchestra/stash/R1', 'orchestra: run crashed');
+    expect(sha).toBe(repo.git(['rev-parse', 'refs/orchestra/stash/R1']));
+    expect(repo.git(['rev-parse', `${sha}^`])).toBe(head);
+    expect(repo.git(['show', `${sha}:untracked.txt`])).toBe('u');
+    expect(repo.git(['show', `${sha}:README.md`])).toBe('# edited');
+    expect(repo.git(['ls-tree', '-r', '--name-only', sha!])).not.toContain('ORCHESTRA_RESULT.json');
     expect(existsSync(path.join(dir, 'untracked.txt'))).toBe(false);
     expect(readFileSync(path.join(dir, 'README.md'), 'utf8')).toBe('# temp repo\n');
     expect(existsSync(path.join(dir, 'ORCHESTRA_RESULT.json'))).toBe(true);
+    expect(repo.git(['status', '--porcelain'], dir)).toBe('');
+    expect(repo.git(['rev-parse', 'HEAD'], dir)).toBe(head);
   });
 
-  it('returns null for a clean worktree', async () => {
+  it("never touches the user's stash list", async () => {
+    repo.write('mine.txt', 'user work');
+    repo.git(['stash', 'push', '--include-untracked', '-m', 'user stash']);
+    const userStash = repo.git(['stash', 'list']);
     const dir = await worktree('k1');
-    expect(await wm.stashUncommitted(dir, 'nothing')).toBeNull();
+    write(dir, 'x.txt', 'x');
+    expect(await wm.saveUncommitted(dir, 'refs/orchestra/stash/R2', 'crash')).not.toBeNull();
+    expect(repo.git(['stash', 'list'])).toBe(userStash);
+    expect(repo.git(['stash', 'list'], dir)).toBe(userStash);
+  });
+
+  it('returns null for a clean worktree and writes no ref', async () => {
+    const dir = await worktree('k1');
+    expect(await wm.saveUncommitted(dir, 'refs/orchestra/stash/R3', 'nothing')).toBeNull();
+    expect(repo.git(['for-each-ref', 'refs/orchestra/'])).toBe('');
     expect(repo.git(['stash', 'list'])).toBe('');
   });
 
-  it('returns null for a clean worktree even when an older stash exists', async () => {
+  it('refuses a ref outside refs/orchestra/', async () => {
     const dir = await worktree('k1');
-    write(dir, 'x.txt', 'x');
-    expect(await wm.stashUncommitted(dir, 'first')).not.toBeNull();
-    expect(await wm.stashUncommitted(dir, 'second')).toBeNull();
+    await expect(wm.saveUncommitted(dir, 'refs/heads/main', 'x')).rejects.toThrow(
+      /outside refs\/orchestra\//,
+    );
   });
 });
 
@@ -395,6 +413,28 @@ describe('main repo snapshot', () => {
     const after = await wm.statusSnapshot();
     expect(after.head).not.toBe(before.head);
     expect(after.status).toBe('');
+  });
+
+  it('ignores changes inside .orchestra/ but not anywhere else', async () => {
+    repo.write('.orchestra/orchestra.config.json', '{"version":1}\n');
+    repo.git(['add', '-A']);
+    repo.git(['commit', '-q', '-m', 'repo config']);
+    const before = await wm.statusSnapshot();
+    repo.write('.orchestra/orchestra.config.json', '{"version":1,"verify":[]}\n');
+    repo.write('.orchestra/core.lock', '{}');
+    expect(await wm.mainRepoUnchanged(before)).toBe(true);
+    writeFileSync(path.join(repo.path, 'README.md'), 'tampered\n');
+    expect(await wm.mainRepoUnchanged(before)).toBe(false);
+  });
+
+  it('keeps a rename that leaves .orchestra/', async () => {
+    repo.write('.orchestra/notes.txt', 'n');
+    repo.git(['add', '-A']);
+    repo.git(['commit', '-q', '-m', 'notes']);
+    const before = await wm.statusSnapshot();
+    repo.git(['mv', '.orchestra/notes.txt', 'notes.txt']);
+    expect((await wm.statusSnapshot()).status).toContain('notes.txt');
+    expect(await wm.mainRepoUnchanged(before)).toBe(false);
   });
 
   it('returns an empty head for a repo without commits', async () => {
@@ -432,11 +472,11 @@ describe('user hooks', () => {
     expect(repo.git(['rev-parse', 'HEAD'], integration)).toBe(merged);
   });
 
-  it('stashes despite failing hooks', async () => {
+  it('saves uncommitted changes despite failing hooks', async () => {
     installFailingHooks();
     const dir = await worktree('k1');
     write(dir, 'u.txt', 'u');
-    expect(await wm.stashUncommitted(dir, 'crash')).not.toBeNull();
+    expect(await wm.saveUncommitted(dir, 'refs/orchestra/stash/R1', 'crash')).not.toBeNull();
   });
 });
 

@@ -18,8 +18,8 @@ import { ImplementFlow } from './implement-flow.ts';
 import type { FlowEnd } from './implement-flow.ts';
 import { Planner } from './planner.ts';
 import { RunManager } from './run-manager.ts';
-import { Scheduler } from './scheduler.ts';
-import { TERMINAL_TASK_STATES } from './state-machine.ts';
+import { NO_AGENT_REASON, Scheduler } from './scheduler.ts';
+import { TERMINAL_SUBTASK_STATES, TERMINAL_TASK_STATES } from './state-machine.ts';
 import { TaskService } from './task-service.ts';
 
 /** Reviews a subtask that reached `in_review` (Task 17); resolves once this round's verdict is applied. */
@@ -56,11 +56,27 @@ export type EngineOptions = {
   registryOptions?: Pick<AgentRegistryOptions, 'probe' | 'healthTimeoutMs'>;
   /** Spec section 13 waits before retrying a rate-limited agent (default 30, 60, 120 s). */
   rateLimitDelaysMs?: readonly number[];
-  sleep?: (ms: number) => Promise<void>;
+  /** Waits `ms`; must resolve early once `signal` aborts (the task stopped running). */
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 };
 
 const ACTIVE_RUN_STATES = ['queued', 'starting', 'running'];
 const MAIN_REPO_MODIFIED = 'main_repo_modified';
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const isInvalidState = (error: unknown) =>
   error instanceof OrchestraError && error.code === ErrorCodes.InvalidState;
@@ -71,6 +87,11 @@ type StateChange = { from: string; to: string };
  * Wires the orchestrator modules together and is the only place that sequences the spec section 8 steps:
  * it plans new tasks, ticks the scheduler whenever something may have freed a slot or readied a subtask,
  * runs the implement flow of each started subtask and hands the result on to review and merge.
+ *
+ * Main-repo guard: the baseline snapshot is taken before planning and taken again when the plan is
+ * approved and when a paused task resumes (the user may commit while the task waits for them); every
+ * planner and implement run is checked against it. A run still in flight at a resume is checked against
+ * the new baseline, so a change it made before the resume goes unnoticed.
  *
  * In-memory state (main-repo snapshots, agents excluded per subtask, the flows in progress) does not
  * survive a core restart: the snapshot of a running task is then retaken lazily before its next run, so
@@ -95,8 +116,13 @@ export class Engine {
   private readonly pending = new Set<Promise<unknown>>();
   private readonly planning = new Map<string, Promise<unknown>>();
   private readonly snapshots = new Map<string, Promise<StatusSnapshot>>();
-  /** Subtasks whose flow (runs, then review and merge) is in progress, by task. */
-  private readonly engaged = new Map<string, Set<string>>();
+  /**
+   * Subtasks whose flow (runs, then review and merge) is in progress, by task, with the number of flows:
+   * a reassigned subtask's next flow can start before the previous one has finished its bookkeeping.
+   */
+  private readonly engaged = new Map<string, Map<string, number>>();
+  /** Aborted when the task leaves `running`; ends rate-limit waits early. */
+  private readonly stopSignals = new Map<string, AbortController>();
   private readonly excluded = new Map<string, Set<string>>();
   private readonly timeoutReassigned = new Set<string>();
 
@@ -140,6 +166,7 @@ export class Engine {
       contextBuilder: { buildTaskFile },
       registry: this.registry,
       config,
+      guard: (taskId) => this.guardMainRepo(taskId),
       logger,
     });
     this.scheduler = new Scheduler({
@@ -148,7 +175,7 @@ export class Engine {
       config,
       startSubtask: (subtaskId, agentId) => this.startSubtask(subtaskId, agentId),
       excludedAgents: (subtaskId) => [...(this.excluded.get(subtaskId) ?? [])],
-      engagedSubtasks: (taskId) => this.engaged.get(taskId) ?? [],
+      engagedSubtasks: (taskId) => this.engaged.get(taskId)?.keys() ?? [],
       logger,
     });
     const modules: EngineModules = {
@@ -187,8 +214,15 @@ export class Engine {
   /** Plans a `draft` task, or a `planning` one again (`task.start`); at most one planning per task at a time. */
   startTask(taskId: string): void {
     if (this.planning.has(taskId)) return;
-    const run = this.planner
-      .plan(taskId)
+    // The planner runs are guarded too, against the main repo as it was before planning.
+    const run = this.retakeSnapshot(taskId, 'planning')
+      .catch((error: unknown) =>
+        this.logger.warn('engine: no main-repo baseline before planning', {
+          taskId,
+          error: messageOf(error),
+        }),
+      )
+      .then(() => this.planner.plan(taskId))
       .catch((error: unknown) =>
         this.logger.warn('engine: planning failed', { taskId, error: String(error) }),
       )
@@ -232,7 +266,7 @@ export class Engine {
         contextBuilder: { buildTaskFile },
         config: () => this.options.configService.get().config,
         mainRepoUnchanged: (id) => this.mainRepoUnchanged(id),
-        sleep: this.options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+        sleep: (ms) => this.sleepWhileRunning(taskId, ms),
         rateLimitDelaysMs: this.options.rateLimitDelaysMs,
         logger: this.logger,
       },
@@ -255,11 +289,16 @@ export class Engine {
         } finally {
           this.registry.release(agentId);
         }
-        await this.afterFlow(taskId, subtaskId, agentId, end);
+        const saved = flow.savedChanges;
+        await this.afterFlow(
+          taskId,
+          subtaskId,
+          agentId,
+          end,
+          saved.length > 0 ? { savedChanges: saved } : {},
+        );
       })()
-        .catch((error: unknown) =>
-          this.logger.error('engine: subtask flow failed', { taskId, subtaskId, error: String(error) }),
-        )
+        .catch((error: unknown) => this.failStranded(taskId, subtaskId, error))
         .finally(() => {
           this.disengage(taskId, subtaskId);
           this.tick(taskId);
@@ -277,6 +316,25 @@ export class Engine {
     return false;
   }
 
+  /**
+   * Something threw after the runs (state handling, the review engine, the integrator): the subtask must
+   * not stay stranded in a state nobody acts on, so a non-terminal one becomes `failed`.
+   */
+  private async failStranded(taskId: string, subtaskId: string, error: unknown): Promise<void> {
+    this.logger.error('engine: subtask flow failed', { taskId, subtaskId, error: messageOf(error) });
+    const state = this.store.subtasks.get(subtaskId)?.state;
+    if (state === undefined || TERMINAL_SUBTASK_STATES.includes(state)) return;
+    try {
+      await this.taskService.transitionSubtask(
+        subtaskId,
+        'failed',
+        `orchestrator_error: ${messageOf(error)}`,
+      );
+    } catch (e) {
+      this.logger.error('engine: could not fail a stranded subtask', { subtaskId, error: messageOf(e) });
+    }
+  }
+
   private onEvent(event: CoreEvent): void {
     const taskId = event.taskId;
     switch (event.type) {
@@ -288,13 +346,18 @@ export class Engine {
         return;
       case 'plan.approved':
         if (!taskId) return;
-        // The baseline for the main-repo guard: the task starts running now.
-        void this.snapshotOf(taskId).catch(() => {});
+        // The user may have committed while the plan waited for approval: the baseline starts afresh.
+        this.retakeSnapshot(taskId, 'plan approved').catch(() => {});
         this.tick(taskId);
         return;
       case 'subtask.state_changed': {
         if (!taskId) return;
-        const to = (event.payload as StateChange).to as SubtaskState;
+        const { from, to, subtaskId } = event.payload as StateChange & { subtaskId: string };
+        if (to === 'ready' && (from === 'blocked' || from === 'failed')) {
+          // A retry by the user starts with every implementer allowed again.
+          this.excluded.delete(subtaskId);
+          this.timeoutReassigned.delete(subtaskId);
+        }
         if (to === 'merged' || to === 'skipped') {
           // Task 18 hook: once every subtask is merged or skipped, integration starts from here.
           this.track(
@@ -322,6 +385,10 @@ export class Engine {
   }
 
   private onTaskStateChanged(taskId: string, { from, to }: StateChange): void {
+    if (from === 'running') {
+      this.stopSignals.get(taskId)?.abort();
+      this.stopSignals.delete(taskId);
+    }
     if (TERMINAL_TASK_STATES.includes(to as TaskState)) {
       this.snapshots.delete(taskId);
       this.forgetSubtasks(taskId);
@@ -333,21 +400,21 @@ export class Engine {
     if (to === 'running') this.resume(taskId);
   }
 
-  /** After a pause: review and merge what finished meanwhile, then schedule again. */
+  /**
+   * After a pause: a new main-repo baseline (the user may have committed meanwhile), then review and merge
+   * what finished during the pause, then schedule again.
+   */
   private resume(taskId: string): void {
+    const baseline = this.retakeSnapshot(taskId, 'resumed').catch(() => undefined);
     const engaged = this.engaged.get(taskId);
     for (const subtask of this.taskService.getTask(taskId).subtasks) {
       if (engaged?.has(subtask.id)) continue;
       if (subtask.state === 'in_review' || subtask.state === 'approved') {
         this.engage(taskId, subtask.id);
         this.track(
-          this.reviewAndMerge(taskId, subtask.id)
-            .catch((error: unknown) =>
-              this.logger.error('engine: review after resume failed', {
-                subtaskId: subtask.id,
-                error: String(error),
-              }),
-            )
+          baseline
+            .then(() => this.reviewAndMerge(taskId, subtask.id))
+            .catch((error: unknown) => this.failStranded(taskId, subtask.id, error))
             .finally(() => {
               this.disengage(taskId, subtask.id);
               this.tick(taskId);
@@ -358,41 +425,48 @@ export class Engine {
     this.tick(taskId);
   }
 
-  private async afterFlow(taskId: string, subtaskId: string, agentId: string, end: FlowEnd): Promise<void> {
+  private async afterFlow(
+    taskId: string,
+    subtaskId: string,
+    agentId: string,
+    end: FlowEnd,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    const settle = (to: SubtaskState, reason: string) => this.settleSubtask(subtaskId, to, reason, payload);
     switch (end.kind) {
       case 'reported':
         if (TERMINAL_TASK_STATES.includes(this.taskService.getTask(taskId).task.state)) {
-          await this.settleSubtask(subtaskId, 'cancelled', 'task ended');
+          await settle('cancelled', 'task ended');
           return;
         }
         await this.taskService.transitionSubtask(subtaskId, 'in_review', 'implementation reported', {
+          ...payload,
           runId: end.runId,
           agentId,
         });
         await this.reviewAndMerge(taskId, subtaskId);
         return;
       case 'reassign':
-        await this.reassign(taskId, subtaskId, agentId, end.reason);
+        await this.reassign(taskId, subtaskId, agentId, end.reason, payload);
+        return;
+      case 'unavailable':
+        await this.replaceUnavailable(taskId, subtaskId, agentId, end.detail, payload);
         return;
       case 'failed':
-        await this.settleSubtask(subtaskId, 'failed', end.reason);
+        await settle('failed', end.reason);
         return;
       case 'not_authenticated':
-        await this.pauseForLogin(taskId, subtaskId, agentId);
+        await this.pauseForLogin(taskId, subtaskId, agentId, payload);
         return;
       case 'interrupted': {
         const state = this.taskService.getTask(taskId).task.state;
         // A paused task picks the subtask up again from its last commit when it resumes.
-        await this.settleSubtask(
-          subtaskId,
-          TERMINAL_TASK_STATES.includes(state) ? 'cancelled' : 'ready',
-          `task ${state}`,
-        );
+        await settle(TERMINAL_TASK_STATES.includes(state) ? 'cancelled' : 'ready', `task ${state}`);
         return;
       }
       case 'main_repo_modified':
         await this.failTask(taskId, MAIN_REPO_MODIFIED);
-        await this.settleSubtask(subtaskId, 'failed', MAIN_REPO_MODIFIED);
+        await settle('failed', MAIN_REPO_MODIFIED);
         return;
     }
   }
@@ -414,25 +488,50 @@ export class Engine {
     subtaskId: string,
     agentId: string,
     reason: 'timed_out' | 'rate_limited',
+    payload: Record<string, unknown>,
   ): Promise<void> {
     // A timeout is retried once with another agent; a second one fails the subtask.
     if (reason === 'timed_out' && this.timeoutReassigned.has(subtaskId)) {
-      await this.settleSubtask(subtaskId, 'failed', reason);
+      await this.settleSubtask(subtaskId, 'failed', reason, payload);
       return;
     }
-    let excluded = this.excluded.get(subtaskId);
-    if (!excluded) this.excluded.set(subtaskId, (excluded = new Set()));
-    excluded.add(agentId);
+    this.exclude(subtaskId, agentId);
     if (this.scheduler.implementerAvailability(taskId, subtaskId) === 'block') {
-      await this.settleSubtask(subtaskId, 'failed', reason);
+      await this.settleSubtask(subtaskId, 'failed', reason, payload);
       return;
     }
     if (reason === 'timed_out') this.timeoutReassigned.add(subtaskId);
-    await this.settleSubtask(subtaskId, 'ready', `${reason} on ${agentId}; reassigning`);
+    await this.settleSubtask(subtaskId, 'ready', `${reason} on ${agentId}; reassigning`, payload);
+  }
+
+  /**
+   * Spec section 13, agent not installed or not startable: it is marked not ready (so no subtask is given
+   * to it until its health is probed again) and the subtask goes to another implementer, or waits as
+   * `blocked` (`no_agent`) for the user when none is left.
+   */
+  private async replaceUnavailable(
+    taskId: string,
+    subtaskId: string,
+    agentId: string,
+    detail: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    this.registry.markUnavailable(agentId, detail);
+    this.exclude(subtaskId, agentId);
+    if (this.scheduler.implementerAvailability(taskId, subtaskId) === 'block') {
+      await this.settleSubtask(subtaskId, 'blocked', NO_AGENT_REASON, { ...payload, agentId, detail });
+      return;
+    }
+    await this.settleSubtask(subtaskId, 'ready', `${agentId} unavailable (${detail}); reassigning`, payload);
   }
 
   /** Spec section 13: pause the task with the login hint; the subtask runs again after the resume. */
-  private async pauseForLogin(taskId: string, subtaskId: string, agentId: string): Promise<void> {
+  private async pauseForLogin(
+    taskId: string,
+    subtaskId: string,
+    agentId: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
     const hint = this.registry.config(agentId)?.hint ?? `Sign in to the ${agentId} CLI.`;
     try {
       await this.taskService.transitionTask(taskId, 'paused', `not_authenticated: ${agentId}. ${hint}`, {
@@ -443,7 +542,7 @@ export class Engine {
       if (!isInvalidState(error)) throw error;
     }
     // After the pause, so that no tick can start the subtask again in between.
-    await this.settleSubtask(subtaskId, 'ready', `waiting for ${agentId} to be signed in`);
+    await this.settleSubtask(subtaskId, 'ready', `waiting for ${agentId} to be signed in`, payload);
   }
 
   private async failTask(taskId: string, reason: string): Promise<void> {
@@ -455,10 +554,15 @@ export class Engine {
   }
 
   /** Moves an `in_progress` subtask on; a subtask someone else already moved is left alone. */
-  private async settleSubtask(subtaskId: string, to: SubtaskState, reason: string): Promise<void> {
+  private async settleSubtask(
+    subtaskId: string,
+    to: SubtaskState,
+    reason: string,
+    payload?: Record<string, unknown>,
+  ): Promise<void> {
     if (this.store.subtasks.get(subtaskId)?.state !== 'in_progress') return;
     try {
-      await this.taskService.transitionSubtask(subtaskId, to, reason);
+      await this.taskService.transitionSubtask(subtaskId, to, reason, payload);
     } catch (error) {
       if (!isInvalidState(error)) throw error;
     }
@@ -497,8 +601,29 @@ export class Engine {
     return snapshot;
   }
 
+  /** A new main-repo baseline for the task; later guards compare against it. */
+  private retakeSnapshot(taskId: string, why: string): Promise<StatusSnapshot> {
+    this.snapshots.delete(taskId);
+    this.logger.info('engine: main-repo baseline taken', { taskId, why });
+    return this.snapshotOf(taskId);
+  }
+
   private async mainRepoUnchanged(taskId: string): Promise<boolean> {
     return this.options.workspace.mainRepoUnchanged(await this.snapshotOf(taskId));
+  }
+
+  /** Waits for a rate limit to pass, but no longer than the task stays `running`. */
+  private sleepWhileRunning(taskId: string, ms: number): Promise<void> {
+    if (this.taskService.getTask(taskId).task.state !== 'running') return Promise.resolve();
+    let stop = this.stopSignals.get(taskId);
+    if (!stop) this.stopSignals.set(taskId, (stop = new AbortController()));
+    return (this.options.sleep ?? abortableSleep)(ms, stop.signal);
+  }
+
+  private exclude(subtaskId: string, agentId: string): void {
+    let excluded = this.excluded.get(subtaskId);
+    if (!excluded) this.excluded.set(subtaskId, (excluded = new Set()));
+    excluded.add(agentId);
   }
 
   private tick(taskId: string): void {
@@ -516,15 +641,18 @@ export class Engine {
   }
 
   private engage(taskId: string, subtaskId: string): void {
-    let set = this.engaged.get(taskId);
-    if (!set) this.engaged.set(taskId, (set = new Set()));
-    set.add(subtaskId);
+    let flows = this.engaged.get(taskId);
+    if (!flows) this.engaged.set(taskId, (flows = new Map()));
+    flows.set(subtaskId, (flows.get(subtaskId) ?? 0) + 1);
   }
 
+  /** Ends one flow's engagement; another flow of the same subtask keeps its own. */
   private disengage(taskId: string, subtaskId: string): void {
-    const set = this.engaged.get(taskId);
-    set?.delete(subtaskId);
-    if (set?.size === 0) this.engaged.delete(taskId);
+    const flows = this.engaged.get(taskId);
+    const count = flows?.get(subtaskId) ?? 0;
+    if (count > 1) flows?.set(subtaskId, count - 1);
+    else flows?.delete(subtaskId);
+    if (flows?.size === 0) this.engaged.delete(taskId);
   }
 
   private forgetSubtasks(taskId: string): void {

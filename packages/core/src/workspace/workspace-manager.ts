@@ -1,4 +1,5 @@
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { GitCli, GitError } from './git.ts';
 
@@ -74,6 +75,26 @@ function isStrictlyInside(root: string, candidate: string): boolean {
   const rootReal = norm(realOrResolved(root));
   const candReal = norm(realOrResolved(candidate));
   return candReal.startsWith(rootReal + path.sep);
+}
+
+/** Where `saveUncommitted` may keep the changes of failed runs. */
+export const SAVE_REF_PREFIX = 'refs/orchestra/';
+
+const ORCHESTRA_DIR = '.orchestra/';
+
+/** Drops the `-z` porcelain v1 entries whose paths all lie in `.orchestra/` (a rename or copy has two). */
+function withoutOrchestraDir(status: string): string {
+  const parts = splitNul(status);
+  const kept: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i] as string;
+    const xy = entry.slice(0, 2);
+    const paths = [entry.slice(3)];
+    if (xy.includes('R') || xy.includes('C')) paths.push(parts[++i] ?? '');
+    if (paths.every((p) => p.startsWith(ORCHESTRA_DIR))) continue;
+    kept.push(entry, ...paths.slice(1));
+  }
+  return kept.map((part) => `${part}\0`).join('');
 }
 
 function splitNul(output: string): string[] {
@@ -241,27 +262,47 @@ export class WorkspaceManager {
   }
 
   /**
-   * Stashes tracked and untracked changes (spec 13, agent crash). Returns the stash commit, or null when
-   * the worktree was clean. Ignored files (the ORCHESTRA_* ones) are left alone.
+   * Saves the tracked and untracked changes of a worktree (spec 13, agent crash) as a commit on top of its
+   * HEAD, points `ref` (under `refs/orchestra/`) at it and resets the worktree to HEAD. Returns the commit,
+   * or null when the worktree was clean. Not `git stash`: `refs/stash` is shared by every worktree, so the
+   * user's own stash list would fill up. Ignored files (the ORCHESTRA_* ones) are neither saved nor removed.
    */
-  async stashUncommitted(worktree: string, message: string): Promise<string | null> {
-    const before = await this.stashTip(worktree);
-    await this.git.run(
-      [...IDENTITY_ARGS, ...this.hookArgs(), 'stash', 'push', '--include-untracked', '-m', message],
-      {
-        cwd: worktree,
-      },
-    );
-    const after = await this.stashTip(worktree);
-    return after === before ? null : after;
+  async saveUncommitted(worktree: string, ref: string, message: string): Promise<string | null> {
+    if (!ref.startsWith(SAVE_REF_PREFIX))
+      throw new Error(`refusing to write ${ref} outside ${SAVE_REF_PREFIX}`);
+    const tmp = path.join(this.dataDir, 'tmp');
+    mkdirSync(tmp, { recursive: true });
+    // A private index, so that nothing touches the worktree's own index before the reset below.
+    const index = path.join(tmp, `index-${process.pid}-${randomUUID()}`);
+    const withIndex = { cwd: worktree, env: { GIT_INDEX_FILE: index } };
+    try {
+      await this.git.run(['read-tree', 'HEAD'], withIndex);
+      await this.git.run(['add', '-A'], withIndex);
+      const tree = await this.git.text(['write-tree'], withIndex);
+      if (tree === (await this.git.text(['rev-parse', 'HEAD^{tree}'], { cwd: worktree }))) return null;
+      const commit = await this.git.text(
+        [...IDENTITY_ARGS, 'commit-tree', tree, '-p', 'HEAD', '-m', message],
+        { cwd: worktree },
+      );
+      await this.git.run(['update-ref', ref, commit], { cwd: worktree });
+      await this.git.run(['reset', '-q', '--hard', 'HEAD'], { cwd: worktree });
+      await this.git.run(['clean', '-q', '-f', '-d'], { cwd: worktree });
+      return commit;
+    } finally {
+      rmSync(index, { force: true });
+    }
   }
 
+  /**
+   * HEAD and porcelain status of the main repo. Entries inside `.orchestra/` are left out: that directory
+   * is Orchestra's own (repo config, core.lock; spec section 6) and the user may edit the config mid-task.
+   */
   async statusSnapshot(): Promise<StatusSnapshot> {
     // Optional locks off: a read-only status must not fight the user's own git for index.lock.
     const env = { GIT_OPTIONAL_LOCKS: '0' };
     const head = await this.git.run(['rev-parse', '--verify', '-q', 'HEAD'], { allowFail: true });
     const status = await this.git.run(['status', '--porcelain=v1', '-z'], { env });
-    return { head: head.stdout.trim(), status: status.stdout };
+    return { head: head.stdout.trim(), status: withoutOrchestraDir(status.stdout) };
   }
 
   async mainRepoUnchanged(before: StatusSnapshot): Promise<boolean> {
@@ -279,14 +320,6 @@ export class WorkspaceManager {
     const dir = path.join(this.dataDir, 'empty-hooks');
     mkdirSync(dir, { recursive: true });
     return ['-c', `core.hooksPath=${dir}`];
-  }
-
-  private async stashTip(cwd: string): Promise<string> {
-    const result = await this.git.run(['rev-parse', '--verify', '-q', 'refs/stash'], {
-      cwd,
-      allowFail: true,
-    });
-    return result.stdout.trim();
   }
 
   // In a linked worktree `info/exclude` resolves to the main repo's shared file (see docs/decisions.md);

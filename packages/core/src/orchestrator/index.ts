@@ -35,6 +35,6 @@ export type { SubtaskFields } from './task-service.ts';
 export { Engine } from './engine.ts';
 export type { EngineModules, EngineOptions, Integrator, ReviewEngine } from './engine.ts';
 export { ImplementFlow } from './implement-flow.ts';
-export type { FlowEnd, ImplementFlowDeps, ImplementFlowInput } from './implement-flow.ts';
+export type { FlowEnd, ImplementFlowDeps, ImplementFlowInput, SavedChanges } from './implement-flow.ts';
 export { RATE_LIMIT_DELAYS_MS, RATE_LIMIT_RE, classifyFailure, nextStep } from './failure-policy.ts';
 export type { NextStep, RetryCounters, RunFailure } from './failure-policy.ts';

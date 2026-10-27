@@ -15,6 +15,11 @@ describe('classifyFailure', () => {
       }),
       'timed_out',
     ],
+    [
+      'agent that cannot start',
+      outcome({ error: { kind: 'unavailable', message: 'command_not_found (429)' } }),
+      'unavailable',
+    ],
     ['cancel', outcome({ state: 'cancelled', stopReason: 'cancelled' }), 'cancelled'],
     [
       'rate limit in the error text',
@@ -74,6 +79,14 @@ describe('nextStep', () => {
     expect(nextStep('timed_out', failed, NO_RETRIES).step).toEqual({ kind: 'reassign', reason: 'timed_out' });
     expect(nextStep('not_authenticated', failed, NO_RETRIES).step).toEqual({ kind: 'pause' });
     expect(nextStep('cancelled', failed, NO_RETRIES).step).toEqual({ kind: 'fail', reason: 'run_cancelled' });
+  });
+
+  it('reports an agent that cannot start as unavailable with its reason', () => {
+    const o = outcome({ error: { kind: 'unavailable', message: 'command_not_found' } });
+    expect(nextStep('unavailable', o, NO_RETRIES).step).toEqual({
+      kind: 'unavailable',
+      detail: 'command_not_found',
+    });
   });
 
   it('keeps the crash and rate-limit budgets apart', () => {
