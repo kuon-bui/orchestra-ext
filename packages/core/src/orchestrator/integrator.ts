@@ -3,6 +3,7 @@ import path from 'node:path';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { SubtaskRecord, TaskIntegration, TaskRecord } from '@orchestra/protocol';
 import { DEFAULT_CONFIG } from '../config/defaults.ts';
+import { newId } from '../util/ids.ts';
 import { createKeyedMutex } from '../util/mutex.ts';
 import { TASK_FILE, buildTaskFile } from './context-builder.ts';
 import type { EngineModules, Integrator, MergeOutcome } from './engine.ts';
@@ -151,11 +152,13 @@ class DefaultIntegrator implements Integrator {
     const { config, guardMainRepo } = this.modules;
     const maxFixes = config().orchestration?.maxIntegrationFixes ?? DEFAULT_MAX_INTEGRATION_FIXES;
     let fixes = 0;
+    // Names the logs of this integration apart from those of earlier ones (a pause starts a new one).
+    const integrationId = newId();
     for (let attempt = 1; ; attempt++) {
       const { task } = this.modules.taskService.getTask(taskId);
       if (task.state !== 'integrating') return;
       const worktree = await this.worktreeMutex.run(taskId, () => this.worktreeOf(task));
-      const result = await this.verify(taskId, worktree, attempt);
+      const result = await this.verify(taskId, worktree, integrationId, attempt);
       if (result.kind === 'stopped') return;
       // The commands ran in the integration worktree, but nothing they ran may touch the main repo.
       if (!(await guardMainRepo(taskId))) return;
@@ -200,7 +203,12 @@ class DefaultIntegrator implements Integrator {
   }
 
   /** One verify attempt: the commands in order, stopping at the first that fails. */
-  private async verify(taskId: string, worktree: string, attempt: number): Promise<Attempt> {
+  private async verify(
+    taskId: string,
+    worktree: string,
+    integrationId: string,
+    attempt: number,
+  ): Promise<Attempt> {
     const { broker, config, signalWhile, workspace } = this.modules;
     const source = this.verifySource(taskId);
     if (source.kind === 'untrusted') {
@@ -228,7 +236,12 @@ class DefaultIntegrator implements Integrator {
         summary(false, { failed: command, reason: 'denied_command' });
         return { kind: 'denied', command };
       }
-      const logPath = path.join(workspace.dataDir, 'logs', taskId, `verify-${attempt}-${index + 1}.log`);
+      const logPath = path.join(
+        workspace.dataDir,
+        'logs',
+        taskId,
+        `verify-${integrationId}-${attempt}-${index + 1}.log`,
+      );
       const result = await this.runVerify({ command, cwd: worktree, logPath, timeoutMs, signal });
       if (result.cancelled || signal.aborted) return { kind: 'stopped' };
       this.publish(taskId, {

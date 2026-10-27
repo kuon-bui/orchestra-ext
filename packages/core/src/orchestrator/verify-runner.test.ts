@@ -1,9 +1,16 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isAlive } from '../util/process-tree.ts';
-import { createVerifyRunner, shellFor, verifyEnv } from './verify-runner.ts';
+import {
+  MAX_LINE_CHARS,
+  MAX_VERIFY_LOG_BYTES,
+  RedactedLog,
+  createVerifyRunner,
+  shellFor,
+  verifyEnv,
+} from './verify-runner.ts';
 
 let dir: string;
 
@@ -133,6 +140,43 @@ describe('verify runner', () => {
       delete process.env.ORCHESTRA_VERIFY_TEST;
     }
     expect(readFileSync(marker, 'utf8')).toBe('undefined');
+  });
+
+  it('keeps memory bounded for output without newlines and caps the file', async () => {
+    const result = await run(
+      nodeScript(
+        'flood',
+        `
+        const chunk = 'x'.repeat(64 * 1024);
+        for (let i = 0; i < 320; i++) await new Promise((r) => process.stdout.write(chunk, r));
+        process.stdout.write('THE END');
+        `,
+      ),
+    );
+    expect(result.ok).toBe(true);
+    const size = statSync(path.join(dir, 'logs', 'verify.log')).size;
+    expect(size).toBeLessThanOrEqual(MAX_VERIFY_LOG_BYTES + 200);
+    expect(size).toBeGreaterThan(MAX_VERIFY_LOG_BYTES - MAX_LINE_CHARS);
+    expect(log()).toContain('log truncated');
+    expect(result.tail).toContain('THE END');
+  });
+
+  it('writes a long line in pieces without splitting a secret', () => {
+    const file = path.join(dir, 'logs', 'direct.log');
+    const redacted = new RedactedLog(file);
+    const key = 'sk-ant-' + 'k'.repeat(40);
+    let max = 0;
+    for (let i = 0; i < 400; i++) {
+      // \r progress output: never a newline.
+      redacted.append(`\rprogress ${i} ${'.'.repeat(1000)}${i === 200 ? ` token ${key} ` : ''}`);
+      max = Math.max(max, redacted.pendingChars);
+    }
+    redacted.close();
+    expect(max).toBeLessThan(MAX_LINE_CHARS + 2000);
+    const text = readFileSync(file, 'utf8');
+    expect(text).not.toContain('k'.repeat(10));
+    expect(text).toContain('[REDACTED:anthropic]');
+    expect(text).toContain('progress 399');
   });
 
   it('picks the shell explicitly', () => {

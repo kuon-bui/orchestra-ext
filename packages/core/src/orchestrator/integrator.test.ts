@@ -350,7 +350,9 @@ describe('merging and verification', () => {
       expect.objectContaining({ scope: 'attempt', ok: true, attempt: 1, source: 'config' }),
     ]);
     const logPath = results[0]!.logPath as string;
-    expect(logPath).toBe(path.join(repoDataDir(repo.path), 'logs', task.id, 'verify-1-1.log'));
+    expect(path.dirname(logPath)).toBe(path.join(repoDataDir(repo.path), 'logs', task.id));
+    expect(path.basename(logPath)).toMatch(/^verify-[0-9A-Z]{26}-1-1\.log$/);
+    expect(results[1]!.logPath).toBe(logPath.replace(/-1-1\.log$/, '-1-2.log'));
     expect(readFileSync(logPath, 'utf8')).toContain('all present');
     // Verify commands are policy decisions.
     expect(payloads(task.id, 'permission.resolved')).toEqual([
@@ -619,6 +621,10 @@ describe('integration fixes', () => {
     await h.engine.settled();
     expect(taskOf(task.id).state).toBe('awaiting_user_review');
     expect(h.verifyCalls).toHaveLength(2);
+    // The second integration keeps the first one's log.
+    const [first, second] = h.verifyCalls.map((c) => c.logPath);
+    expect(second).not.toBe(first);
+    expect(existsSync(first!)).toBe(true);
   });
 });
 

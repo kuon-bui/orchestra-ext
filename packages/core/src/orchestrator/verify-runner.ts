@@ -14,6 +14,10 @@ export const VERIFY_TAIL_BYTES = 64 * 1024;
 const DRAIN_MS = 1000;
 /** Text held back while a private key block is open, so that the whole block is masked at once. */
 const MAX_HELD_CHARS = 256 * 1024;
+/** A line longer than this (output without newlines, `\r` progress bars) is written in pieces. */
+export const MAX_LINE_CHARS = 64 * 1024;
+/** Characters a secret token may contain; a forced cut avoids falling inside a run of them. */
+const TOKEN_CHAR = /[A-Za-z0-9_\-+/=.~]/;
 
 const PEM_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
@@ -82,9 +86,10 @@ export function verifyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
 /**
  * Writes output to the log file with secrets redacted. Text is redacted a line at a time, and an open private
  * key block is held back until it ends (or grows too long), so that a secret is never split between two
- * redactions. Stops writing at `MAX_VERIFY_LOG_BYTES` but keeps the redacted tail in memory.
+ * redactions. A line longer than `MAX_LINE_CHARS` is cut where no token straddles the cut (when it can be
+ * helped), so memory stays bounded. Stops writing at `MAX_VERIFY_LOG_BYTES` but keeps the redacted tail.
  */
-class RedactedLog {
+export class RedactedLog {
   private readonly fd: number;
   private pending = '';
   private masking = false;
@@ -95,6 +100,11 @@ class RedactedLog {
   constructor(file: string) {
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     this.fd = openSync(file, 'w', 0o600);
+  }
+
+  /** Text not written yet: about `MAX_LINE_CHARS` at most, `MAX_HELD_CHARS` inside a private key block. */
+  get pendingChars(): number {
+    return this.pending.length;
   }
 
   append(chunk: string): void {
@@ -123,6 +133,7 @@ class RedactedLog {
         return;
       }
       let cut = final ? this.pending.length : this.pending.lastIndexOf('\n') + 1;
+      if (!final && this.pending.length - cut > MAX_LINE_CHARS) cut = forcedCut(this.pending);
       const open = openKeyBlock(this.pending, cut);
       if (open !== undefined && !final) {
         if (this.pending.length - open < MAX_HELD_CHARS) cut = open;
@@ -151,6 +162,17 @@ class RedactedLog {
     writeSync(this.fd, text);
     this.written += bytes;
   }
+}
+
+/**
+ * Where to cut a long line: after its last non-token character, else shortly before its end. The last 64
+ * characters always stay behind, so a key marker or token arriving in pieces is seen whole next time.
+ */
+function forcedCut(text: string): number {
+  for (let i = text.length - 65; i >= Math.max(0, text.length - 4096); i--) {
+    if (!TOKEN_CHAR.test(text[i] as string)) return i + 1;
+  }
+  return text.length - 512;
 }
 
 /** Start of the line holding the last private key block of `text[0, cut)` that has no END after it. */
