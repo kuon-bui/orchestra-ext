@@ -1,4 +1,13 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  linkSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { MOCK_AGENT_MAIN, scenarioPath } from '@orchestra/mock-agent';
@@ -25,7 +34,7 @@ import { systemClock } from '../util/clock.ts';
 import { createEventBus } from '../util/event-bus.ts';
 import { createTestLogger } from '../util/log.ts';
 import { repoDataDir } from '../util/paths.ts';
-import { WorkspaceManager } from '../workspace/workspace-manager.ts';
+import { WorkspaceManager, WorktreeResetError } from '../workspace/workspace-manager.ts';
 import { newId } from '../util/ids.ts';
 import { Engine } from './engine.ts';
 import type { EngineModules, Integrator, ReviewEngine } from './engine.ts';
@@ -806,5 +815,104 @@ describe('fix-round findings', () => {
     expect(taskFile).toContain('The file has no header.');
     expect(promptOf(runsOf(task.id)[1]!.id)).toContain('You are fixing that subtask');
     expectSlotsBalanced(h, task.id);
+  });
+});
+
+describe('fix-round 2 findings', () => {
+  const lateAgent = () => path.join(home, process.platform === 'win32' ? 'late-agent.exe' : 'late-agent');
+
+  it('recovers a subtask blocked by an agent that could not start once the agent is installed and retried', async () => {
+    const command = lateAgent();
+    const h = start({ agents: { alpha: { scenario: IMPLEMENT, command } }, plan: planOf(subtask('S1')) });
+    const task = await runTask(h);
+    expect(subtaskOf(task.id, 'S1').state).toBe('blocked');
+    expect(h.engine.registry.healthState('alpha')).toBe('unhealthy');
+
+    // "Install" the agent: the configured command now exists (no config change, so only a probe sees it).
+    try {
+      linkSync(process.execPath, command);
+    } catch {
+      copyFileSync(process.execPath, command);
+    }
+    await h.engine.taskService.transitionSubtask(subtaskOf(task.id, 'S1').id, 'ready', 'user retry');
+    await h.engine.settled();
+
+    expect(subtaskOf(task.id, 'S1')).toMatchObject({ state: 'merged', assignedAgent: 'alpha' });
+    expect(h.engine.registry.healthState('alpha')).toBe('healthy');
+    expect(runsOf(task.id).map((r) => r.state)).toEqual(['failed', 'succeeded']);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('treats a transient startup failure as a crash on the same agent, not as an unavailable agent', async () => {
+    // The mock exits before answering initialize: agent_exited, which may well pass next time.
+    const h = start({
+      agents: { alpha: { scenario: 'does-not-exist' }, beta: { scenario: IMPLEMENT } },
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+    expect(runsOf(task.id).map((r) => r.agentId)).toEqual(['alpha', 'alpha']);
+    expect(subtaskOf(task.id, 'S1').state).toBe('failed');
+    expect(lastReason(task.id, 'subtask.state_changed', 'failed')).toMatch(/^agent_failed: /);
+    expect(h.engine.registry.healthState('alpha')).toBe('healthy');
+    expect(store.events.since(0).filter((e) => e.type === 'agent.health_changed')).toHaveLength(0);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('does not take a new baseline when planning is asked for a task past planning', async () => {
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf(subtask('S1')),
+      maxParallelRuns: 0,
+    });
+    const task = await runTask(h);
+    expect(taskOf(task.id).state).toBe('running');
+    repo.write('intruder.txt', 'x');
+    h.engine.startTask(task.id);
+    await h.engine.settled();
+    expect(await h.engine.guardMainRepo(task.id)).toBe(false);
+    expect(lastReason(task.id, 'task.state_changed', 'failed')).toBe('main_repo_modified');
+  });
+
+  it('fails the task when no main-repo baseline can be taken before planning', async () => {
+    const h = start({ agents: { alpha: { scenario: IMPLEMENT } }, plan: planOf(subtask('S1')) });
+    vi.spyOn(h.workspace, 'statusSnapshot').mockRejectedValueOnce(new Error('git status broke'));
+    const task = await runTask(h);
+    expect(taskOf(task.id).state).toBe('failed');
+    expect(lastReason(task.id, 'task.state_changed', 'failed')).toBe('main_repo_unchecked: git status broke');
+    expect(store.runs.listByTask(task.id)).toHaveLength(0);
+  });
+
+  it('fails the subtask as workspace_dirty instead of retrying when the failed run cannot be saved', async () => {
+    const h = start({
+      agents: { alpha: { scenario: 'implement-crash-then-ok', stateful: true } },
+      plan: planOf(subtask('S1')),
+    });
+    vi.spyOn(h.workspace, 'saveUncommitted').mockRejectedValueOnce(new Error('disk full'));
+    const task = await runTask(h);
+    expect(runsOf(task.id)).toHaveLength(1);
+    expect(subtaskOf(task.id, 'S1').state).toBe('failed');
+    expect(lastReason(task.id, 'subtask.state_changed', 'failed')).toBe('workspace_dirty: disk full');
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('reports the saved ref of a run whose worktree could not be reset', async () => {
+    const h = start({
+      agents: { alpha: { scenario: 'implement-crash-then-ok', stateful: true } },
+      plan: planOf(subtask('S1')),
+    });
+    const saved = { ref: 'refs/orchestra/stash/x', commit: 'c0ffee' };
+    vi.spyOn(h.workspace, 'saveUncommitted').mockRejectedValueOnce(
+      new WorktreeResetError('wt', saved, new Error('clean refused')),
+    );
+    const task = await runTask(h);
+    const failed = events(task.id, 'subtask.state_changed').find(
+      (e) => (e.payload as { to: string }).to === 'failed',
+    );
+    expect(failed?.payload).toMatchObject({
+      reason: expect.stringMatching(
+        /^workspace_dirty: saved refs\/orchestra\/stash\/x but could not reset wt/,
+      ),
+      savedChanges: [{ runId: runsOf(task.id)[0]!.id, ...saved }],
+    });
   });
 });

@@ -2,8 +2,14 @@ import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { AgentEvent, RunState } from '@orchestra/protocol';
 import { AgentCrashedError, RunTimeoutError } from '../agents/errors.ts';
 
-/** `unavailable`: the session could not be started (not installed, spawn failed, ...), login aside. */
+/**
+ * `unavailable`: the agent cannot be launched at all (not installed, cannot be spawned). Other startup
+ * failures (`startup_timeout`, `agent_exited`, `session_failed`, ...) are `other`: they may well pass.
+ */
 export type RunErrorKind = 'timeout' | 'crash' | 'auth' | 'unavailable' | 'other';
+
+/** `AgentUnavailable` reasons meaning the agent's executable cannot be started. */
+const CANNOT_LAUNCH: readonly string[] = ['command_not_found', 'spawn_failed'];
 
 export type RunOutcome = {
   state: RunState;
@@ -52,8 +58,10 @@ export function classifyRunEnd({ done, error, partialText }: RunEnd): RunOutcome
     };
   }
   if (error !== undefined) {
-    const unavailable = error instanceof OrchestraError && error.code === ErrorCodes.AgentUnavailable;
-    const auth = unavailable && error.message === 'not_authenticated';
+    const startFailure = error instanceof OrchestraError && error.code === ErrorCodes.AgentUnavailable;
+    const auth = startFailure && error.message === 'not_authenticated';
+    // Only an agent that cannot be launched at all is unavailable; a slow or failed startup is transient.
+    const unavailable = startFailure && CANNOT_LAUNCH.includes(error.message);
     return {
       ...base,
       state: 'failed',

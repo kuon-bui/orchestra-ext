@@ -269,7 +269,7 @@ describe('RunManager with the mock agent', () => {
     const { runId, done } = rm.start({ ...input(adapter), agentId: 'nope' });
     expect(await done).toMatchObject({
       state: 'failed',
-      error: { kind: 'unavailable', message: 'unknown_agent' },
+      error: { kind: 'other', message: 'unknown_agent' },
     });
     expect(fx.store.runs.get(runId)?.state).toBe('failed');
     expect(types(stored())).toEqual(['run.started', 'run.ended']);

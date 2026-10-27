@@ -3,7 +3,12 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTempRepo, type TempRepo } from '../../test/helpers/temp-repo.ts';
 import { GitCli, GitError, type GitResult, type GitRunOptions } from './git.ts';
-import { WIN32_MAX_WORKTREE_PATH, WORKTREE_EXCLUDES, WorkspaceManager } from './workspace-manager.ts';
+import {
+  WIN32_MAX_WORKTREE_PATH,
+  WORKTREE_EXCLUDES,
+  WorkspaceManager,
+  WorktreeResetError,
+} from './workspace-manager.ts';
 
 let repo: TempRepo;
 let dataDir: string;
@@ -378,6 +383,30 @@ describe('saveUncommitted', () => {
     expect(await wm.saveUncommitted(dir, 'refs/orchestra/stash/R3', 'nothing')).toBeNull();
     expect(repo.git(['for-each-ref', 'refs/orchestra/'])).toBe('');
     expect(repo.git(['stash', 'list'])).toBe('');
+  });
+
+  it('reports the saved ref when the worktree cannot be reset afterwards', async () => {
+    class FailingClean extends GitCli {
+      override async run(args: readonly string[], options: GitRunOptions = {}): Promise<GitResult> {
+        if (args[0] === 'clean') throw new GitError(args, repo.path, 1, 'clean refused');
+        return super.run(args, options);
+      }
+    }
+    const failing = new WorkspaceManager({
+      repoPath: repo.path,
+      dataDir,
+      git: new FailingClean({ cwd: repo.path }),
+    });
+    const dir = await worktree('k1');
+    write(dir, 'x.txt', 'x');
+    const error = await failing
+      .saveUncommitted(dir, 'refs/orchestra/stash/R4', 'crash')
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WorktreeResetError);
+    expect((error as WorktreeResetError).saved).toEqual({
+      ref: 'refs/orchestra/stash/R4',
+      commit: repo.git(['rev-parse', 'refs/orchestra/stash/R4']),
+    });
   });
 
   it('refuses a ref outside refs/orchestra/', async () => {

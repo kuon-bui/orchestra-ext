@@ -214,21 +214,32 @@ export class Engine {
   /** Plans a `draft` task, or a `planning` one again (`task.start`); at most one planning per task at a time. */
   startTask(taskId: string): void {
     if (this.planning.has(taskId)) return;
-    // The planner runs are guarded too, against the main repo as it was before planning.
-    const run = this.retakeSnapshot(taskId, 'planning')
-      .catch((error: unknown) =>
-        this.logger.warn('engine: no main-repo baseline before planning', {
-          taskId,
-          error: messageOf(error),
-        }),
-      )
-      .then(() => this.planner.plan(taskId))
+    const run = this.planWithBaseline(taskId)
       .catch((error: unknown) =>
         this.logger.warn('engine: planning failed', { taskId, error: String(error) }),
       )
       .finally(() => this.planning.delete(taskId));
     this.planning.set(taskId, run);
     this.track(run);
+  }
+
+  /**
+   * The planner runs are guarded against the main repo as it was before planning. Only a task that is
+   * about to be planned gets a new baseline: re-taking one for a task past planning would hide the
+   * changes made since its own baseline (plan() then refuses that task anyway). Without a baseline the
+   * guard cannot work, so the task fails rather than plans unchecked.
+   */
+  private async planWithBaseline(taskId: string): Promise<void> {
+    const state = this.taskService.getTask(taskId).task.state;
+    if (state === 'draft' || state === 'planning') {
+      try {
+        await this.retakeSnapshot(taskId, 'planning');
+      } catch (error) {
+        await this.failTask(taskId, `main_repo_unchecked: ${messageOf(error)}`);
+        return;
+      }
+    }
+    await this.planner.plan(taskId);
   }
 
   /**
@@ -354,9 +365,20 @@ export class Engine {
         if (!taskId) return;
         const { from, to, subtaskId } = event.payload as StateChange & { subtaskId: string };
         if (to === 'ready' && (from === 'blocked' || from === 'failed')) {
-          // A retry by the user starts with every implementer allowed again.
+          // A retry by the user starts with every implementer allowed again and with fresh health: an
+          // agent marked unavailable may have been installed meanwhile. Expired first, so that no tick
+          // in between blocks the subtask again on the old health.
           this.excluded.delete(subtaskId);
           this.timeoutReassigned.delete(subtaskId);
+          this.registry.expireHealth();
+          this.track(
+            this.registry
+              .refreshHealth()
+              .catch((error: unknown) =>
+                this.logger.warn('engine: health refresh failed', { taskId, error: messageOf(error) }),
+              )
+              .finally(() => this.tick(taskId)),
+          );
         }
         if (to === 'merged' || to === 'skipped') {
           // Task 18 hook: once every subtask is merged or skipped, integration starts from here.
@@ -605,7 +627,9 @@ export class Engine {
   private retakeSnapshot(taskId: string, why: string): Promise<StatusSnapshot> {
     this.snapshots.delete(taskId);
     this.logger.info('engine: main-repo baseline taken', { taskId, why });
-    return this.snapshotOf(taskId);
+    const snapshot = this.snapshotOf(taskId);
+    this.track(snapshot);
+    return snapshot;
   }
 
   private async mainRepoUnchanged(taskId: string): Promise<boolean> {

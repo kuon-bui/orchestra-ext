@@ -223,13 +223,29 @@ export class AgentRegistry {
     const config = this.configs.get(id);
     if (!config) return;
     const previous = this.cachedHealth(id);
-    this.store(id, {
-      ready: false,
-      installed: previous?.installed ?? false,
-      authenticated: previous?.authenticated ?? 'unknown',
-      detail,
-      ...(config.hint ? { hint: config.hint } : {}),
-    });
+    // Unknown -> not ready is news too, unlike a first probe (whose result clients read from agents.list).
+    this.store(
+      id,
+      {
+        ready: false,
+        installed: previous?.installed ?? false,
+        authenticated: previous?.authenticated ?? 'unknown',
+        detail,
+        ...(config.hint ? { hint: config.hint } : {}),
+      },
+      true,
+    );
+  }
+
+  /**
+   * Makes the cached health of the given agents (default: all) unknown until they are probed again, so
+   * that nothing is decided on it meanwhile; the old value is kept only to detect a change.
+   */
+  expireHealth(ids: string[] = this.ids()): void {
+    for (const id of ids) {
+      const entry = this.entries.get(id);
+      if (entry) entry.stale = true;
+    }
   }
 
   /** Reserves a slot for a run of `id`; false when the agent is at its `maxConcurrent` (nothing reserved). */
@@ -331,10 +347,10 @@ export class AgentRegistry {
   }
 
   /** Caches the probe and publishes `agent.health_changed` when it differs from what was known before. */
-  private store(id: string, health: HealthStatus): void {
+  private store(id: string, health: HealthStatus, announceFirst = false): void {
     const previous = this.entries.get(id)?.health;
     this.entries.set(id, { health, stale: false });
-    if (!previous || sameHealth(previous, health)) return;
+    if (previous ? sameHealth(previous, health) : !announceFirst) return;
     this.publisher?.transact((append) => {
       append({
         taskId: null,

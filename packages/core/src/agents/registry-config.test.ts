@@ -158,6 +158,34 @@ describe('agent.health_changed', () => {
     registry.markUnavailable('ghost', 'x'); // unknown agents are ignored
   });
 
+  it('markUnavailable publishes even when the agent was never probed', () => {
+    const { registry } = probed([cfg('a')]);
+    registry.markUnavailable('a', 'spawn_failed');
+    expect(registry.healthState('a')).toBe('unhealthy');
+    expect(stored()).toHaveLength(1);
+    expect(stored()[0]?.payload).toMatchObject({
+      agentId: 'a',
+      health: { ready: false, detail: 'spawn_failed' },
+    });
+  });
+
+  it('expireHealth makes cached health unknown until the next probe, which publishes a change', async () => {
+    const { registry, calls } = probed([cfg('a'), cfg('b')]);
+    await registry.ensureHealth();
+    registry.markUnavailable('a', 'command_not_found');
+    registry.expireHealth();
+    expect(registry.healthState('a')).toBe('unknown');
+    expect(registry.healthState('b')).toBe('unknown');
+    await registry.ensureHealth();
+    expect(calls.sort()).toEqual(['a', 'a', 'b', 'b']);
+    expect(registry.isHealthy('a')).toBe(true);
+    // not ready (marked) -> ready (probed): two changes; b did not change.
+    expect(stored().map((e) => (e.payload as { health: { ready: boolean } }).health.ready)).toEqual([
+      false,
+      true,
+    ]);
+  });
+
   it('works without a publisher', async () => {
     const { registry, answers } = probed([cfg('a')], false);
     await registry.refreshHealth();

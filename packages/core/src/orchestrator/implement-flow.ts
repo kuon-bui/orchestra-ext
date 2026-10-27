@@ -3,6 +3,7 @@ import path from 'node:path';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { ConfigV1, ReportV1, RunKind, SubtaskRecord, TaskDetail } from '@orchestra/protocol';
 import type { Logger } from '../util/log.ts';
+import { WorktreeResetError } from '../workspace/workspace-manager.ts';
 import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { TASK_FILE } from './context-builder.ts';
 import type { DependencySummary, buildTaskFile } from './context-builder.ts';
@@ -138,7 +139,9 @@ export class ImplementFlow {
       return this.next(0);
     }
 
-    await this.saveChanges(runId);
+    const unsaved = await this.saveChanges(runId);
+    // Whoever runs next (a retry, another agent, a resume) would commit the failed run's partial files.
+    if (unsaved) return { kind: 'failed', reason: `workspace_dirty: ${unsaved}` };
     const failure = classifyFailure(outcome);
     const { step, counters } = nextStep(failure, outcome, this.counters, this.deps.rateLimitDelaysMs);
     this.counters = counters;
@@ -237,8 +240,11 @@ export class ImplementFlow {
     }
   }
 
-  /** Keeps what the failed run left uncommitted and resets the worktree to its last commit. */
-  private async saveChanges(runId: string): Promise<void> {
+  /**
+   * Keeps what the failed run left uncommitted and resets the worktree to its last commit. Returns why
+   * that failed (the worktree may still hold the run's changes), or undefined when it is clean.
+   */
+  private async saveChanges(runId: string): Promise<string | undefined> {
     const ref = `refs/orchestra/stash/${runId}`;
     try {
       const commit = await this.deps.workspace.saveUncommitted(
@@ -247,8 +253,12 @@ export class ImplementFlow {
         `[orchestra] uncommitted changes of run ${runId}`,
       );
       if (commit) this.savedChanges.push({ runId, ref, commit });
+      return undefined;
     } catch (error) {
-      this.deps.logger?.warn('could not save the changes of a failed run', { runId, error: String(error) });
+      if (error instanceof WorktreeResetError) this.savedChanges.push({ runId, ...error.saved });
+      const message = error instanceof Error ? error.message : String(error);
+      this.deps.logger?.error('could not save the changes of a failed run', { runId, error: message });
+      return message;
     }
   }
 

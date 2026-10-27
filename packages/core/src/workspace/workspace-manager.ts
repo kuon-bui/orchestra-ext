@@ -80,6 +80,24 @@ function isStrictlyInside(root: string, candidate: string): boolean {
 /** Where `saveUncommitted` may keep the changes of failed runs. */
 export const SAVE_REF_PREFIX = 'refs/orchestra/';
 
+/** `saveUncommitted` kept the changes under `saved.ref` but could not reset the worktree afterwards. */
+export class WorktreeResetError extends Error {
+  readonly worktree: string;
+  readonly saved: { ref: string; commit: string };
+
+  constructor(worktree: string, saved: { ref: string; commit: string }, cause: unknown) {
+    super(
+      `saved ${saved.ref} but could not reset ${worktree}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      {
+        cause,
+      },
+    );
+    this.name = 'WorktreeResetError';
+    this.worktree = worktree;
+    this.saved = saved;
+  }
+}
+
 const ORCHESTRA_DIR = '.orchestra/';
 
 /** Drops the `-z` porcelain v1 entries whose paths all lie in `.orchestra/` (a rename or copy has two). */
@@ -285,8 +303,12 @@ export class WorkspaceManager {
         { cwd: worktree },
       );
       await this.git.run(['update-ref', ref, commit], { cwd: worktree });
-      await this.git.run(['reset', '-q', '--hard', 'HEAD'], { cwd: worktree });
-      await this.git.run(['clean', '-q', '-f', '-d'], { cwd: worktree });
+      try {
+        await this.git.run(['reset', '-q', '--hard', 'HEAD'], { cwd: worktree });
+        await this.git.run(['clean', '-q', '-f', '-d'], { cwd: worktree });
+      } catch (error) {
+        throw new WorktreeResetError(worktree, { ref, commit }, error);
+      }
       return commit;
     } finally {
       rmSync(index, { force: true });
