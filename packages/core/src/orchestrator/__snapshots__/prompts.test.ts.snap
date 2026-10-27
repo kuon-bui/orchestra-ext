@@ -1,0 +1,54 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`buildPrompt > fix prompt 1`] = `
+"Read ORCHESTRA_TASK.md in the current directory. It holds the task, the plan, your subtask and the issues the reviewer found in your previous attempt.
+
+You are fixing that subtask. Resolve every blocker and major issue and any acceptance criterion marked as not met; edit files only inside the area assigned to your subtask (its paths). Run the relevant tests, and do not commit: Orchestra commits your changes.
+
+When you are done, write ORCHESTRA_RESULT.json in the current directory, a single JSON object conforming to orchestra/report.v1 (the schema is inlined in ORCHESTRA_TASK.md).
+"
+`;
+
+exports[`buildPrompt > implement prompt 1`] = `
+"Read ORCHESTRA_TASK.md in the current directory. It holds the task, the plan and your subtask.
+
+You are the implementer. Edit files only inside the area assigned to your subtask (its paths); if you must touch anything else, stop and describe why in openQuestions instead. Meet every acceptance criterion, run the relevant tests, and do not commit: Orchestra commits your changes.
+
+When you are done, write ORCHESTRA_RESULT.json in the current directory, a single JSON object conforming to orchestra/report.v1 (the schema is inlined in ORCHESTRA_TASK.md).
+"
+`;
+
+exports[`buildPrompt > integrate_fix prompt 1`] = `
+"Read ORCHESTRA_TASK.md in the current directory. It holds the task and the plan whose subtasks were merged into this worktree.
+
+You are fixing the integration: the merged result fails verification. The failing command and its output follow.
+
+\`\`\`
+FAIL src/a.test.ts
+AssertionError: expected 1 to be 2
+\`\`\`
+
+Make the smallest change that makes the command pass. You may edit any file this requires, but do not rewrite or revert the subtasks' work. Do not commit: Orchestra commits your changes.
+
+When you are done, write ORCHESTRA_RESULT.json in the current directory, a single JSON object conforming to orchestra/report.v1 (the schema is inlined in ORCHESTRA_TASK.md).
+"
+`;
+
+exports[`buildPrompt > plan prompt 1`] = `
+"Read ORCHESTRA_TASK.md in the current directory. It holds the task you must plan.
+
+You are the planner. Do not modify files: this run is read-only, so you may only read and search the repository to understand it.
+Split the task into small subtasks that can be implemented and reviewed independently. For each subtask give a key (S1, S2, ...), the files or directories it may edit (paths), acceptance criteria, and the keys it depends on. Subtasks that do not depend on each other must not share paths.
+
+When you are done, write ORCHESTRA_RESULT.json in the current directory, a single JSON object conforming to orchestra/plan.v1 (the schema is inlined in ORCHESTRA_TASK.md).
+"
+`;
+
+exports[`buildPrompt > review prompt 1`] = `
+"Read ORCHESTRA_TASK.md in the current directory. It holds the task, the plan and the subtask under review.
+
+You are the reviewer. Do not modify files: this run is read-only. The change to review is the diff in ORCHESTRA_DIFF.patch in the current directory; read it, and read the surrounding code where you need context. Check every acceptance criterion and report each problem with its severity, path and line.
+
+When you are done, write ORCHESTRA_RESULT.json in the current directory, a single JSON object conforming to orchestra/review.v1 (the schema is inlined in ORCHESTRA_TASK.md).
+"
+`;

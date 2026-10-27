@@ -34,3 +34,10 @@ export const validatePlan = makeValidator<PlanV1>(planSchema);
 export const validateReport = makeValidator<ReportV1>(reportSchema);
 export const validateReview = makeValidator<ReviewV1>(reviewSchema);
 export const validateConfig = makeValidator<ConfigV1>(configSchema);
+
+/** The raw JSON Schemas of the three agent result documents, for inlining into agent prompts. */
+export const RESULT_SCHEMAS = {
+  'plan.v1': planSchema,
+  'report.v1': reportSchema,
+  'review.v1': reviewSchema,
+} as const;

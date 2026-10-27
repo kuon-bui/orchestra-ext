@@ -1,0 +1,168 @@
+import type { PlanRecord, ReportV1, ReviewV1, SubtaskRecord, TaskRecord } from '@orchestra/protocol';
+import { describe, expect, it } from 'vitest';
+import { buildTaskFile, type BuildTaskFileInput } from './context-builder.ts';
+
+const task: TaskRecord = {
+  id: 'T1',
+  title: 'Add a greeting module',
+  description: 'Create src/greet.ts exporting greet(name).\nIt must be covered by tests.',
+  state: 'running',
+  mode: 'auto',
+  baseCommit: 'a'.repeat(40),
+  integrationBranch: 'orchestra/T1',
+  createdAt: 1,
+  updatedAt: 1,
+};
+
+const plan: PlanRecord = {
+  id: 'P1',
+  taskId: 'T1',
+  version: 2,
+  authorAgent: 'claude',
+  status: 'approved',
+  createdAt: 1,
+  body: {
+    summary: 'Three steps: module, tests, docs.',
+    assumptions: ['Vitest is already configured'],
+    subtasks: [
+      {
+        key: 'S1',
+        title: 'Greeting module',
+        description: 'Write greet().',
+        paths: ['src/greet.ts'],
+        acceptance: ['greet("a") returns "hello a"'],
+        dependsOn: [],
+        size: 'S',
+      },
+      {
+        key: 'S2',
+        title: 'Tests | edge cases',
+        description: 'Cover greet().\nInclude empty names.',
+        paths: ['src/greet.test.ts', 'test/'],
+        acceptance: ['tests pass', 'empty name is rejected'],
+        dependsOn: ['S1'],
+      },
+      {
+        key: 'S3',
+        title: 'Docs',
+        description: 'Document greet().',
+        paths: ['README.md'],
+        acceptance: ['README mentions greet'],
+        dependsOn: ['S1', 'S2'],
+        size: 'M',
+      },
+    ],
+    verify: ['pnpm test'],
+  },
+};
+
+const subtask = (key: string): SubtaskRecord => {
+  const s = plan.body.subtasks.find((x) => x.key === key)!;
+  return {
+    id: `sub-${key}`,
+    taskId: 'T1',
+    planId: 'P1',
+    key,
+    title: s.title,
+    spec: { description: s.description, paths: s.paths, acceptance: s.acceptance },
+    dependsOn: s.dependsOn,
+    state: 'in_progress',
+    reviewRound: 0,
+  };
+};
+
+const s1Report: ReportV1 = {
+  status: 'done',
+  summary: 'Added greet() in src/greet.ts.',
+  changedFiles: ['src/greet.ts'],
+  openQuestions: ['Should greet() trim names?'],
+};
+
+const feedback: ReviewV1 = {
+  verdict: 'request_changes',
+  summary: 'Empty names are not handled.',
+  issues: [
+    {
+      severity: 'major',
+      path: 'src/greet.ts',
+      line: 3,
+      message: 'greet("") returns "hello ".',
+      suggestion: 'Throw.',
+    },
+    { severity: 'nit', message: 'Missing trailing newline.' },
+  ],
+  acceptanceCheck: [
+    { criterion: 'tests pass', met: true },
+    { criterion: 'empty name is rejected', met: false, evidence: 'no test for ""' },
+  ],
+};
+
+const base: BuildTaskFileInput = { task, plan, depSummaries: [], runKind: 'implement', round: 0 };
+const s1Dependency = [{ key: 'S1', title: 'Greeting module', report: s1Report }];
+
+describe('buildTaskFile', () => {
+  it('implement run for the middle subtask of a 3-subtask plan', () => {
+    const file = buildTaskFile({ ...base, subtask: subtask('S2'), depSummaries: s1Dependency });
+    expect(file).toMatchSnapshot();
+  });
+
+  it('fix run carries the previous review and the round', () => {
+    const file = buildTaskFile({
+      ...base,
+      runKind: 'fix',
+      round: 1,
+      subtask: subtask('S2'),
+      reviewFeedback: feedback,
+      depSummaries: s1Dependency,
+    });
+    expect(file).toMatchSnapshot();
+  });
+
+  it('review run is read-only and asks for review.v1', () => {
+    const file = buildTaskFile({ ...base, runKind: 'review', subtask: subtask('S3') });
+    expect(file).toMatchSnapshot();
+  });
+
+  it('plan run has no plan yet and no subtask in its front-matter', () => {
+    const file = buildTaskFile({ task, depSummaries: [], runKind: 'plan', round: 0 });
+    expect(file).toMatchSnapshot();
+  });
+
+  it('integrate_fix run has the plan but no subtask', () => {
+    const file = buildTaskFile({ ...base, runKind: 'integrate_fix', round: 2 });
+    expect(file).toMatchSnapshot();
+  });
+
+  it('starts with machine-parseable front-matter', () => {
+    const file = buildTaskFile({ ...base, runKind: 'fix', round: 3, subtask: subtask('S1') });
+    expect(file.startsWith('---\nkind: fix\ntaskId: T1\nsubtaskKey: S1\nround: 3\n---\n')).toBe(true);
+    const plain = buildTaskFile({ task, depSummaries: [], runKind: 'plan', round: 0 });
+    expect(plain.startsWith('---\nkind: plan\ntaskId: T1\nround: 0\n---\n')).toBe(true);
+  });
+
+  it('shows the allowed paths and acceptance criteria of the subtask, but not for read-only runs', () => {
+    const implement = buildTaskFile({ ...base, subtask: subtask('S2') });
+    expect(implement).toContain('- `src/greet.test.ts`');
+    expect(implement).toContain('- empty name is rejected');
+    expect(implement).toContain('S2 (this subtask)');
+    expect(implement).toContain('| Tests \\| edge cases |');
+    const review = buildTaskFile({ ...base, runKind: 'review', subtask: subtask('S2') });
+    expect(review).toContain('do not modify any file');
+    expect(review).not.toContain('Edit only inside these paths');
+  });
+
+  it('inlines the schema that matches the run kind', () => {
+    const plain = { task, depSummaries: [], round: 0 };
+    expect(buildTaskFile({ ...plain, runKind: 'plan' })).toContain('"$id": "orchestra/plan.v1"');
+    expect(buildTaskFile({ ...base, subtask: subtask('S1') })).toContain('"$id": "orchestra/report.v1"');
+    expect(buildTaskFile({ ...base, runKind: 'review', subtask: subtask('S1') })).toContain(
+      '"$id": "orchestra/review.v1"',
+    );
+  });
+
+  it('refuses a subtask run without a subtask', () => {
+    for (const runKind of ['implement', 'review', 'fix'] as const) {
+      expect(() => buildTaskFile({ ...base, runKind })).toThrow('needs a subtask');
+    }
+  });
+});

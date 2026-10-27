@@ -5,6 +5,7 @@ import { copyFileSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:f
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { readPromptTemplates } from '../packages/core/src/orchestrator/prompts.ts';
 import { readMigrations } from '../packages/core/src/store/migrate.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -29,6 +30,9 @@ await build({
   define: {
     __ORCHESTRA_MIGRATIONS__: JSON.stringify(
       readMigrations(path.join(root, 'packages', 'core', 'src', 'store', 'migrations')),
+    ),
+    __ORCHESTRA_PROMPTS__: JSON.stringify(
+      readPromptTemplates(path.join(root, 'packages', 'core', 'src', 'orchestrator', 'prompts')),
     ),
   },
   // Bundled CommonJS dependencies may call require() on builtins; ESM output has no `require`.

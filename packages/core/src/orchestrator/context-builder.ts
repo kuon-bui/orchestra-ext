@@ -1,0 +1,182 @@
+import {
+  RESULT_SCHEMAS,
+  type PlanRecord,
+  type ReportV1,
+  type ReviewV1,
+  type RunKind,
+  type SubtaskRecord,
+  type TaskRecord,
+} from '@orchestra/protocol';
+import { RESULT_FILE, resultSchemaFor } from './result-extractor.ts';
+
+export const TASK_FILE = 'ORCHESTRA_TASK.md';
+
+/** What a finished dependency subtask reported, for the subtasks that build on it. */
+export type DependencySummary = { key: string; title: string; report: ReportV1 };
+
+export type BuildTaskFileInput = {
+  task: TaskRecord;
+  /** Absent while the plan is being made. */
+  plan?: PlanRecord;
+  /** Required for implement, review and fix runs. */
+  subtask?: SubtaskRecord;
+  depSummaries: DependencySummary[];
+  /** The previous round's review of this subtask. */
+  reviewFeedback?: ReviewV1;
+  runKind: RunKind;
+  /** 0 for the first attempt, then the review round (or retry) number. */
+  round: number;
+};
+
+const READ_ONLY_KINDS: readonly RunKind[] = ['plan', 'review'];
+
+const cell = (text: string) => text.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
+const code = (text: string) => `\`${text.replace(/`/g, "'")}\``;
+const list = (items: string[]) => items.map((item) => `- ${item}`);
+
+function frontMatter(input: BuildTaskFileInput): string[] {
+  return [
+    '---',
+    `kind: ${input.runKind}`,
+    `taskId: ${input.task.id}`,
+    ...(input.subtask ? [`subtaskKey: ${input.subtask.key}`] : []),
+    `round: ${input.round}`,
+    '---',
+  ];
+}
+
+function taskSection({ task }: BuildTaskFileInput): string[] {
+  const lines = ['## Task', '', `**${task.title}**`, '', task.description.trim()];
+  if (task.scope && task.scope.length > 0) {
+    lines.push('', 'Task scope (paths the task is limited to):', ...list(task.scope.map(code)));
+  }
+  return lines;
+}
+
+function planSection({ plan, subtask, runKind }: BuildTaskFileInput): string[] {
+  if (!plan) return [];
+  const { body } = plan;
+  const heading = runKind === 'plan' ? 'Previous plan' : 'Plan';
+  const lines = ['## ' + heading, '', `Version ${plan.version}. ${body.summary.trim()}`];
+  if (body.assumptions && body.assumptions.length > 0)
+    lines.push('', 'Assumptions:', ...list(body.assumptions));
+  lines.push('', '| Key | Title | Depends on | Paths | Size |', '| --- | --- | --- | --- | --- |');
+  for (const s of body.subtasks) {
+    const key = s.key === subtask?.key ? `${s.key} (this subtask)` : s.key;
+    lines.push(
+      `| ${cell(key)} | ${cell(s.title)} | ${cell(s.dependsOn.join(', ') || '-')} | ` +
+        `${cell(s.paths.map(code).join(', ') || '-')} | ${s.size ?? '-'} |`,
+    );
+  }
+  if (body.verify && body.verify.length > 0) {
+    lines.push('', 'Verification commands run after integration:', ...list(body.verify.map(code)));
+  }
+  return lines;
+}
+
+function editArea({ runKind, subtask }: BuildTaskFileInput): string[] {
+  if (READ_ONLY_KINDS.includes(runKind)) return ['This run is read-only: do not modify any file.'];
+  if (!subtask) return ['Any file needed to make the failing command pass; keep the change minimal.'];
+  if (subtask.spec.paths.length === 0) {
+    return ['No paths were declared: edit only what the description requires.'];
+  }
+  return ['Edit only inside these paths:', ...list(subtask.spec.paths.map(code))];
+}
+
+function subtaskSection(input: BuildTaskFileInput): string[] {
+  const { subtask, runKind } = input;
+  if (!subtask) return [];
+  const heading = runKind === 'review' ? 'Subtask under review' : 'Your subtask';
+  return [
+    `## ${heading}: ${subtask.key} - ${subtask.title}`,
+    '',
+    subtask.spec.description.trim(),
+    '',
+    '### Allowed edit area',
+    '',
+    ...editArea(input),
+    '',
+    '### Acceptance criteria',
+    '',
+    ...list(subtask.spec.acceptance),
+  ];
+}
+
+function dependenciesSection({ depSummaries }: BuildTaskFileInput): string[] {
+  if (depSummaries.length === 0) return [];
+  const lines = ['## Completed dependencies'];
+  for (const { key, title, report } of depSummaries) {
+    lines.push('', `### ${key} - ${title} (${report.status})`, '', report.summary.trim());
+    if (report.changedFiles.length > 0)
+      lines.push('', 'Changed files:', ...list(report.changedFiles.map(code)));
+    if (report.openQuestions && report.openQuestions.length > 0) {
+      lines.push('', 'Open questions:', ...list(report.openQuestions));
+    }
+  }
+  return lines;
+}
+
+function feedbackSection({ reviewFeedback }: BuildTaskFileInput): string[] {
+  if (!reviewFeedback) return [];
+  const lines = [
+    '## Previous review',
+    '',
+    `Verdict: ${reviewFeedback.verdict}. ${reviewFeedback.summary.trim()}`,
+  ];
+  if (reviewFeedback.issues.length > 0) {
+    lines.push('', 'Issues:');
+    for (const issue of reviewFeedback.issues) {
+      const where = issue.path
+        ? ` ${code(issue.line === undefined ? issue.path : `${issue.path}:${issue.line}`)}`
+        : '';
+      lines.push(`- [${issue.severity}]${where} ${issue.message.trim()}`);
+      if (issue.suggestion) lines.push(`  Suggestion: ${issue.suggestion.trim()}`);
+    }
+  }
+  const unmet = reviewFeedback.acceptanceCheck.filter((c) => !c.met);
+  if (unmet.length > 0) {
+    lines.push('', 'Acceptance criteria not met:');
+    for (const c of unmet) lines.push(`- ${c.criterion}${c.evidence ? ` (${c.evidence.trim()})` : ''}`);
+  }
+  return lines;
+}
+
+function contractSection({ runKind }: BuildTaskFileInput): string[] {
+  const id = resultSchemaFor(runKind);
+  return [
+    '## Output contract',
+    '',
+    `Write ${RESULT_FILE} in the worktree root: one JSON object conforming to \`orchestra/${id}\`, with no`,
+    'text around it. Do not commit it. If you cannot write files, end your final message with the same',
+    'JSON object in a ```json block.',
+    '',
+    '```json',
+    JSON.stringify(RESULT_SCHEMAS[id], null, 2),
+    '```',
+  ];
+}
+
+const NEEDS_SUBTASK: readonly RunKind[] = ['implement', 'review', 'fix'];
+
+/** The markdown written as `ORCHESTRA_TASK.md` at the worktree root before a run (spec section 4). */
+export function buildTaskFile(input: BuildTaskFileInput): string {
+  if (NEEDS_SUBTASK.includes(input.runKind) && !input.subtask) {
+    throw new Error(`a ${input.runKind} run needs a subtask`);
+  }
+  const sections = [
+    frontMatter(input),
+    ['# Orchestra task file'],
+    taskSection(input),
+    planSection(input),
+    subtaskSection(input),
+    dependenciesSection(input),
+    feedbackSection(input),
+    contractSection(input),
+  ];
+  return (
+    sections
+      .filter((s) => s.length > 0)
+      .map((s) => s.join('\n'))
+      .join('\n\n') + '\n'
+  );
+}

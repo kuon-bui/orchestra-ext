@@ -1,0 +1,558 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`buildTaskFile > fix run carries the previous review and the round 1`] = `
+"---
+kind: fix
+taskId: T1
+subtaskKey: S2
+round: 1
+---
+
+# Orchestra task file
+
+## Task
+
+**Add a greeting module**
+
+Create src/greet.ts exporting greet(name).
+It must be covered by tests.
+
+## Plan
+
+Version 2. Three steps: module, tests, docs.
+
+Assumptions:
+- Vitest is already configured
+
+| Key | Title | Depends on | Paths | Size |
+| --- | --- | --- | --- | --- |
+| S1 | Greeting module | - | \`src/greet.ts\` | S |
+| S2 (this subtask) | Tests \\| edge cases | S1 | \`src/greet.test.ts\`, \`test/\` | - |
+| S3 | Docs | S1, S2 | \`README.md\` | M |
+
+Verification commands run after integration:
+- \`pnpm test\`
+
+## Your subtask: S2 - Tests | edge cases
+
+Cover greet().
+Include empty names.
+
+### Allowed edit area
+
+Edit only inside these paths:
+- \`src/greet.test.ts\`
+- \`test/\`
+
+### Acceptance criteria
+
+- tests pass
+- empty name is rejected
+
+## Completed dependencies
+
+### S1 - Greeting module (done)
+
+Added greet() in src/greet.ts.
+
+Changed files:
+- \`src/greet.ts\`
+
+Open questions:
+- Should greet() trim names?
+
+## Previous review
+
+Verdict: request_changes. Empty names are not handled.
+
+Issues:
+- [major] \`src/greet.ts:3\` greet("") returns "hello ".
+  Suggestion: Throw.
+- [nit] Missing trailing newline.
+
+Acceptance criteria not met:
+- empty name is rejected (no test for "")
+
+## Output contract
+
+Write ORCHESTRA_RESULT.json in the worktree root: one JSON object conforming to \`orchestra/report.v1\`, with no
+text around it. Do not commit it. If you cannot write files, end your final message with the same
+JSON object in a \`\`\`json block.
+
+\`\`\`json
+{
+  "$id": "orchestra/report.v1",
+  "type": "object",
+  "required": [
+    "status",
+    "summary",
+    "changedFiles"
+  ],
+  "properties": {
+    "status": {
+      "enum": [
+        "done",
+        "partial",
+        "blocked"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "changedFiles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "testsRun": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "openQuestions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
+\`\`\`
+"
+`;
+
+exports[`buildTaskFile > implement run for the middle subtask of a 3-subtask plan 1`] = `
+"---
+kind: implement
+taskId: T1
+subtaskKey: S2
+round: 0
+---
+
+# Orchestra task file
+
+## Task
+
+**Add a greeting module**
+
+Create src/greet.ts exporting greet(name).
+It must be covered by tests.
+
+## Plan
+
+Version 2. Three steps: module, tests, docs.
+
+Assumptions:
+- Vitest is already configured
+
+| Key | Title | Depends on | Paths | Size |
+| --- | --- | --- | --- | --- |
+| S1 | Greeting module | - | \`src/greet.ts\` | S |
+| S2 (this subtask) | Tests \\| edge cases | S1 | \`src/greet.test.ts\`, \`test/\` | - |
+| S3 | Docs | S1, S2 | \`README.md\` | M |
+
+Verification commands run after integration:
+- \`pnpm test\`
+
+## Your subtask: S2 - Tests | edge cases
+
+Cover greet().
+Include empty names.
+
+### Allowed edit area
+
+Edit only inside these paths:
+- \`src/greet.test.ts\`
+- \`test/\`
+
+### Acceptance criteria
+
+- tests pass
+- empty name is rejected
+
+## Completed dependencies
+
+### S1 - Greeting module (done)
+
+Added greet() in src/greet.ts.
+
+Changed files:
+- \`src/greet.ts\`
+
+Open questions:
+- Should greet() trim names?
+
+## Output contract
+
+Write ORCHESTRA_RESULT.json in the worktree root: one JSON object conforming to \`orchestra/report.v1\`, with no
+text around it. Do not commit it. If you cannot write files, end your final message with the same
+JSON object in a \`\`\`json block.
+
+\`\`\`json
+{
+  "$id": "orchestra/report.v1",
+  "type": "object",
+  "required": [
+    "status",
+    "summary",
+    "changedFiles"
+  ],
+  "properties": {
+    "status": {
+      "enum": [
+        "done",
+        "partial",
+        "blocked"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "changedFiles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "testsRun": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "openQuestions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
+\`\`\`
+"
+`;
+
+exports[`buildTaskFile > integrate_fix run has the plan but no subtask 1`] = `
+"---
+kind: integrate_fix
+taskId: T1
+round: 2
+---
+
+# Orchestra task file
+
+## Task
+
+**Add a greeting module**
+
+Create src/greet.ts exporting greet(name).
+It must be covered by tests.
+
+## Plan
+
+Version 2. Three steps: module, tests, docs.
+
+Assumptions:
+- Vitest is already configured
+
+| Key | Title | Depends on | Paths | Size |
+| --- | --- | --- | --- | --- |
+| S1 | Greeting module | - | \`src/greet.ts\` | S |
+| S2 | Tests \\| edge cases | S1 | \`src/greet.test.ts\`, \`test/\` | - |
+| S3 | Docs | S1, S2 | \`README.md\` | M |
+
+Verification commands run after integration:
+- \`pnpm test\`
+
+## Output contract
+
+Write ORCHESTRA_RESULT.json in the worktree root: one JSON object conforming to \`orchestra/report.v1\`, with no
+text around it. Do not commit it. If you cannot write files, end your final message with the same
+JSON object in a \`\`\`json block.
+
+\`\`\`json
+{
+  "$id": "orchestra/report.v1",
+  "type": "object",
+  "required": [
+    "status",
+    "summary",
+    "changedFiles"
+  ],
+  "properties": {
+    "status": {
+      "enum": [
+        "done",
+        "partial",
+        "blocked"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "changedFiles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "testsRun": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "openQuestions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
+\`\`\`
+"
+`;
+
+exports[`buildTaskFile > plan run has no plan yet and no subtask in its front-matter 1`] = `
+"---
+kind: plan
+taskId: T1
+round: 0
+---
+
+# Orchestra task file
+
+## Task
+
+**Add a greeting module**
+
+Create src/greet.ts exporting greet(name).
+It must be covered by tests.
+
+## Output contract
+
+Write ORCHESTRA_RESULT.json in the worktree root: one JSON object conforming to \`orchestra/plan.v1\`, with no
+text around it. Do not commit it. If you cannot write files, end your final message with the same
+JSON object in a \`\`\`json block.
+
+\`\`\`json
+{
+  "$id": "orchestra/plan.v1",
+  "type": "object",
+  "required": [
+    "summary",
+    "subtasks"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string"
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "subtasks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "description",
+          "paths",
+          "acceptance",
+          "dependsOn"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^S[0-9]+$"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "description": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "acceptance": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "dependsOn": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "preferredAgent": {
+            "type": "string"
+          },
+          "size": {
+            "enum": [
+              "S",
+              "M",
+              "L"
+            ]
+          }
+        }
+      }
+    },
+    "verify": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
+\`\`\`
+"
+`;
+
+exports[`buildTaskFile > review run is read-only and asks for review.v1 1`] = `
+"---
+kind: review
+taskId: T1
+subtaskKey: S3
+round: 0
+---
+
+# Orchestra task file
+
+## Task
+
+**Add a greeting module**
+
+Create src/greet.ts exporting greet(name).
+It must be covered by tests.
+
+## Plan
+
+Version 2. Three steps: module, tests, docs.
+
+Assumptions:
+- Vitest is already configured
+
+| Key | Title | Depends on | Paths | Size |
+| --- | --- | --- | --- | --- |
+| S1 | Greeting module | - | \`src/greet.ts\` | S |
+| S2 | Tests \\| edge cases | S1 | \`src/greet.test.ts\`, \`test/\` | - |
+| S3 (this subtask) | Docs | S1, S2 | \`README.md\` | M |
+
+Verification commands run after integration:
+- \`pnpm test\`
+
+## Subtask under review: S3 - Docs
+
+Document greet().
+
+### Allowed edit area
+
+This run is read-only: do not modify any file.
+
+### Acceptance criteria
+
+- README mentions greet
+
+## Output contract
+
+Write ORCHESTRA_RESULT.json in the worktree root: one JSON object conforming to \`orchestra/review.v1\`, with no
+text around it. Do not commit it. If you cannot write files, end your final message with the same
+JSON object in a \`\`\`json block.
+
+\`\`\`json
+{
+  "$id": "orchestra/review.v1",
+  "type": "object",
+  "required": [
+    "verdict",
+    "summary",
+    "issues",
+    "acceptanceCheck"
+  ],
+  "properties": {
+    "verdict": {
+      "enum": [
+        "approve",
+        "request_changes",
+        "reject"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "severity",
+          "message"
+        ],
+        "properties": {
+          "severity": {
+            "enum": [
+              "blocker",
+              "major",
+              "minor",
+              "nit"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "suggestion": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "acceptanceCheck": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "criterion",
+          "met"
+        ],
+        "properties": {
+          "criterion": {
+            "type": "string"
+          },
+          "met": {
+            "type": "boolean"
+          },
+          "evidence": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
+\`\`\`
+"
+`;

@@ -11,3 +11,15 @@ export {
   canTransitionSubtask,
   canTransitionTask,
 } from './state-machine.ts';
+export { TASK_FILE, buildTaskFile } from './context-builder.ts';
+export type { BuildTaskFileInput, DependencySummary } from './context-builder.ts';
+export { buildPrompt } from './prompts.ts';
+export type { PromptInput } from './prompts.ts';
+export {
+  RESULT_FILE,
+  buildCorrectionPrompt,
+  extractResult,
+  findJsonInText,
+  resultSchemaFor,
+} from './result-extractor.ts';
+export type { ExtractedResult, ResultSchemaId } from './result-extractor.ts';
