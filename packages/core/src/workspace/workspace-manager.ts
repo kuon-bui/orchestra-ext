@@ -326,22 +326,38 @@ export class WorkspaceManager {
   }
 
   /**
-   * Puts a worktree back to `expected.head` on `expected.branch` with nothing changed, undoing what a read-only run did:
-   * edited and new files, staged changes, commits, a switch of branch. Ignored files (the ORCHESTRA_* ones)
-   * stay. Returns what it found, or null when the worktree was as expected.
+   * Puts a worktree back to `expected.head` on `expected.branch` with nothing changed, undoing what a
+   * read-only run did: edited and new files (nested repositories too, hence the double `-f`), staged
+   * changes, commits, a switch of branch. Ignored files stay (`-x` would also delete the implementer's build
+   * output); the ORCHESTRA_* files are ignored. Returns what it found, or null when the worktree was as
+   * expected. Verifies the result and throws when anything is left, so that a caller never goes on with a
+   * worktree that still holds the run's changes.
    */
   async discardChanges(
     worktree: string,
     expected: { branch: string; head: string },
   ): Promise<{ status: string; head: string; branch: string } | null> {
+    const found = await this.worktreeState(worktree);
+    const restored = (s: typeof found) =>
+      s.status === '' && s.head === expected.head && s.branch === expected.branch;
+    if (restored(found)) return null;
+    await this.git.run(['checkout', '-q', '-f', '-B', expected.branch, expected.head], { cwd: worktree });
+    await this.git.run(['clean', '-q', '-f', '-f', '-d'], { cwd: worktree });
+    const after = await this.worktreeState(worktree);
+    if (!restored(after)) {
+      throw new Error(
+        `could not restore ${worktree}: status ${JSON.stringify(after.status)}, head ${after.head}, branch ${after.branch}`,
+      );
+    }
+    return found;
+  }
+
+  private async worktreeState(worktree: string): Promise<{ status: string; head: string; branch: string }> {
     const status = (await this.git.run(['status', '--porcelain=v1'], { cwd: worktree })).stdout.trim();
     const head = await this.worktreeHead(worktree);
     const branch = (
       await this.git.run(['symbolic-ref', '--short', '-q', 'HEAD'], { cwd: worktree, allowFail: true })
     ).stdout.trim();
-    if (status === '' && head === expected.head && branch === expected.branch) return null;
-    await this.git.run(['checkout', '-q', '-f', '-B', expected.branch, expected.head], { cwd: worktree });
-    await this.git.run(['clean', '-q', '-f', '-d'], { cwd: worktree });
     return { status, head, branch };
   }
 

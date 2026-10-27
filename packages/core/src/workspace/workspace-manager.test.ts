@@ -623,6 +623,38 @@ describe('discardChanges', () => {
     expect(repo.git(['rev-parse', 'orchestra/T1-k1'])).toBe(expected.head);
     expect(existsSync(path.join(dir, 'extra.txt'))).toBe(false);
   });
+
+  it('removes an untracked nested repository, which a single -f would leave', async () => {
+    const dir = await worktree('k1');
+    const expected = await expectedOf(dir);
+    mkdirSync(path.join(dir, 'nested'));
+    repo.git(['init', '-q'], path.join(dir, 'nested'));
+    write(dir, 'nested/file.txt', 'planted\n');
+
+    const found = await wm.discardChanges(dir, expected);
+
+    expect(found?.status).toContain('nested/');
+    expect(existsSync(path.join(dir, 'nested'))).toBe(false);
+    expect(repo.git(['status', '--porcelain'], dir)).toBe('');
+  });
+
+  it('throws instead of reporting success when something is left', async () => {
+    class NoClean extends GitCli {
+      override async run(args: readonly string[], options: GitRunOptions = {}): Promise<GitResult> {
+        if (args[0] === 'clean') return { stdout: '', stderr: '', code: 0 };
+        return super.run(args, options);
+      }
+    }
+    const dir = await worktree('k1');
+    const expected = await expectedOf(dir);
+    write(dir, 'planted.txt', 'x\n');
+    const stuck = new WorkspaceManager({
+      repoPath: repo.path,
+      dataDir,
+      git: new NoClean({ cwd: repo.path }),
+    });
+    await expect(stuck.discardChanges(dir, expected)).rejects.toThrow(/could not restore.*planted\.txt/);
+  });
 });
 
 describe('mergeBase', () => {

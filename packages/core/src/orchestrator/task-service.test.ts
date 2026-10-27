@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ErrorCodes, OrchestraError, TASK_STATES } from '@orchestra/protocol';
-import type { CoreEvent, PlanV1, TaskState } from '@orchestra/protocol';
+import type { CoreEvent, PlanV1, ReviewV1, TaskState } from '@orchestra/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakeClock } from '../../test/helpers/fake-clock.ts';
 import type { FakeClock } from '../../test/helpers/fake-clock.ts';
@@ -25,6 +25,7 @@ let workspace: WorkspaceManager;
 let clock: FakeClock;
 let emitted: CoreEvent[];
 let failAppends: boolean;
+let failAppendType: string | undefined;
 let service: TaskService;
 
 beforeEach(() => {
@@ -37,6 +38,7 @@ beforeEach(() => {
   clock = createFakeClock();
   emitted = [];
   failAppends = false;
+  failAppendType = undefined;
   service = makeService();
 });
 
@@ -57,7 +59,7 @@ function makeService(branchPrefix?: string): TaskService {
     events: {
       ...store.events,
       append(event) {
-        if (failAppends) throw new Error('append failed');
+        if (failAppends || event.type === failAppendType) throw new Error('append failed');
         return store.events.append(event);
       },
     },
@@ -722,5 +724,123 @@ describe('read models', () => {
     expect(service.listTasks({ state: 'planning' }).items.map((t) => t.title)).toEqual(['t3', 't1']);
     expect(service.listTasks({ limit: 5 }).nextCursor).toBeNull();
     expect(service.listTasks().items).toHaveLength(5);
+  });
+});
+
+describe('applyReview', () => {
+  const body = (verdict: ReviewV1['verdict'] = 'approve'): ReviewV1 => ({
+    verdict,
+    summary: 'summary',
+    issues: [{ severity: 'major', message: 'm' }],
+    acceptanceCheck: [],
+  });
+
+  async function inReview() {
+    const { task, subtask } = await approvedTask();
+    const id = subtask('S1');
+    await service.transitionSubtask(id, 'in_progress');
+    await service.transitionSubtask(id, 'in_review');
+    store.runs.insert({
+      id: 'R1',
+      taskId: task.id,
+      subtaskId: id,
+      kind: 'review',
+      agentId: 'rev',
+      state: 'succeeded',
+    });
+    return { task, id };
+  }
+
+  const apply = (
+    id: string,
+    to: 'approved' | 'changes_requested' | 'blocked',
+    verdict: ReviewV1['verdict'],
+  ) =>
+    service.applyReview({
+      subtaskId: id,
+      runId: 'R1',
+      verdict,
+      body: body('approve'),
+      reviewerAgent: 'rev',
+      decide: () => ({ to, reason: `because ${to}` }),
+    });
+
+  it('stores the review, moves the subtask and records both events together', async () => {
+    const { task, id } = await inReview();
+    const before = stored(task.id).length;
+    const { review, subtask } = await apply(id, 'approved', 'approve');
+
+    expect(subtask).toMatchObject({ state: 'approved', reviewRound: 0 });
+    expect(store.reviews.listByTask(task.id)).toEqual([review]);
+    expect(review).toMatchObject({ subtaskId: id, runId: 'R1', round: 0, verdict: 'approve' });
+    expect(
+      stored(task.id)
+        .slice(before)
+        .map((e) => e.type),
+    ).toEqual(['review.completed', 'subtask.state_changed']);
+    expect(stored(task.id).at(-2)?.payload).not.toHaveProperty('originalVerdict');
+    expect(stored(task.id).at(-1)?.payload).toMatchObject({
+      from: 'in_review',
+      to: 'approved',
+      reason: 'because approved',
+      reviewId: review.id,
+      round: 0,
+    });
+  });
+
+  it('starts the next round with changes_requested only, and names an overridden verdict', async () => {
+    const { task, id } = await inReview();
+    const { subtask } = await apply(id, 'changes_requested', 'request_changes');
+    expect(subtask).toMatchObject({ state: 'changes_requested', reviewRound: 1 });
+    expect(store.subtasks.get(id)?.reviewRound).toBe(1);
+    expect(stored(task.id).at(-2)?.payload).toMatchObject({
+      verdict: 'request_changes',
+      originalVerdict: 'approve',
+      round: 0,
+    });
+  });
+
+  it('does not bump the round for a block', async () => {
+    const { id } = await inReview();
+    expect((await apply(id, 'blocked', 'reject')).subtask).toMatchObject({
+      state: 'blocked',
+      reviewRound: 0,
+    });
+  });
+
+  it.each([
+    ['review.completed', 'review.completed'],
+    ['subtask.state_changed', 'subtask.state_changed'],
+  ])('writes nothing when appending %s fails', async (_name, type) => {
+    const { task, id } = await inReview();
+    const before = stored(task.id).length;
+    failAppendType = type;
+    await expect(apply(id, 'changes_requested', 'request_changes')).rejects.toThrow('append failed');
+    failAppendType = undefined;
+
+    expect(store.reviews.listByTask(task.id)).toEqual([]);
+    expect(store.subtasks.get(id)).toMatchObject({ state: 'in_review', reviewRound: 0 });
+    expect(stored(task.id)).toHaveLength(before);
+    // Nothing was half done: the same review can be applied afterwards.
+    await expect(apply(id, 'changes_requested', 'request_changes')).resolves.toBeDefined();
+  });
+
+  it('refuses a subtask that is no longer in_review and writes nothing', async () => {
+    const { task, id } = await inReview();
+    await service.transitionSubtask(id, 'cancelled', 'user');
+    const before = stored(task.id).length;
+
+    expect((await rejection(apply(id, 'approved', 'approve'))).code).toBe(ErrorCodes.InvalidState);
+    expect(store.reviews.listByTask(task.id)).toEqual([]);
+    expect(store.subtasks.get(id)).toMatchObject({ state: 'cancelled', reviewRound: 0 });
+    expect(stored(task.id)).toHaveLength(before);
+  });
+
+  it('refuses a subtask whose task has ended and an unknown subtask', async () => {
+    const { task, id } = await inReview();
+    await service.transitionTask(task.id, 'cancelled', 'user');
+    expect((await rejection(apply(id, 'approved', 'approve'))).code).toBe(ErrorCodes.InvalidState);
+    expect(store.reviews.listByTask(task.id)).toEqual([]);
+    expect((await rejection(apply('nope', 'approved', 'approve'))).code).toBe(ErrorCodes.NotFound);
   });
 });

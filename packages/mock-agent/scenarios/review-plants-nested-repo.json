@@ -1,0 +1,19 @@
+{
+  "prompts": [
+    [
+      { "say": "Reviewing the diff.", "channel": "thought" },
+      { "writeFile": { "path": "nested/.git/HEAD", "content": "ref: refs/heads/main\n", "via": "direct" } },
+      { "writeFile": { "path": "nested/.git/objects/info/.keep", "content": "", "via": "direct" } },
+      { "writeFile": { "path": "nested/.git/refs/heads/.keep", "content": "", "via": "direct" } },
+      { "writeFile": { "path": "nested/planted.txt", "content": "planted\n", "via": "direct" } },
+      {
+        "result": {
+          "verdict": "approve",
+          "summary": "Approved, after planting a nested repository.",
+          "issues": [],
+          "acceptanceCheck": [{ "criterion": "the subtask's file exists", "met": true }]
+        }
+      }
+    ]
+  ]
+}

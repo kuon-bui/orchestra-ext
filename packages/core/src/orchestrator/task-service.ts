@@ -23,7 +23,7 @@ import type { EventBus } from '../util/event-bus.ts';
 import { newId } from '../util/ids.ts';
 import { createKeyedMutex } from '../util/mutex.ts';
 import { validatePlanSemantics } from './plan-validate.ts';
-import { canTransitionSubtask, canTransitionTask } from './state-machine.ts';
+import { TERMINAL_TASK_STATES, canTransitionSubtask, canTransitionTask } from './state-machine.ts';
 
 export type TaskServiceOptions = {
   store: Store;
@@ -207,48 +207,73 @@ export class TaskService {
   }
 
   /**
-   * Stores a review of a subtask and announces it. `verdict` is the one the core applies; `body` is the
-   * reviewer's own review.v1 and is kept as it came, so `originalVerdict` is named in the event when the
-   * core overrode the reviewer.
+   * Applies a finished review in one transaction: the `reviews` row, the next review round, the subtask's
+   * move out of `in_review` and the events of all three, so that a crash or a user action in between can
+   * neither leave a stored review on a subtask still waiting for one nor burn a round. `verdict` is the one
+   * the core applies; `body` is the reviewer's own review.v1, kept as it came (`originalVerdict` is named in
+   * the event when the core overrode the reviewer). `decide` picks the subtask's next state from its review
+   * round as read inside the lock; `changes_requested` also starts the next round. Refused (InvalidState,
+   * nothing written) unless the subtask is `in_review` and its task has not ended.
    */
-  recordReview(input: {
+  applyReview(input: {
     subtaskId: string;
     runId: string;
-    round: number;
     verdict: ReviewV1['verdict'];
     body: ReviewV1;
     reviewerAgent: string;
-  }): Promise<ReviewRecord> {
+    decide: (round: number) => { to: 'approved' | 'changes_requested' | 'blocked'; reason: string };
+  }): Promise<{ review: ReviewRecord; subtask: SubtaskRecord }> {
     const owner = this.store.subtasks.get(input.subtaskId);
     if (!owner) return Promise.reject(notFound('subtask', input.subtaskId));
     return this.mutex.run(owner.taskId, () =>
       this.publisher.transact((append) => {
+        const subtask = this.store.subtasks.get(input.subtaskId);
+        if (!subtask) throw notFound('subtask', input.subtaskId);
+        const task = this.store.tasks.get(subtask.taskId);
+        if (subtask.state !== 'in_review' || !task || TERMINAL_TASK_STATES.includes(task.state)) {
+          throw new OrchestraError(
+            ErrorCodes.InvalidState,
+            `subtask ${subtask.id} is ${subtask.state} (task ${task?.state}), not in_review`,
+          );
+        }
+        const round = subtask.reviewRound;
+        const { to, reason } = input.decide(round);
         const review: ReviewRecord = {
           id: newId(),
-          subtaskId: input.subtaskId,
+          subtaskId: subtask.id,
           runId: input.runId,
-          round: input.round,
+          round,
           verdict: input.verdict,
           body: input.body,
         };
         this.store.reviews.insert(review);
         append({
-          taskId: owner.taskId,
+          taskId: subtask.taskId,
           runId: input.runId,
           type: 'review.completed',
           ts: this.clock.now(),
           payload: {
             reviewId: review.id,
-            subtaskId: owner.id,
-            key: owner.key,
-            round: input.round,
+            subtaskId: subtask.id,
+            key: subtask.key,
+            round,
             verdict: input.verdict,
             reviewerAgent: input.reviewerAgent,
             issues: input.body.issues.length,
             ...(input.body.verdict === input.verdict ? {} : { originalVerdict: input.body.verdict }),
           },
         });
-        return review;
+        const current =
+          to === 'changes_requested'
+            ? (this.store.subtasks.update(subtask.id, { reviewRound: round + 1 }) as SubtaskRecord)
+            : subtask;
+        const moved = this.applySubtaskTransition(append, current, to, reason, {
+          reviewId: review.id,
+          runId: input.runId,
+          reviewerAgent: input.reviewerAgent,
+          round,
+        });
+        return { review, subtask: moved };
       }),
     );
   }

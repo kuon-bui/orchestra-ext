@@ -37,6 +37,7 @@ describe('shipped scenarios', () => {
         'review-approve-with-blocker-issue',
         'review-bad-schema-then-ok',
         'review-modifies-files',
+        'review-plants-nested-repo',
         'review-reject',
         'review-request-changes',
       ].sort(),
@@ -91,6 +92,7 @@ describe('shipped scenarios', () => {
     'review-request-changes',
     'review-approve-with-blocker-issue',
     'review-modifies-files',
+    'review-plants-nested-repo',
     'review-reject',
   ])('%s result is a valid review.v1', (name) => {
     expect(validateReview(resultOf(name)).ok).toBe(true);

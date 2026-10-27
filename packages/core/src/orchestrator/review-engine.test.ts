@@ -577,6 +577,92 @@ describe('read-only reviews', () => {
     expect(String(warning?.status)).toContain('src/S1.txt');
     expectSlotsBalanced(h);
   });
+
+  it('removes a nested repository the reviewer planted, so that nothing of it reaches the subtask branch', async () => {
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT }, rev: { scenario: 'review-plants-nested-repo' } },
+      reviewers: ['rev'],
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+    const s1 = subtaskOf(task.id, 'S1');
+
+    expect(s1.state).toBe('merged');
+    expect(existsSync(path.join(s1.worktreePath!, 'nested'))).toBe(false);
+    expect(repo.git(['status', '--porcelain'], s1.worktreePath!)).toBe('');
+    expect(repo.git(['ls-tree', '-r', '--name-only', `orchestra/${task.id}`])).not.toContain('nested');
+    expect(repo.git(['ls-tree', `orchestra/${task.id}`])).not.toContain('nested');
+    expectSlotsBalanced(h);
+  });
+
+  it('resets a commit the reviewer made (the mock agent cannot run git: it is made as the run ends)', async () => {
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT }, rev: { scenario: 'review-approve' } },
+      reviewers: ['rev'],
+      plan: planOf(subtask('S1')),
+    });
+    const startRun = h.engine.runManager.start.bind(h.engine.runManager);
+    vi.spyOn(h.engine.runManager, 'start').mockImplementation((input) => {
+      const handle = startRun(input);
+      if (input.kind !== 'review') return handle;
+      return {
+        runId: handle.runId,
+        done: handle.done.then((outcome) => {
+          writeFileSync(path.join(input.cwd, 'src/reviewer-commit.txt'), 'committed\n');
+          repo.git(['add', '-A'], input.cwd);
+          repo.git(
+            [
+              '-c',
+              'user.name=rev',
+              '-c',
+              'user.email=rev@example.com',
+              'commit',
+              '-q',
+              '-m',
+              'reviewer commit',
+            ],
+            input.cwd,
+          );
+          return outcome;
+        }),
+      };
+    });
+    const task = await runTask(h);
+    const s1 = subtaskOf(task.id, 'S1');
+
+    expect(s1.state).toBe('merged');
+    expect(repo.git(['rev-parse', s1.branch!])).toBe(s1.headCommit);
+    expect(repo.git(['log', '--format=%s', `${task.baseCommit}..${s1.branch}`])).not.toContain(
+      'reviewer commit',
+    );
+    expect(repo.git(['ls-tree', '-r', '--name-only', s1.branch!])).not.toContain('reviewer-commit.txt');
+    expect(repo.git(['status', '--porcelain'], s1.worktreePath!)).toBe('');
+    expect(h.logger.lines.some((l) => l.includes('the reviewer changed the worktree'))).toBe(true);
+    expectSlotsBalanced(h);
+  });
+
+  it('fails the review closed when the worktree cannot be restored: next reviewer, then blocked', async () => {
+    const h = start({
+      agents: {
+        alpha: { scenario: IMPLEMENT },
+        rev1: { scenario: 'review-modifies-files' },
+        rev2: { scenario: 'review-modifies-files' },
+      },
+      reviewers: ['rev1', 'rev2'],
+      plan: planOf(subtask('S1')),
+    });
+    vi.spyOn(h.workspace, 'discardChanges').mockRejectedValue(new Error('stuck'));
+    const task = await runTask(h);
+
+    expect(store.reviews.listByTask(task.id)).toEqual([]);
+    expect(runsOf(task.id).map((r) => r.agentId)).toEqual(['alpha', 'rev1', 'rev2']);
+    expect(subtaskOf(task.id, 'S1').state).toBe('blocked');
+    expect(lastReason(task.id, 'blocked')).toBe('no_reviewer');
+    expect(
+      h.logger.lines.some((l) => (JSON.parse(l) as { msg: string }).msg.includes('could not restore')),
+    ).toBe(true);
+    expectSlotsBalanced(h);
+  });
 });
 
 describe('choice of the reviewer', () => {

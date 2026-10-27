@@ -137,7 +137,18 @@ class DefaultReviewEngine implements ReviewEngine {
       });
       const outcome = await handle.done;
 
-      await this.keepReadOnly(subtaskId, handle.runId, reviewer, worktree, { branch, head });
+      // Fail closed: a worktree that still holds what the reviewer left must never reach a fix or a merge.
+      try {
+        await this.keepReadOnly(subtaskId, handle.runId, reviewer, worktree, { branch, head });
+      } catch (error) {
+        this.modules.logger.error('review: could not restore the worktree', {
+          subtaskId,
+          runId: handle.runId,
+          reviewer,
+          error: messageOf(error),
+        });
+        return { kind: 'failed', reason: `worktree_not_restored: ${messageOf(error)}` };
+      }
       if (TERMINAL_TASK_STATES.includes(taskService.getTask(taskId).task.state)) return { kind: 'stopped' };
       if (!(await this.modules.guardMainRepo(taskId))) {
         await this.settle(subtaskId, 'failed', 'main_repo_modified');
@@ -216,35 +227,31 @@ class DefaultReviewEngine implements ReviewEngine {
     );
   }
 
-  /** Stores the review and moves the subtask on according to the verdict the core applies. */
+  /** Stores the review and moves the subtask on according to the verdict the core applies, atomically. */
   private async apply(subtaskId: string, review: ReviewV1, runId: string, reviewer: string): Promise<void> {
-    const { taskService, config } = this.modules;
-    const subtask = this.subtask(subtaskId);
-    // The task ended or the user moved the subtask while the reviewer worked: the review no longer counts.
-    if (subtask.state !== 'in_review') return;
-    if (TERMINAL_TASK_STATES.includes(taskService.getTask(subtask.taskId).task.state)) return;
-
+    const { taskService, config, logger } = this.modules;
     const verdict = effectiveVerdict(review);
-    const { reviewRound: round } = subtask;
-    const record = await taskService.recordReview({
-      subtaskId,
-      runId,
-      round,
-      verdict,
-      body: review,
-      reviewerAgent: reviewer,
-    });
-    const payload = { reviewId: record.id, runId, reviewerAgent: reviewer, round };
     const maxRounds = config().orchestration?.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
-
-    if (verdict === 'approve') {
-      await this.settle(subtaskId, 'approved', 'review approved', payload);
-    } else if (verdict === 'request_changes' && round < maxRounds) {
-      await taskService.updateSubtask(subtaskId, { reviewRound: round + 1 });
-      await this.settle(subtaskId, 'changes_requested', `changes requested (round ${round + 1})`, payload);
-    } else {
-      const reason = verdict === 'reject' ? REVIEW_REJECTED_REASON : REVIEW_ROUNDS_EXHAUSTED_REASON;
-      await this.settle(subtaskId, 'blocked', reason, payload);
+    try {
+      await taskService.applyReview({
+        subtaskId,
+        runId,
+        verdict,
+        body: review,
+        reviewerAgent: reviewer,
+        decide: (round) => {
+          if (verdict === 'approve') return { to: 'approved', reason: 'review approved' };
+          if (verdict === 'request_changes' && round < maxRounds) {
+            return { to: 'changes_requested', reason: `changes requested (round ${round + 1})` };
+          }
+          const reason = verdict === 'reject' ? REVIEW_REJECTED_REASON : REVIEW_ROUNDS_EXHAUSTED_REASON;
+          return { to: 'blocked', reason };
+        },
+      });
+    } catch (error) {
+      // The task ended or the user moved the subtask while the reviewer worked: the review no longer counts.
+      if (!isInvalidState(error)) throw error;
+      logger.warn('review: subtask moved meanwhile, review dropped', { subtaskId, error: messageOf(error) });
     }
   }
 
