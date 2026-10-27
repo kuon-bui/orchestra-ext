@@ -1,5 +1,6 @@
 import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { ConfigV1, PlanV1, TaskRecord } from '@orchestra/protocol';
 import type { AgentRegistry } from '../agents/registry.ts';
 import type { Logger } from '../util/log.ts';
@@ -42,7 +43,8 @@ type Attempt =
 /**
  * Turns a `draft` task into a saved, validated plan (spec sections 7 and 8): runs the planner agent
  * read-only in a throwaway worktree at the task's base commit and asks again, in a new run each time,
- * while the answer is not a valid plan.
+ * while the answer is not a valid plan. A task already in `planning` is planned afresh too: resuming a
+ * task paused during planning and recovering one after a core restart both call `plan()` again.
  */
 export class Planner {
   private readonly options: PlannerOptions;
@@ -51,10 +53,21 @@ export class Planner {
     this.options = options;
   }
 
-  /** Resolves with the task as planning left it: `awaiting_plan_approval`, `running` (auto mode) or `failed`. */
+  /**
+   * Resolves with the task as planning left it: `awaiting_plan_approval`, `running` (auto mode), `failed`,
+   * or whatever state someone else moved it to meanwhile. Throws InvalidState unless the task is a
+   * `draft` or already `planning`.
+   */
   async plan(taskId: string): Promise<TaskRecord> {
     const { taskService } = this.options;
-    const task = await taskService.transitionTask(taskId, 'planning');
+    const current = taskService.getTask(taskId).task;
+    if (current.state !== 'draft' && current.state !== 'planning') {
+      throw new OrchestraError(
+        ErrorCodes.InvalidState,
+        `task ${taskId} is ${current.state}; only a draft or planning task can be planned`,
+      );
+    }
+    const task = current.state === 'draft' ? await taskService.transitionTask(taskId, 'planning') : current;
     const agentId = task.plannerAgent ?? this.options.config.roles?.planner;
     const fail = (reason: string) => taskService.transitionTask(taskId, 'failed', reason);
     if (!agentId) return fail('planning failed: no planner agent is configured');
@@ -96,12 +109,19 @@ export class Planner {
       return taskService.getTask(taskId).task;
     }
     if (!planned) return fail(failureReason(attempts, lastErrors));
-    const saved = await taskService.savePlan(taskId, planned.plan, agentId, undefined, planned.warnings);
-    const awaiting = await taskService.transitionTask(taskId, 'awaiting_plan_approval', 'plan ready', {
-      planVersion: saved.version,
-    });
-    if (awaiting.mode !== 'auto') return awaiting;
-    await taskService.approvePlan(taskId, saved.version);
+    try {
+      const saved = await taskService.savePlan(taskId, planned.plan, agentId, undefined, planned.warnings);
+      const awaiting = await taskService.transitionTask(taskId, 'awaiting_plan_approval', 'plan ready', {
+        planVersion: saved.version,
+      });
+      if (awaiting.mode !== 'auto') return awaiting;
+      await taskService.approvePlan(taskId, saved.version);
+    } catch (e) {
+      // A pause or cancel queued behind the check above wins. Any plan already saved stays proposed
+      // and is superseded by the next `plan()` run.
+      const isInvalidState = e instanceof OrchestraError && e.code === ErrorCodes.InvalidState;
+      if (!isInvalidState || this.isPlanning(taskId)) throw e;
+    }
     return taskService.getTask(taskId).task;
   }
 

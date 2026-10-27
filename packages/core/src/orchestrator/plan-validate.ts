@@ -1,5 +1,4 @@
 import type { PlanV1 } from '@orchestra/protocol';
-import picomatch from 'picomatch';
 
 /** Two subtasks with no dependency path between them whose `paths` globs may touch the same files. */
 export type PlanOverlap = {
@@ -17,11 +16,13 @@ export type PlanSemantics = {
 
 const GLOB_CHARS = /[*?[\]{}()!+@]/;
 
+/** Repo-relative form of a path glob; an empty path, `.` or `./` means the whole repository. */
 function normalise(glob: string): string {
-  return glob
+  const path = glob
     .replaceAll(String.fromCharCode(92), '/')
-    .replace(/^(\.\/)+/, '')
+    .replace(/^(\.?\/+)+/, '')
     .replace(/\/+$/, '');
+  return path === '' || path === '.' ? '**' : path;
 }
 
 /** The leading path segments of a glob that contain no glob characters. */
@@ -40,10 +41,10 @@ function isSegmentPrefix(shorter: string[], longer: string[]): boolean {
 
 /**
  * Whether two path globs may select a common file. Deliberately conservative (it may report an overlap
- * that does not exist, never the reverse for plain paths and directories): they intersect when they are
- * equal, when either matches the other taken as a literal path (or as its literal directory prefix), or
- * when the literal directory prefix of one contains the other's. So `src/*.ts` and `src/**\/*.js` count
- * as overlapping, `src/a/*.ts` and `src/b/*.ts` do not.
+ * that does not exist, never miss one): they intersect when they are equal or when the literal directory
+ * prefix of one (its leading segments without glob characters) contains the other's. Only globs that
+ * differ in a literal segment are disjoint, so `src/*.ts` and `src/lib/*.js` count as overlapping and
+ * `src/a/*.ts` and `src/b/*.ts` do not. Never throws, whatever the (schema-valid) strings are.
  */
 function globsIntersect(rawA: string, rawB: string): boolean {
   const a = normalise(rawA);
@@ -51,10 +52,7 @@ function globsIntersect(rawA: string, rawB: string): boolean {
   if (a === b) return true;
   const prefixA = literalPrefix(a);
   const prefixB = literalPrefix(b);
-  if (isSegmentPrefix(prefixA, prefixB) || isSegmentPrefix(prefixB, prefixA)) return true;
-  const matchesA = picomatch(a, { dot: true });
-  const matchesB = picomatch(b, { dot: true });
-  return [b, prefixB.join('/')].some((s) => matchesA(s)) || [a, prefixA.join('/')].some((s) => matchesB(s));
+  return isSegmentPrefix(prefixA, prefixB) || isSegmentPrefix(prefixB, prefixA);
 }
 
 /** Every cycle the depth-first walk meets, each as `S1 -> S2 -> S1` (a cycle is reported once per back edge). */

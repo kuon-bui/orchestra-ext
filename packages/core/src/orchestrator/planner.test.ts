@@ -294,6 +294,66 @@ describe('Planner', () => {
     expect((err as OrchestraError).code).toBe(ErrorCodes.InvalidState);
   });
 
+  it('plans a task again after it was paused during planning and resumed', async () => {
+    const ok = JSON.parse(readFileSync(scenarioPath('plan-ok'), 'utf8')) as { prompts: unknown[] };
+    const { planner } = harness({ prompts: [[{ sleep: 300 }, { stop: 'end_turn' }], ok.prompts[0]] });
+    const task = await newTask();
+    const planning = planner.plan(task.id);
+    while (service.getTask(task.id).task.state !== 'planning') await new Promise((r) => setTimeout(r, 10));
+    await service.transitionTask(task.id, 'paused', 'user');
+
+    expect((await planning).state).toBe('paused');
+    planArtifactsGone(task);
+    await service.transitionTask(task.id, 'planning', 'resumed');
+
+    expect((await planner.plan(task.id)).state).toBe('awaiting_plan_approval');
+    expect(service.getTask(task.id).plans).toHaveLength(1);
+    expect(runs(task.id)).toHaveLength(2);
+    planArtifactsGone(task);
+  });
+
+  it('treats a pause that lands while the plan is being saved as abandoning the plan', async () => {
+    const { planner } = harness('plan-ok');
+    const task = await newTask();
+    const savePlan = service.savePlan.bind(service);
+    vi.spyOn(service, 'savePlan').mockImplementationOnce(async (...args) => {
+      await service.transitionTask(task.id, 'paused', 'user');
+      return savePlan(...args);
+    });
+
+    expect((await planner.plan(task.id)).state).toBe('paused');
+    expect(service.getTask(task.id).task.state).toBe('paused');
+  });
+
+  it('accepts schema-valid plans whose paths mean the whole repository', async () => {
+    const { planner } = harness({
+      prompts: [
+        [
+          {
+            result: {
+              summary: 'Two independent subtasks with odd paths.',
+              subtasks: ['S1', 'S2'].map((key, i) => ({
+                key,
+                title: key,
+                description: 'd',
+                paths: [['', './'][i]],
+                acceptance: ['done'],
+                dependsOn: [],
+              })),
+            },
+          },
+        ],
+      ],
+    });
+    const task = await newTask();
+
+    expect((await planner.plan(task.id)).state).toBe('awaiting_plan_approval');
+    expect(runs(task.id)).toHaveLength(1);
+    expect(eventsOf(task.id, 'plan.proposed')[0]?.payload).toMatchObject({
+      warnings: { overlaps: [{ a: 'S1', b: 'S2' }] },
+    });
+  });
+
   it('leaves a task cancelled during planning alone', async () => {
     const { planner } = harness({ prompts: [[{ sleep: 300 }, { stop: 'end_turn' }]] });
     const task = await newTask();

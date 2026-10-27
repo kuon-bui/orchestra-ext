@@ -111,6 +111,17 @@ describe('validatePlanSemantics overlap warnings', () => {
     expect(overlaps({ S1: { paths: ['src/*.ts'] }, S2: { paths: ['src/**/*.js'] } })).toHaveLength(1);
   });
 
+  it.each([[''], ['.'], ['./'], ['/']])('treats %j as the whole repository and does not throw', (whole) => {
+    expect(overlaps({ S1: { paths: [whole] }, S2: { paths: ['src/a.ts'] } })).toEqual([
+      { a: 'S1', b: 'S2', paths: [whole, 'src/a.ts'].sort() },
+    ]);
+  });
+
+  it('treats a leading slash like a repo-relative path', () => {
+    expect(overlaps({ S1: { paths: ['/src/a.ts'] }, S2: { paths: ['src/a.ts'] } })).toHaveLength(1);
+    expect(overlaps({ S1: { paths: ['/src/a.ts'] }, S2: { paths: ['src/b.ts'] } })).toEqual([]);
+  });
+
   it('normalises ./ and backslashes', () => {
     expect(
       overlaps({ S1: { paths: ['./src/a.ts'] }, S2: { paths: ['src' + String.fromCharCode(92) + 'a.ts'] } }),

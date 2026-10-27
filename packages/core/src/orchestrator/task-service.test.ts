@@ -503,6 +503,15 @@ describe('savePlan', () => {
 });
 
 describe('approvePlan', () => {
+  it('approves a plan whose paths mean the whole repository instead of throwing', async () => {
+    const task = await taskAwaitingApproval({
+      summary: 'plan',
+      subtasks: [subtaskSpec('S1', [], { paths: [''] }), subtaskSpec('S2', [], { paths: ['./'] })],
+    });
+    await service.approvePlan(task.id, 1);
+    expect(service.getTask(task.id).task.state).toBe('running');
+  });
+
   it('materialises the DAG, readies the roots and starts the task', async () => {
     const task = await taskAwaitingApproval();
     emitted.length = 0;
