@@ -152,10 +152,15 @@ export class WorkspaceManager {
     await this.git.run(['branch', '-D', name]);
   }
 
+  /** Where `createWorktree` puts the worktree of `key` of a task. */
+  worktreePath(taskId: string, key: string): string {
+    assertSegment('taskId', taskId);
+    assertSegment('key', key);
+    return path.resolve(this.dataDir, 'worktrees', taskId, key);
+  }
+
   async createWorktree(input: CreateWorktreeInput): Promise<string> {
-    assertSegment('taskId', input.taskId);
-    assertSegment('key', input.key);
-    const worktree = path.resolve(this.dataDir, 'worktrees', input.taskId, input.key);
+    const worktree = this.worktreePath(input.taskId, input.key);
     if (this.platform === 'win32' && worktree.length > WIN32_MAX_WORKTREE_PATH) {
       throw new Error(
         `worktree path is too long for git on Windows (${worktree.length} characters, limit ${WIN32_MAX_WORKTREE_PATH}): ${worktree}. Set ORCHESTRA_HOME to a shorter directory (for example C:/orchestra).`,
@@ -180,14 +185,23 @@ export class WorkspaceManager {
     return worktree;
   }
 
-  /** Commits everything in the worktree; null when there was nothing to commit. */
+  /**
+   * Commits everything in the worktree; null when there was nothing to commit. A merge in progress
+   * (`beginMerge`) is always concluded, even when its resolution leaves the tree as it was.
+   */
   async commitAll(worktree: string, message: string): Promise<string | null> {
     await this.git.run(['add', '-A'], { cwd: worktree });
     // Exit 0 = nothing staged, 1 = staged changes; anything else is a real failure.
     const staged = await this.git.run(['diff', '--cached', '--quiet'], { cwd: worktree, allowFail: true });
-    if (staged.code === 0) return null;
-    if (staged.code !== 1)
+    if (staged.code !== 0 && staged.code !== 1)
       throw new Error(`git diff --cached failed (exit ${staged.code}): ${staged.stderr}`);
+    if (staged.code === 0) {
+      const merging = await this.git.run(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], {
+        cwd: worktree,
+        allowFail: true,
+      });
+      if (merging.code !== 0) return null;
+    }
     await this.git.run([...IDENTITY_ARGS, ...this.hookArgs(), 'commit', '-m', message], { cwd: worktree });
     return this.git.text(['rev-parse', 'HEAD'], { cwd: worktree });
   }
@@ -250,6 +264,28 @@ export class WorkspaceManager {
       throw error;
     }
     return this.git.text(['rev-parse', 'HEAD'], { cwd: worktree });
+  }
+
+  /**
+   * Starts merging `ref` into the worktree's branch without committing (`--no-ff --no-commit`), leaving the
+   * conflicts in the files for someone to resolve; the next commit in the worktree concludes the merge.
+   * Returns the commit merged and the conflicted paths (empty when it merged cleanly).
+   */
+  async beginMerge(worktree: string, ref: string): Promise<{ commit: string; conflicts: string[] }> {
+    const commit = await this.git.text(['rev-parse', '--verify', `${ref}^{commit}`], { cwd: worktree });
+    const result = await this.git.run(
+      [...IDENTITY_ARGS, ...this.hookArgs(), 'merge', '--no-ff', '--no-commit', commit],
+      { cwd: worktree, allowFail: true },
+    );
+    const { stdout } = await this.git.run(['diff', '--name-only', '-z', '--diff-filter=U'], {
+      cwd: worktree,
+    });
+    const conflicts = splitNul(stdout);
+    // Exit 1 with conflicts is the expected outcome; anything else that left no merge in progress is an error.
+    if (result.code !== 0 && conflicts.length === 0) {
+      throw new GitError(['merge', '--no-ff', '--no-commit', commit], worktree, result.code, result.stderr);
+    }
+    return { commit, conflicts };
   }
 
   async readFileAtRef(ref: string, filePath: string): Promise<string> {

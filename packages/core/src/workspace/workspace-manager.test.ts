@@ -332,6 +332,55 @@ describe('merging', () => {
     expect(repo.git(['rev-parse', 'HEAD'], integration)).toBe(before);
     expect(repo.git(['status', '--porcelain'], integration)).toBe('');
   });
+
+  it('beginMerge leaves the conflicts to resolve and the next commit concludes the merge', async () => {
+    const integration = await branchWith('int', 'a.txt', 'one\n');
+    const dir = await worktree('k1');
+    write(dir, 'a.txt', 'two\n');
+    write(dir, 'b.txt', 'mine\n');
+    await wm.commitAll(dir, 'work k1');
+    const head = repo.git(['rev-parse', 'HEAD'], dir);
+
+    const begun = await wm.beginMerge(dir, integration);
+    expect(begun).toEqual({ commit: repo.git(['rev-parse', integration]), conflicts: ['a.txt'] });
+    expect(readFileSync(path.join(dir, 'a.txt'), 'utf8')).toContain('<<<<<<<');
+
+    write(dir, 'a.txt', 'one\ntwo\n');
+    const merged = await wm.commitAll(dir, 'resolved');
+    expect(repo.git(['rev-list', '--parents', '-n', '1', merged!]).split(' ')).toEqual([
+      merged,
+      head,
+      begun.commit,
+    ]);
+    expect(await wm.checkMerge(integration, 'orchestra/T1-k1')).toMatchObject({ clean: true });
+  });
+
+  it('commitAll concludes a begun merge even when the resolution keeps the tree unchanged', async () => {
+    const integration = await branchWith('int', 'a.txt', 'one\n');
+    const dir = await worktree('k1');
+    write(dir, 'a.txt', 'two\n');
+    await wm.commitAll(dir, 'work k1');
+    const head = repo.git(['rev-parse', 'HEAD'], dir);
+    await wm.beginMerge(dir, integration);
+    write(dir, 'a.txt', 'two\n');
+    const merged = await wm.commitAll(dir, 'kept mine');
+    expect(merged).not.toBeNull();
+    expect(repo.git(['rev-list', '--parents', '-n', '1', merged!]).split(' ')).toHaveLength(3);
+    expect(repo.git(['rev-parse', 'HEAD^1'], dir)).toBe(head);
+    expect(await wm.commitAll(dir, 'nothing')).toBeNull();
+  });
+
+  it('beginMerge of a ref that merges cleanly reports no conflicts', async () => {
+    const integration = await branchWith('int', 'c.txt', 'c\n');
+    const dir = await worktree('k1');
+    expect((await wm.beginMerge(dir, integration)).conflicts).toEqual([]);
+    expect(existsSync(path.join(dir, 'c.txt'))).toBe(true);
+  });
+
+  it('beginMerge throws on an unknown ref', async () => {
+    const dir = await worktree('k1');
+    await expect(wm.beginMerge(dir, 'no-such-branch')).rejects.toBeInstanceOf(GitError);
+  });
 });
 
 describe('readFileAtRef', () => {
