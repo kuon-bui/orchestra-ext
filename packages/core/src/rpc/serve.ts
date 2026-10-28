@@ -176,12 +176,12 @@ export async function runServe(argv: string[], io: CliIo): Promise<number> {
   } finally {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
-    releaseCoreLock(repoPath);
     await server.close();
     await engine.settled();
     engine.dispose();
     configService.close();
     store.close();
+    releaseCoreLock(repoPath);
   }
 
   return 0;

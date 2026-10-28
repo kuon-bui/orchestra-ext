@@ -1,6 +1,6 @@
 import { WebSocket } from 'ws';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CoreEvent } from '@orchestra/protocol';
+import type { ConfigV1, CoreEvent } from '@orchestra/protocol';
 import { PROTOCOL_VERSION, ErrorCodes } from '@orchestra/protocol';
 import { createTempRepo } from '../../test/helpers/temp-repo.ts';
 import type { TempRepo } from '../../test/helpers/temp-repo.ts';
@@ -294,6 +294,166 @@ describe('RpcServer', () => {
     // Disconnect
     ws.close();
 
+    await vi.waitFor(() => expect(shutdownCalled).toBe(true), { timeout: 1000 });
+  });
+
+  it('plan.update returns { version: number } and enforces baseVersion concurrency', async () => {
+    const bus = createEventBus();
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const taskService = new TaskService({
+      store: fx.store,
+      bus,
+      clock: systemClock,
+      workspace,
+    });
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    const planBody = {
+      summary: 'test plan',
+      subtasks: [
+        {
+          key: 'S1',
+          title: 'Sub 1',
+          description: 'do it',
+          paths: ['src/a.ts'],
+          acceptance: ['done'],
+          dependsOn: [],
+        },
+      ],
+    };
+
+    // Save initial plan v1
+    await taskService.savePlan(fx.taskId, planBody, 'planner');
+
+    // Update with correct baseVersion (1)
+    const updateRes = await callRpc<{ version: number }>(ws, 2, 'plan.update', {
+      taskId: fx.taskId,
+      baseVersion: 1,
+      body: planBody,
+    });
+    expect(updateRes).toEqual({ version: 2 });
+    expect(typeof updateRes.version).toBe('number');
+
+    // Stale baseVersion (still 1 instead of 2) -> VersionConflict (-32006)
+    await expect(
+      callRpc(ws, 3, 'plan.update', {
+        taskId: fx.taskId,
+        baseVersion: 1,
+        body: planBody,
+      }),
+    ).rejects.toMatchObject({
+      code: ErrorCodes.VersionConflict,
+    });
+  });
+
+  it('config.reload invokes configService.reload() and returns fresh config', async () => {
+    let reloadCalled = false;
+    const makeLoaded = (reloaded = false) => ({
+      config: {
+        version: 1,
+        ...(reloaded ? { git: { branchPrefix: 'reloaded/' } } : {}),
+      } as ConfigV1,
+      errors: [],
+      warnings: [],
+      sources: ['test'],
+      untrustedAgents: [],
+      untrustedVerify: false,
+    });
+    const configService = {
+      get: () => makeLoaded(false),
+      reload: () => {
+        reloadCalled = true;
+        return makeLoaded(true);
+      },
+    };
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      configService,
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    const res = await callRpc<{ config: ConfigV1 }>(ws, 2, 'config.reload', {});
+    expect(reloadCalled).toBe(true);
+    expect(res.config.git?.branchPrefix).toBe('reloaded/');
+  });
+
+  it('does not shut down when a run is active in store even without connected clients', async () => {
+    let shutdownCalled = false;
+    const bus = createEventBus();
+    const runId = fx.insertRun(); // Active run: state = 'running'
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      logger: createTestLogger(),
+      idleTimeoutMs: 50,
+      onIdleShutdown: () => {
+        shutdownCalled = true;
+      },
+    });
+
+    // Connect and disconnect a client
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+    ws.close();
+
+    // Wait past idle timeout: should NOT shut down because runId is still running
+    await new Promise((r) => setTimeout(r, 120));
+    expect(shutdownCalled).toBe(false);
+
+    // End run
+    fx.store.runs.update(runId, { state: 'succeeded' });
+    bus.emit({
+      seq: 1,
+      taskId: fx.taskId,
+      runId,
+      type: 'run.ended',
+      ts: Date.now(),
+      payload: { state: 'succeeded' },
+    });
+
+    // Now idle timeout triggers shutdown
     await vi.waitFor(() => expect(shutdownCalled).toBe(true), { timeout: 1000 });
   });
 });

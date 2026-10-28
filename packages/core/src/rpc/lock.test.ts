@@ -97,6 +97,37 @@ describe('core.lock', () => {
     expect(readCoreLock(repo.path)?.port).toBe(1111);
   });
 
+  it('replaces a stale lock when process PID is alive but probe indicates it does not respond', async () => {
+    const file = coreLockPath(repo.path);
+    mkdirSync(path.dirname(file), { recursive: true });
+    // Use current process PID so isAlive is true:
+    const staleData: CoreLockData = {
+      port: 59999,
+      token: 'recycled-pid-tok',
+      pid: process.pid,
+      coreVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      startedAt: Date.now() - 100000,
+    };
+    writeFileSync(file, JSON.stringify(staleData), { mode: 0o600 });
+
+    // With a probe that returns false (server not responding):
+    const newLock = await acquireCoreLock(
+      repo.path,
+      {
+        port: 2222,
+        token: 'new-tok-2',
+        pid: process.pid,
+        coreVersion: '0.1.0',
+        protocolVersion: PROTOCOL_VERSION,
+      },
+      { probe: async () => false },
+    );
+
+    expect(newLock.port).toBe(2222);
+    expect(readCoreLock(repo.path)?.port).toBe(2222);
+  });
+
   it('removes lock file on release', async () => {
     await acquireCoreLock(repo.path, {
       port: 12345,

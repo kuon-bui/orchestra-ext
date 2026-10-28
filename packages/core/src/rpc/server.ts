@@ -50,7 +50,7 @@ export type RpcServerOptions = {
   scheduler?: Scheduler;
   runManager?: RunManager;
   broker?: PermissionBroker;
-  configService?: Pick<ConfigService, 'get'>;
+  configService?: Pick<ConfigService, 'get'> & Partial<Pick<ConfigService, 'reload'>>;
   workspace?: WorkspaceManager;
   registry?: AgentRegistry;
   idleTimeoutMs?: number;
@@ -99,13 +99,27 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
   } = options;
 
   const connections = new Set<ClientConnection>();
+  let hasEverConnected = false;
   let idleTimer: NodeJS.Timeout | undefined;
+
+  function hasActiveRuns(): boolean {
+    try {
+      const row = store.db.sqlite
+        .prepare("SELECT 1 FROM runs WHERE state IN ('queued', 'starting', 'running') LIMIT 1")
+        .get();
+      return row !== undefined;
+    } catch {
+      return false;
+    }
+  }
 
   function resetIdleCheck(): void {
     if (idleTimeoutMs <= 0) return;
+    if (!hasEverConnected) return;
+
     const hasClients = connections.size > 0;
-    const hasRuns = runManager ? store.runs.listByTask('').some((r) => r.state === 'running') : false;
-    if (!hasClients && !hasRuns) {
+    const activeRuns = hasActiveRuns();
+    if (!hasClients && !activeRuns) {
       if (!idleTimer) {
         idleTimer = setTimeout(() => {
           logger.info('rpc: idle shutdown triggered');
@@ -150,6 +164,7 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
   });
 
   wss.on('connection', (ws: WebSocket) => {
+    hasEverConnected = true;
     const conn: ClientConnection = {
       ws,
       authenticated: false,
@@ -406,12 +421,12 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
 
       case 'plan.update': {
         if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
-        const newVersion = await taskService.savePlan(
-          String(params['taskId']),
-          params['body'] as PlanV1,
-          'user',
-        );
-        return { version: newVersion };
+        const taskId = String(params['taskId']);
+        const baseVersion =
+          typeof params['baseVersion'] === 'number' ? params['baseVersion'] : undefined;
+        const body = params['body'] as PlanV1;
+        const planRecord = await taskService.savePlan(taskId, body, 'user', baseVersion);
+        return { version: planRecord.version };
       }
 
       case 'plan.approve': {
@@ -422,7 +437,13 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
 
       case 'subtask.retry': {
         if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
-        await taskService.transitionSubtask(String(params['subtaskId']), 'ready', 'user retry');
+        const subtaskId = String(params['subtaskId']);
+        if (params['agentId']) {
+          await taskService.updateSubtask(subtaskId, {
+            assignedAgent: String(params['agentId']),
+          });
+        }
+        await taskService.transitionSubtask(subtaskId, 'ready', 'user retry');
         return { runId: newId() };
       }
 
@@ -539,7 +560,8 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
 
       case 'config.reload': {
         if (!configService) return { config: {} as ConfigV1, errors: [] };
-        const loaded = configService.get();
+        const loaded =
+          typeof configService.reload === 'function' ? configService.reload() : configService.get();
         return { config: loaded.config, errors: loaded.errors };
       }
 
@@ -567,6 +589,9 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
 
   // Event bus listener: push matching live events to subscribers
   const eventListener: EventListener = (event: CoreEvent) => {
+    if (event.type === 'run.started' || event.type === 'run.ended' || event.type === 'task.state_changed') {
+      resetIdleCheck();
+    }
     for (const conn of connections) {
       if (!conn.authenticated) continue;
       for (const sub of conn.subscriptions.values()) {

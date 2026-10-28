@@ -1,5 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { WebSocket } from 'ws';
+import { PROTOCOL_VERSION } from '@orchestra/protocol';
 import { isAlive } from '../util/process-tree.ts';
 
 export const CORE_LOCK_FILENAME = path.join('.orchestra', 'core.lock');
@@ -64,6 +66,71 @@ export function ensureCoreLockExcluded(repoPath: string): void {
   }
 }
 
+export function probeCoreServer(lock: CoreLockData, timeoutMs = 1500): Promise<boolean> {
+  return new Promise((resolve) => {
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(`ws://127.0.0.1:${lock.port}/rpc`);
+    } catch {
+      resolve(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+      resolve(false);
+    }, timeoutMs);
+
+    ws.once('error', () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+
+    ws.once('open', () => {
+      const id = 1;
+      const onMessage = (data: Buffer | string) => {
+        try {
+          const raw =
+            typeof data === 'string'
+              ? data
+              : Buffer.isBuffer(data)
+                ? data.toString('utf8')
+                : Buffer.from(data as ArrayBuffer).toString('utf8');
+          const msg = JSON.parse(raw);
+          if (msg.id === id) {
+            clearTimeout(timer);
+            ws.off('message', onMessage);
+            ws.close();
+            resolve(!msg.error);
+          }
+        } catch {
+          clearTimeout(timer);
+          ws.close();
+          resolve(false);
+        }
+      };
+      ws.on('message', onMessage);
+      ws.send(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          method: 'hello',
+          params: {
+            token: lock.token,
+            clientName: 'probe',
+            clientVersion: '0.1.0',
+            protocolVersion: PROTOCOL_VERSION,
+            workspaceRoot: '',
+          },
+        }),
+      );
+    });
+  });
+}
+
 export type AcquireLockOptions = {
   /** Optional probe function to check if an active core is responding on the given lock */
   probe?: (lock: CoreLockData) => Promise<boolean>;
@@ -98,12 +165,9 @@ export async function acquireCoreLock(
   if (existing) {
     const alive = isAlive(existing.pid);
     if (alive) {
-      if (options.probe) {
-        const responsive = await options.probe(existing).catch(() => false);
-        if (responsive) {
-          throw new CoreAlreadyRunningError(existing);
-        }
-      } else {
+      const prober = options.probe ?? probeCoreServer;
+      const responsive = await prober(existing).catch(() => false);
+      if (responsive) {
         throw new CoreAlreadyRunningError(existing);
       }
     }
