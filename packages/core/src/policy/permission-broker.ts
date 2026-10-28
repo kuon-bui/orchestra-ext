@@ -109,6 +109,13 @@ export function explain(
   }
   if (!allInside(worktree, paths)) return deny('outside_worktree');
 
+  const normalized = command !== undefined ? normalizeCommandLine(command) : undefined;
+  const isAlwaysAllowed =
+    normalized !== undefined && taskAllowAlways?.has(normalized) && !hasSensitiveEnv(env);
+  if (isAlwaysAllowed) {
+    return runMode === 'read_only' ? deny('read_only') : { verdict: 'allow', reason: 'allow_always' };
+  }
+
   if (tool === 'terminal' && command !== undefined && isNetworkCommand(command)) {
     const net = rules.network ?? 'ask';
     if (net === 'deny') return deny('network_denied');

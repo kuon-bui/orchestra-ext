@@ -839,11 +839,12 @@ export class Engine {
 
   private tick(taskId: string): void {
     this.track(
-      this.scheduler
-        .tick(taskId)
-        .catch((error: unknown) =>
-          this.logger.error('engine: scheduler tick failed', { taskId, error: String(error) }),
-        ),
+      (async () => {
+        if (!(await this.budgetTracker.checkWallClock(taskId))) return;
+        await this.scheduler.tick(taskId);
+      })().catch((error: unknown) =>
+        this.logger.error('engine: scheduler tick failed', { taskId, error: String(error) }),
+      ),
     );
   }
 

@@ -249,6 +249,24 @@ describe('BudgetTracker', () => {
     });
   });
 
+  it('preserves other budget fields when resuming with a partial budget update', async () => {
+    fx.store.tasks.update(fx.taskId, {
+      budget: { maxUsd: 5.0, maxTokens: 50_000, maxDurationSec: 3600 },
+    });
+    await taskService.transitionTask(fx.taskId, 'paused', 'test pause');
+
+    await taskService.resumeTask(fx.taskId, {
+      budget: { maxUsd: 10.0 },
+    });
+
+    const task = fx.store.tasks.get(fx.taskId);
+    expect(task?.budget).toEqual({
+      maxUsd: 10.0,
+      maxTokens: 50_000,
+      maxDurationSec: 3600,
+    });
+  });
+
   it('enforces task wall-clock duration limit when maxDurationSec is configured', async () => {
     // Task created with maxDurationSec: 60
     fx.store.tasks.update(fx.taskId, {
@@ -268,6 +286,31 @@ describe('BudgetTracker', () => {
     nowMs += 35_000;
     const exceeded = await bt.checkWallClock(fx.taskId);
     expect(exceeded).toBe(false);
+
+    const exceededEvents = events.filter((e) => e.type === 'budget.exceeded');
+    expect(exceededEvents).toHaveLength(1);
+    expect(exceededEvents[0]).toMatchObject({
+      taskId: fx.taskId,
+      type: 'budget.exceeded',
+      payload: {
+        metric: 'duration',
+        limit: 60,
+      },
+    });
+    expect(fx.store.tasks.get(fx.taskId)?.state).toBe('paused');
+  });
+
+  it('checks wall-clock duration limit when recordUsage is called', async () => {
+    fx.store.tasks.update(fx.taskId, {
+      budget: { maxDurationSec: 60 },
+      createdAt: nowMs,
+    });
+    const bt = tracker();
+    const runId = fx.insertRun();
+
+    // 70 seconds later, usage arrives
+    nowMs += 70_000;
+    await bt.recordUsage(fx.taskId, runId, { costUsd: 0.1 });
 
     const exceededEvents = events.filter((e) => e.type === 'budget.exceeded');
     expect(exceededEvents).toHaveLength(1);

@@ -603,6 +603,31 @@ describe('broker hooks', () => {
         expect(await h3.onTerminal({ command: 'npm', args: ['run', 'build'], cwd: fx.worktree, env: {} })).toBe('allow');
         expect(asker).toHaveBeenCalledTimes(2);
       });
+
+      it('honours allow_always for network commands', async () => {
+        asker.mockResolvedValueOnce('allow_always');
+        const bus = createEventBus();
+        bus.on('*', (e) => events.push(e));
+        const broker = createPermissionBroker({
+          store: fx.store,
+          publisher: createEventPublisher(fx.store, bus),
+          clock: systemClock,
+          asker,
+          logger: createTestLogger(),
+        });
+        const runId1 = fx.insertRun();
+        const h1 = broker.hooksFor({ runId: runId1, taskId: fx.taskId, mode: 'edit', worktree: fx.worktree });
+
+        // Network command (git fetch) asks user:
+        expect(await h1.onTerminal({ command: 'git', args: ['fetch', 'origin'], cwd: fx.worktree, env: {} })).toBe('allow');
+        expect(asker).toHaveBeenCalledTimes(1);
+
+        // Next time on same task: allowed without asking!
+        const runId2 = fx.insertRun();
+        const h2 = broker.hooksFor({ runId: runId2, taskId: fx.taskId, mode: 'edit', worktree: fx.worktree });
+        expect(await h2.onTerminal({ command: 'git', args: ['fetch', 'origin'], cwd: fx.worktree, env: {} })).toBe('allow');
+        expect(asker).toHaveBeenCalledTimes(1);
+      });
     });
 
     describe('question timeout', () => {

@@ -80,7 +80,45 @@ export function createBudgetTracker(options: BudgetTrackerOptions): BudgetTracke
     };
   }
 
+  async function checkWallClock(taskId: string): Promise<boolean> {
+    const task = store.tasks.get(taskId);
+    if (!task) return true;
+    const maxDurationSec = task.budget?.maxDurationSec;
+    if (maxDurationSec === undefined || maxDurationSec <= 0) return true;
+
+    const now = clock.now();
+    const elapsedSec = Math.max(0, Math.floor((now - task.createdAt) / 1000));
+    const taskExceeded = getFlags(exceeded, taskId);
+
+    if (elapsedSec >= maxDurationSec) {
+      if (!taskExceeded.duration) {
+        taskExceeded.duration = true;
+        publisher.transact((append) => {
+          append({
+            taskId,
+            type: 'budget.exceeded',
+            ts: now,
+            payload: { metric: 'duration', current: elapsedSec, limit: maxDurationSec },
+          });
+        });
+        try {
+          await taskService.transitionTask(taskId, 'paused', 'budget_exceeded: duration', {
+            metric: 'duration',
+            current: elapsedSec,
+            limit: maxDurationSec,
+          });
+        } catch (e) {
+          logger.warn('could not pause task on wall-clock budget exceeded', { taskId, error: String(e) });
+        }
+      }
+      return false;
+    }
+    return true;
+  }
+
   async function checkLimits(taskId: string): Promise<void> {
+    if (!(await checkWallClock(taskId))) return;
+
     const task = store.tasks.get(taskId);
     if (!task) return;
 
@@ -180,41 +218,7 @@ export function createBudgetTracker(options: BudgetTrackerOptions): BudgetTracke
       await checkLimits(taskId);
     },
 
-    async checkWallClock(taskId: string): Promise<boolean> {
-      const task = store.tasks.get(taskId);
-      if (!task) return true;
-      const maxDurationSec = task.budget?.maxDurationSec;
-      if (maxDurationSec === undefined || maxDurationSec <= 0) return true;
-
-      const now = clock.now();
-      const elapsedSec = Math.max(0, Math.floor((now - task.createdAt) / 1000));
-      const taskExceeded = getFlags(exceeded, taskId);
-
-      if (elapsedSec >= maxDurationSec) {
-        if (!taskExceeded.duration) {
-          taskExceeded.duration = true;
-          publisher.transact((append) => {
-            append({
-              taskId,
-              type: 'budget.exceeded',
-              ts: now,
-              payload: { metric: 'duration', current: elapsedSec, limit: maxDurationSec },
-            });
-          });
-          try {
-            await taskService.transitionTask(taskId, 'paused', 'budget_exceeded: duration', {
-              metric: 'duration',
-              current: elapsedSec,
-              limit: maxDurationSec,
-            });
-          } catch (e) {
-            logger.warn('could not pause task on wall-clock budget exceeded', { taskId, error: String(e) });
-          }
-        }
-        return false;
-      }
-      return true;
-    },
+    checkWallClock,
 
     reset(taskId: string): void {
       warnings.delete(taskId);

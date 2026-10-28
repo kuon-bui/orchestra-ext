@@ -180,7 +180,8 @@ export class TaskService {
           this.store.tasks.update(taskId, { integration: options.integration });
         }
         if (options.budget !== undefined) {
-          this.store.tasks.update(taskId, { budget: options.budget });
+          const mergedBudget = { ...(task.budget ?? {}), ...options.budget };
+          this.store.tasks.update(taskId, { budget: mergedBudget });
         }
         return toTaskRecord(this.applyTaskTransition(append, task, to, reason, payload));
       }),
@@ -209,12 +210,13 @@ export class TaskService {
         );
       }
       return this.publisher.transact((append) => {
-        if (options.budget !== undefined) {
-          this.store.tasks.update(taskId, { budget: options.budget });
+        const mergedBudget = options.budget !== undefined ? { ...(task.budget ?? {}), ...options.budget } : undefined;
+        if (mergedBudget !== undefined) {
+          this.store.tasks.update(taskId, { budget: mergedBudget });
         }
         return toTaskRecord(
           this.applyTaskTransition(append, task, to, options.reason ?? 'resumed', {
-            ...(options.budget ? { budget: options.budget } : {}),
+            ...(mergedBudget ? { budget: mergedBudget } : {}),
           }),
         );
       });
