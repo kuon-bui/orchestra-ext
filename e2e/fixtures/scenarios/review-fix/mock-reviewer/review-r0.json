@@ -1,10 +1,25 @@
 {
-  "prompts": [[{
-    "result": {
-      "verdict": "request_changes",
-      "summary": "Need a footer.",
-      "issues": [{"severity": "major", "message": "Add a footer line.", "suggestion": "Append footer."}],
-      "acceptanceCheck": [{"criterion": "footer present", "met": false}]
-    }
-  }]]
+  "prompts": [
+    [
+      {
+        "result": {
+          "verdict": "request_changes",
+          "summary": "Need a footer.",
+          "issues": [
+            {
+              "severity": "major",
+              "message": "Add a footer line.",
+              "suggestion": "Append footer."
+            }
+          ],
+          "acceptanceCheck": [
+            {
+              "criterion": "footer present",
+              "met": false
+            }
+          ]
+        }
+      }
+    ]
+  ]
 }

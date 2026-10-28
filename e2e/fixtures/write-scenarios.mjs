@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -344,7 +344,7 @@ const reviewApprove = {
   ],
 };
 
-const reviewRequestThenApprove = {
+const reviewRequestChanges = {
   prompts: [
     [
       {
@@ -362,6 +362,11 @@ const reviewRequestThenApprove = {
         },
       },
     ],
+  ],
+};
+
+const reviewApproveAfterFix = {
+  prompts: [
     [
       {
         result: {
@@ -427,7 +432,13 @@ write('review-fix', 'mock-codex', {
   'fix-S1.json': fixAfterReview,
   'fix.json': fixAfterReview,
 });
-write('review-fix', 'mock-reviewer', { 'review.json': reviewRequestThenApprove });
+// resolveScenarioFile prefers kind-rN over kind; emit round files as source of truth.
+// review.json is a safe r1 fallback if round is missing.
+write('review-fix', 'mock-reviewer', {
+  'review-r0.json': reviewRequestChanges,
+  'review-r1.json': reviewApproveAfterFix,
+  'review.json': reviewApproveAfterFix,
+});
 
 const planVerifyMarker = plan1({
   verify: ['node scripts/check-marker.mjs'],
@@ -520,3 +531,27 @@ write('budget', 'mock-codex', {
 write('budget', 'mock-reviewer', { 'review.json': reviewApprove });
 
 console.log('scenarios written under', root);
+
+// Guard: review-fix must keep round-aware reviewer files (resolveScenarioFile prefers kind-rN).
+{
+  const reviewerDir = path.join(root, 'review-fix', 'mock-reviewer');
+  for (const name of ['review-r0.json', 'review-r1.json', 'review.json']) {
+    const p = path.join(reviewerDir, name);
+    if (!existsSync(p)) throw new Error(`missing ${p}`);
+  }
+  const r0 = JSON.parse(readFileSync(path.join(reviewerDir, 'review-r0.json'), 'utf8'));
+  const r1 = JSON.parse(readFileSync(path.join(reviewerDir, 'review-r1.json'), 'utf8'));
+  const fallback = JSON.parse(readFileSync(path.join(reviewerDir, 'review.json'), 'utf8'));
+  if (r0.prompts?.[0]?.[0]?.result?.verdict !== 'request_changes') {
+    throw new Error('review-r0.json must request_changes');
+  }
+  if (r1.prompts?.[0]?.[0]?.result?.verdict !== 'approve') {
+    throw new Error('review-r1.json must approve');
+  }
+  if (fallback.prompts?.[0]?.[0]?.result?.verdict !== 'approve') {
+    throw new Error('review.json fallback must approve');
+  }
+  if ((r0.prompts?.length ?? 0) !== 1 || (r1.prompts?.length ?? 0) !== 1) {
+    throw new Error('review-rN files must be single-prompt (round selects file, not prompt index)');
+  }
+}
