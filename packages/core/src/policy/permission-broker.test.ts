@@ -9,8 +9,9 @@ import { createEventPublisher } from '../store/event-publisher.ts';
 import { createEventBus } from '../util/event-bus.ts';
 import { createTestLogger } from '../util/log.ts';
 import { systemClock } from '../util/clock.ts';
-import { createPermissionBroker, decide, explain, permissionModeOf } from './permission-broker.ts';
+import { createPermissionBroker, decide, explain, isNetworkCommand, permissionModeOf } from './permission-broker.ts';
 import type { Asker, DecideInput } from './permission-broker.ts';
+import { newId } from '../util/ids.ts';
 
 let fx: StoreFixture;
 
@@ -143,13 +144,100 @@ describe('decide', () => {
       expect(decide(input({ tool: 'terminal', command: 'curl x', env: { PATH: 'x' } }))).toBe('deny');
     });
   });
+
+  describe('allow_listed mode', () => {
+    it('allows reads and writes in worktree without asking', () => {
+      const file = path.join(fx.worktree, 'src', 'a.ts');
+      expect(decide(input({ runMode: 'allow_listed', tool: 'fs_read', paths: [file] }))).toBe('allow');
+      expect(decide(input({ runMode: 'allow_listed', tool: 'fs_write', paths: [file] }))).toBe('allow');
+    });
+
+    it('allows commands in allowCommands without asking', () => {
+      const rules = { allowCommands: ['npm test', 'npm run *'] };
+      expect(decide(input({ runMode: 'allow_listed', tool: 'terminal', command: 'npm test' }), rules)).toBe('allow');
+      expect(decide(input({ runMode: 'allow_listed', tool: 'terminal', command: 'npm run lint' }), rules)).toBe('allow');
+    });
+
+    it('denies commands not in allowCommands without asking', () => {
+      const rules = { allowCommands: ['npm test'] };
+      expect(explain(input({ runMode: 'allow_listed', tool: 'terminal', command: 'make build' }), rules)).toEqual({
+        verdict: 'deny',
+        reason: 'allow_listed',
+      });
+      expect(decide(input({ runMode: 'allow_listed', tool: 'terminal', command: 'make build' }), rules)).toBe('deny');
+    });
+
+    it('denies commands with sensitive env in allow_listed mode', () => {
+      const rules = { allowCommands: ['npm test'] };
+      expect(explain(input({ runMode: 'allow_listed', tool: 'terminal', command: 'npm test', env: { PATH: '/evil' } }), rules)).toEqual({
+        verdict: 'deny',
+        reason: 'sensitive_env',
+      });
+    });
+
+    it('denies unclassifiable tools in allow_listed mode', () => {
+      expect(decide(input({ runMode: 'allow_listed', tool: 'other' }))).toBe('deny');
+    });
+  });
+
+  describe('network access classification and policy', () => {
+    it.each([
+      'curl http://example.com',
+      'wget http://example.com/file',
+      'npm install left-pad',
+      'npm i lodash',
+      'pip install requests',
+      'pip3 install flask',
+      'git fetch origin',
+      'git pull origin main',
+      'git clone https://github.com/repo',
+      'Invoke-WebRequest https://example.com',
+      'iwr https://example.com',
+    ])('classifies %s as a network command', (command) => {
+      expect(isNetworkCommand(command)).toBe(true);
+    });
+
+    it('denies network commands when network: "deny"', () => {
+      const rules = { denyCommands: [], network: 'deny' as const };
+      expect(explain(input({ tool: 'terminal', command: 'git fetch origin' }), rules)).toEqual({
+        verdict: 'deny',
+        reason: 'network_denied',
+      });
+    });
+
+    it('asks for network commands when network: "ask" in ask mode', () => {
+      const rules = { denyCommands: [], network: 'ask' as const };
+      expect(explain(input({ runMode: 'ask', tool: 'terminal', command: 'git fetch origin' }), rules)).toEqual({
+        verdict: 'ask',
+        reason: 'network',
+      });
+    });
+
+    it('denies network commands when network: "ask" in allow_listed or read_only mode', () => {
+      const rules = { denyCommands: [], network: 'ask' as const };
+      expect(decide(input({ runMode: 'allow_listed', tool: 'terminal', command: 'git fetch origin' }), rules)).toBe('deny');
+      expect(decide(input({ runMode: 'read_only', tool: 'terminal', command: 'git fetch origin' }), rules)).toBe('deny');
+    });
+
+    it('continues evaluation when network: "allow"', () => {
+      const rules = {
+        denyCommands: [],
+        network: 'allow' as const,
+        allowCommands: ['git fetch *'],
+      };
+      expect(decide(input({ runMode: 'allow_listed', tool: 'terminal', command: 'git fetch origin' }), rules)).toBe('allow');
+      expect(decide(input({ runMode: 'allow_listed', tool: 'terminal', command: 'git clone https://x' }), rules)).toBe('deny');
+    });
+  });
 });
 
 describe('permissionModeOf', () => {
-  it('maps session modes to broker modes', () => {
+  it('maps session modes to broker modes, respecting defaultMode', () => {
     expect(permissionModeOf('read_only')).toBe('read_only');
     expect(permissionModeOf('edit')).toBe('ask');
     expect(permissionModeOf('full')).toBe('ask');
+    expect(permissionModeOf('edit', 'allow_listed')).toBe('allow_listed');
+    expect(permissionModeOf('read_only', 'allow_listed')).toBe('read_only');
   });
 });
 
@@ -228,6 +316,7 @@ describe('broker hooks', () => {
         detail: { command: 'npm test' },
         options: [
           { optionId: 'allow', kind: 'allow_once' },
+          { optionId: 'allow_always', kind: 'allow_always' },
           { optionId: 'reject', kind: 'reject_once' },
         ],
       });
@@ -462,6 +551,123 @@ describe('broker hooks', () => {
       expect(events.at(-1)).toMatchObject({
         type: 'permission.resolved',
         payload: { requestId: 'req-1', reason: 'cancelled' },
+      });
+    });
+
+    describe('allow_always per-task memory allowlist', () => {
+      it('caches allow_always response for terminal commands on the same task', async () => {
+        asker.mockResolvedValueOnce('allow_always');
+        const bus = createEventBus();
+        bus.on('*', (e) => events.push(e));
+        const broker = createPermissionBroker({
+          store: fx.store,
+          publisher: createEventPublisher(fx.store, bus),
+          clock: systemClock,
+          asker,
+          logger: createTestLogger(),
+        });
+        const runId1 = fx.insertRun();
+        const h1 = broker.hooksFor({ runId: runId1, taskId: fx.taskId, mode: 'edit', worktree: fx.worktree });
+
+        // First terminal command asks user:
+        expect(await h1.onTerminal({ command: 'npm', args: ['run', 'build'], cwd: fx.worktree, env: {} })).toBe('allow');
+        expect(asker).toHaveBeenCalledTimes(1);
+        expect(fx.store.permissions.listByTask(fx.taskId)[0]).toMatchObject({
+          decision: 'allow_always',
+          decidedBy: 'user',
+        });
+
+        // Second terminal command on the same task is auto-allowed:
+        const runId2 = fx.insertRun();
+        const h2 = broker.hooksFor({ runId: runId2, taskId: fx.taskId, mode: 'edit', worktree: fx.worktree });
+        expect(await h2.onTerminal({ command: 'npm', args: ['run', 'build'], cwd: fx.worktree, env: {} })).toBe('allow');
+        expect(asker).toHaveBeenCalledTimes(1);
+
+        // Different task asks again:
+        const otherTaskId = newId();
+        fx.store.tasks.insert({
+          id: otherTaskId,
+          title: 't2',
+          description: 'd2',
+          state: 'running',
+          mode: 'auto',
+          baseCommit: 'abc',
+          integrationBranch: `orchestra/${otherTaskId}`,
+          createdAt: 1,
+          updatedAt: 1,
+        });
+        const runId3 = newId();
+        fx.store.runs.insert({ id: runId3, taskId: otherTaskId, kind: 'implement', agentId: 'mock', state: 'running', startedAt: 1 });
+        const h3 = broker.hooksFor({ runId: runId3, taskId: otherTaskId, mode: 'edit', worktree: fx.worktree });
+        asker.mockResolvedValueOnce('allow');
+        expect(await h3.onTerminal({ command: 'npm', args: ['run', 'build'], cwd: fx.worktree, env: {} })).toBe('allow');
+        expect(asker).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    describe('question timeout', () => {
+      it('times out after askTimeoutSec and records rejection with decidedBy: timeout', async () => {
+        const bus = createEventBus();
+        bus.on('*', (e) => events.push(e));
+        const broker = createPermissionBroker({
+          store: fx.store,
+          publisher: createEventPublisher(fx.store, bus),
+          clock: systemClock,
+          logger: createTestLogger(),
+          askTimeoutSec: 0.05,
+        });
+        const runId = fx.insertRun();
+        const h = broker.hooksFor({ runId, taskId: fx.taskId, mode: 'edit', worktree: fx.worktree });
+
+        const verdict = await h.onTerminal({ command: 'npm', args: ['run', 'build'], cwd: fx.worktree, env: {} });
+        expect(verdict).toBe('deny');
+        const rows = fx.store.permissions.listByTask(fx.taskId);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          decision: 'reject',
+          decidedBy: 'timeout',
+        });
+        expect(events.map((e) => e.type)).toContain('permission.requested');
+        expect(events.map((e) => e.type)).toContain('permission.resolved');
+        expect(events.find((e) => e.type === 'permission.resolved')?.payload).toMatchObject({
+          decision: 'reject',
+          decidedBy: 'timeout',
+          reason: 'timeout',
+        });
+      });
+    });
+
+    describe('broker.respond', () => {
+      it('answers a pending question via respond method', async () => {
+        const bus = createEventBus();
+        bus.on('*', (e) => events.push(e));
+        const broker = createPermissionBroker({
+          store: fx.store,
+          publisher: createEventPublisher(fx.store, bus),
+          clock: systemClock,
+          logger: createTestLogger(),
+          askTimeoutSec: 10,
+        });
+        const runId = fx.insertRun();
+        const h = broker.hooksFor({ runId, taskId: fx.taskId, mode: 'edit', worktree: fx.worktree });
+
+        const pendingTerminal = h.onTerminal({ command: 'npm', args: ['run', 'build'], cwd: fx.worktree, env: {} });
+        await vi.waitFor(() => expect(events.some((e) => e.type === 'permission.requested')).toBe(true));
+
+        const reqEvent = events.find((e) => e.type === 'permission.requested')!;
+        const requestId = (reqEvent.payload as { requestId: string }).requestId;
+
+        expect(broker.respond(requestId, 'allow')).toBe(true);
+        expect(await pendingTerminal).toBe('allow');
+
+        expect(broker.respond(requestId, 'allow')).toBe(false);
+
+        const [row] = fx.store.permissions.listByTask(fx.taskId);
+        expect(row).toMatchObject({
+          id: requestId,
+          decision: 'allow_once',
+          decidedBy: 'user',
+        });
       });
     });
   });

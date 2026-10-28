@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { AgentEvent, ConfigV1, RunKind, SessionMode } from '@orchestra/protocol';
 import type { AgentAdapter, AgentSession, SessionHooks } from '../agents/types.ts';
+import type { BudgetTracker } from '../policy/budget-tracker.ts';
 import type { PermissionBroker } from '../policy/permission-broker.ts';
 import { createEventPublisher } from '../store/event-publisher.ts';
 import type { EventPublisher } from '../store/event-publisher.ts';
@@ -32,6 +33,7 @@ export type RunManagerOptions = {
   clock: Clock;
   /** Text coalescing window; spec §9 says about 50 ms. */
   coalesceMs?: number;
+  budgetTracker?: BudgetTracker;
 };
 
 export type StartRunInput = {
@@ -77,6 +79,7 @@ export class RunManager {
   private readonly logger: Logger;
   private readonly clock: Clock;
   private readonly coalesceMs: number;
+  private readonly budgetTracker?: BudgetTracker;
   private readonly active = new Map<string, ActiveRun>();
 
   constructor(options: RunManagerOptions) {
@@ -88,6 +91,7 @@ export class RunManager {
     this.logger = options.logger;
     this.clock = options.clock;
     this.coalesceMs = options.coalesceMs ?? COALESCE_WINDOW_MS;
+    this.budgetTracker = options.budgetTracker;
   }
 
   /** Throws only when the run row cannot be created (for example an unknown task). */
@@ -269,6 +273,9 @@ export class RunManager {
               costUsd: event.costUsd,
               inputTokens: event.inputTokens,
               outputTokens: event.outputTokens,
+            });
+            this.budgetTracker?.recordUsage(taskId, runId, event).catch((err) => {
+              log.warn('budget tracker failed to record usage', { taskId, runId, error: String(err) });
             });
           }
         }

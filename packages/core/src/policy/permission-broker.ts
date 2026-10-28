@@ -10,7 +10,7 @@ import { ensureInside } from '../util/path-guard.ts';
 import { commandLineOf, hasShellSyntax, matchesCommand, normalizeCommandLine } from './command-match.ts';
 
 /** `allow_listed` (spec §13) arrives with the config-driven modes. */
-export type PermissionMode = 'read_only' | 'ask';
+export type PermissionMode = 'read_only' | 'ask' | 'allow_listed';
 export type ToolKind = 'fs_read' | 'fs_write' | 'terminal' | 'other';
 export type Verdict = 'allow' | 'deny' | 'ask';
 export type DecisionReason =
@@ -18,9 +18,13 @@ export type DecisionReason =
   | 'outside_worktree'
   | 'read_only'
   | 'allow_list'
+  | 'allow_always'
   | 'in_worktree'
   | 'sensitive_env'
-  | 'needs_user';
+  | 'needs_user'
+  | 'network'
+  | 'network_denied'
+  | 'allow_listed';
 export type Decision = { verdict: Verdict; reason: DecisionReason };
 
 export type DecideInput = {
@@ -38,10 +42,30 @@ export type DecideInput = {
 export type PolicyRules = {
   denyCommands: string[];
   allowCommands: string[];
+  network?: 'ask' | 'allow' | 'deny';
+  defaultMode?: PermissionMode;
 };
 
 // Spec §13: push, recursive delete and network download are never allowed.
 export const DEFAULT_DENY_COMMANDS = ['git push *', 'rm -rf *', 'curl *', 'wget *'];
+
+export const NETWORK_COMMAND_PATTERNS = [
+  'curl *',
+  'wget *',
+  'npm install *',
+  'npm i *',
+  'pip install *',
+  'pip3 install *',
+  'git fetch *',
+  'git pull *',
+  'git clone *',
+  'Invoke-WebRequest *',
+  'iwr *',
+];
+
+export function isNetworkCommand(commandLine: string): boolean {
+  return NETWORK_COMMAND_PATTERNS.some((p) => matchesCommand(p, commandLine));
+}
 
 // Variables that change which binary runs or how it behaves, so a command allowed by name is no
 // longer the command that was approved. Matched case-insensitively (Windows env names are).
@@ -52,8 +76,8 @@ export function hasSensitiveEnv(env: Record<string, string> | undefined): boolea
   return env !== undefined && Object.keys(env).some((key) => SENSITIVE_ENV.test(key));
 }
 
-export function permissionModeOf(mode: SessionMode): PermissionMode {
-  return mode === 'read_only' ? 'read_only' : 'ask';
+export function permissionModeOf(mode: SessionMode, defaultMode: PermissionMode = 'ask'): PermissionMode {
+  return mode === 'read_only' ? 'read_only' : defaultMode;
 }
 
 function allInside(worktree: string, paths: string[]): boolean {
@@ -66,10 +90,14 @@ function allInside(worktree: string, paths: string[]): boolean {
 }
 
 /**
- * Order follows spec §13: deny list, worktree boundary, run mode, allow list, then the user.
+ * Order follows spec §13: deny list, worktree boundary, network policy, run mode, allow list, then user.
  * Reads and writes inside the worktree need no question (spec §13 mode table).
  */
-export function explain(input: DecideInput, rules: Partial<PolicyRules> = {}): Decision {
+export function explain(
+  input: DecideInput,
+  rules: Partial<PolicyRules> = {},
+  taskAllowAlways?: ReadonlySet<string>,
+): Decision {
   const { runMode, tool, command, paths = [], worktree, env } = input;
   const deny = (reason: DecisionReason): Decision => ({ verdict: 'deny', reason });
 
@@ -81,6 +109,16 @@ export function explain(input: DecideInput, rules: Partial<PolicyRules> = {}): D
   }
   if (!allInside(worktree, paths)) return deny('outside_worktree');
 
+  if (tool === 'terminal' && command !== undefined && isNetworkCommand(command)) {
+    const net = rules.network ?? 'ask';
+    if (net === 'deny') return deny('network_denied');
+    if (net === 'ask') {
+      if (runMode === 'read_only') return deny('read_only');
+      if (runMode === 'allow_listed') return deny('allow_listed');
+      return { verdict: 'ask', reason: 'network' };
+    }
+  }
+
   switch (tool) {
     case 'fs_read':
       return { verdict: 'allow', reason: 'in_worktree' };
@@ -88,21 +126,37 @@ export function explain(input: DecideInput, rules: Partial<PolicyRules> = {}): D
       return runMode === 'read_only' ? deny('read_only') : { verdict: 'allow', reason: 'in_worktree' };
     case 'terminal': {
       if (runMode === 'read_only') return deny('read_only');
+      const normalized = command !== undefined ? normalizeCommandLine(command) : undefined;
+      const isAlwaysAllowed = normalized !== undefined && taskAllowAlways?.has(normalized);
       const listed =
-        command !== undefined && (rules.allowCommands ?? []).some((p) => matchesCommand(p, command));
-      if (!listed) return { verdict: 'ask', reason: 'needs_user' };
-      // An approved command name says nothing about what a replaced PATH or NODE_OPTIONS would run.
-      return hasSensitiveEnv(env)
-        ? { verdict: 'ask', reason: 'sensitive_env' }
-        : { verdict: 'allow', reason: 'allow_list' };
+        isAlwaysAllowed ||
+        (command !== undefined && (rules.allowCommands ?? []).some((p) => matchesCommand(p, command)));
+
+      if (listed) {
+        if (hasSensitiveEnv(env)) {
+          return runMode === 'allow_listed'
+            ? deny('sensitive_env')
+            : { verdict: 'ask', reason: 'sensitive_env' };
+        }
+        return { verdict: 'allow', reason: isAlwaysAllowed ? 'allow_always' : 'allow_list' };
+      }
+
+      if (runMode === 'allow_listed') return deny('allow_listed');
+      return { verdict: 'ask', reason: 'needs_user' };
     }
     case 'other':
-      return runMode === 'read_only' ? deny('read_only') : { verdict: 'ask', reason: 'needs_user' };
+      if (runMode === 'read_only') return deny('read_only');
+      if (runMode === 'allow_listed') return deny('allow_listed');
+      return { verdict: 'ask', reason: 'needs_user' };
   }
 }
 
-export function decide(input: DecideInput, rules: Partial<PolicyRules> = {}): Verdict {
-  return explain(input, rules).verdict;
+export function decide(
+  input: DecideInput,
+  rules: Partial<PolicyRules> = {},
+  taskAllowAlways?: ReadonlySet<string>,
+): Verdict {
+  return explain(input, rules, taskAllowAlways).verdict;
 }
 
 export type AskRequest = {
@@ -121,14 +175,16 @@ export type BrokerOptions = Partial<PolicyRules> & {
   store: Pick<Repos, 'permissions'>;
   publisher: EventPublisher;
   clock: Pick<Clock, 'now'>;
-  asker: Asker;
+  asker?: Asker;
   logger: Logger;
+  askTimeoutSec?: number;
 };
 
 export type RunPermissionContext = {
   runId: string;
   taskId: string;
   mode: SessionMode;
+  permissionMode?: PermissionMode;
   /** Real path of the run's worktree. */
   worktree: string;
   /** Aborted when the run is cancelled; ends a pending question to the user about a terminal command. */
@@ -170,6 +226,8 @@ export type PermissionBroker = {
    * `permission_requests` row, those belong to a run.
    */
   decideVerify(input: VerifyDecisionInput): VerifyDecision;
+  /** Answer a pending permission question (from user RPC or UI). Returns false if not found. */
+  respond(requestId: string, optionId: string): boolean;
 };
 
 type Decided = NonNullable<PermissionRequestRecord['decision']>;
@@ -177,6 +235,7 @@ type DecidedBy = NonNullable<PermissionRequestRecord['decidedBy']>;
 
 const TERMINAL_OPTIONS: PermissionOption[] = [
   { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+  { optionId: 'allow_always', name: 'Always allow in this task', kind: 'allow_always' },
   { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
 ];
 
@@ -188,26 +247,36 @@ type Classified = { tool: ToolKind; command?: string; paths: string[] };
 const asRecord = (v: unknown): Record<string, unknown> =>
   typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {};
 
+function extractCommand(detail: unknown): string | undefined {
+  const d = asRecord(detail);
+  const raw = asRecord(d.rawInput);
+  const rawCommand = d.command ?? raw.command;
+  const rawArgs = Array.isArray(d.args)
+    ? d.args.map(String)
+    : Array.isArray(raw.args)
+      ? raw.args.map(String)
+      : undefined;
+  if (typeof rawCommand === 'string') {
+    return rawArgs ? commandLineOf(rawCommand, rawArgs) : normalizeCommandLine(rawCommand);
+  }
+  if (Array.isArray(rawCommand) && rawCommand.length > 0) {
+    const [first, ...rest] = rawCommand.map(String);
+    return commandLineOf(first!, rest);
+  }
+  return undefined;
+}
+
 // The agent's own description of the tool call, which is untrusted: a `command` anywhere in it always
 // counts as a command, whatever kind the agent claims.
 function classifyToolCall(detail: unknown): Classified {
   const d = asRecord(detail);
-  const raw = asRecord(d.rawInput);
   const declared = (Array.isArray(d.locations) ? d.locations : []).map((l) => asRecord(l).path);
   const paths = declared.filter((p): p is string => typeof p === 'string');
   // ACP locations are absolute. An empty, relative or non-string entry is not resolved against the
   // worktree (that would turn it into an inside path); it makes the whole request unplaceable.
   const placeable = declared.length > 0 && declared.every((p) => typeof p === 'string' && path.isAbsolute(p));
 
-  let command: string | undefined;
-  const rawCommand = raw.command;
-  const rawArgs = Array.isArray(raw.args) ? raw.args.map(String) : undefined;
-  if (typeof rawCommand === 'string') {
-    command = rawArgs ? commandLineOf(rawCommand, rawArgs) : normalizeCommandLine(rawCommand);
-  } else if (Array.isArray(rawCommand) && rawCommand.length > 0) {
-    const [first, ...rest] = rawCommand.map(String);
-    command = commandLineOf(first!, rest);
-  }
+  const command = extractCommand(detail);
   if (command !== undefined || d.kind === 'execute') return { tool: 'terminal', command, paths };
   // Auto-allow needs absolute paths the core can check: with none, the agent's claim is unplaceable. `move` and
   // `delete` may touch paths (a destination) that `locations` does not list, so they always go to the user.
@@ -223,7 +292,17 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
   const rules: Partial<PolicyRules> = {
     denyCommands: options.denyCommands,
     allowCommands: options.allowCommands,
+    network: options.network,
+    defaultMode: options.defaultMode,
   };
+
+  const taskAllowAlways = new Map<string, Set<string>>();
+  type ActiveQuestion = {
+    options: PermissionOption[];
+    resolve: (ans: string) => void;
+    timer?: NodeJS.Timeout;
+  };
+  const activeQuestions = new Map<string, ActiveQuestion>();
 
   type Pending = { ctx: RunPermissionContext; id: string; tool: string; detail: unknown };
 
@@ -254,7 +333,7 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
   /** Asks the user; the request is persisted and published before the answer arrives. */
   async function askUser(
     p: Pending,
-    options: PermissionOption[],
+    optionsList: PermissionOption[],
     signal: AbortSignal,
   ): Promise<{ option?: PermissionOption; decision: Decided; decidedBy: DecidedBy }> {
     const createdAt = clock.now();
@@ -265,42 +344,90 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
         runId: p.ctx.runId,
         type: 'permission.requested',
         ts: createdAt,
-        payload: { requestId: p.id, tool: p.tool, detail: p.detail, options },
+        payload: { requestId: p.id, tool: p.tool, detail: p.detail, options: optionsList },
       });
     });
 
     let answer: string | undefined;
     let reason: string | undefined;
-    let onAbort: (() => void) | undefined;
-    const aborted = new Promise<undefined>((resolve) => {
-      onAbort = () => resolve(undefined);
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
-    });
-    try {
-      answer = await Promise.race([
+
+    const answerPromise = new Promise<string>((resolve) => {
+      let timer: NodeJS.Timeout | undefined;
+      const timeoutSec = options.askTimeoutSec ?? 120;
+      if (timeoutSec > 0 && timeoutSec < Infinity) {
+        timer = setTimeout(() => {
+          resolve('__timeout__');
+        }, timeoutSec * 1000);
+      }
+      activeQuestions.set(p.id, { options: optionsList, resolve, timer });
+
+      if (asker) {
         asker(
-          { id: p.id, runId: p.ctx.runId, taskId: p.ctx.taskId, tool: p.tool, detail: p.detail, options },
+          { id: p.id, runId: p.ctx.runId, taskId: p.ctx.taskId, tool: p.tool, detail: p.detail, options: optionsList },
           signal,
-        ),
-        aborted,
-      ]);
-      if (answer === undefined) reason = 'cancelled';
-    } catch (error) {
-      logger.warn('permission asker failed; denying', { requestId: p.id, error: String(error) });
-      reason = 'asker_failed';
-    } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort);
-    }
+        )
+          .then((ans) => resolve(ans))
+          .catch((err) => {
+            logger.warn('permission asker failed; denying', { requestId: p.id, error: String(err) });
+            resolve('__asker_failed__');
+          });
+      }
+    });
+
+    const abortPromise = new Promise<'__aborted__'>((resolve) => {
+      if (signal.aborted) resolve('__aborted__');
+      else signal.addEventListener('abort', () => resolve('__aborted__'), { once: true });
+    });
+
+    const outcome = await Promise.race([answerPromise, abortPromise]);
+    const active = activeQuestions.get(p.id);
+    if (active?.timer) clearTimeout(active.timer);
+    activeQuestions.delete(p.id);
 
     let option: PermissionOption | undefined;
-    if (answer !== undefined && answer !== 'deny') {
-      option = options.find((o) => o.optionId === answer);
-      if (!option) reason = 'unknown_option';
+    let decision: Decided;
+    let decidedBy: DecidedBy;
+
+    if (outcome === '__aborted__') {
+      reason = 'cancelled';
+      decision = 'reject';
+      decidedBy = 'policy';
+    } else if (outcome === '__timeout__') {
+      reason = 'timeout';
+      decision = 'reject';
+      decidedBy = 'timeout';
+    } else if (outcome === '__asker_failed__') {
+      reason = 'asker_failed';
+      decision = 'reject';
+      decidedBy = 'policy';
+    } else {
+      answer = outcome;
+      if (answer === 'deny') {
+        decision = 'reject';
+        decidedBy = 'user';
+      } else {
+        option = optionsList.find((o) => o.optionId === answer);
+        if (option) {
+          decision = decisionOfKind(option.kind);
+          decidedBy = 'user';
+          if (option.kind === 'allow_always') {
+            const cmd = extractCommand(p.detail);
+            if (cmd) {
+              let set = taskAllowAlways.get(p.ctx.taskId);
+              if (!set) {
+                set = new Set();
+                taskAllowAlways.set(p.ctx.taskId, set);
+              }
+              set.add(normalizeCommandLine(cmd));
+            }
+          }
+        } else {
+          reason = 'unknown_option';
+          decision = 'reject';
+          decidedBy = 'policy';
+        }
+      }
     }
-    const decision: Decided = option ? decisionOfKind(option.kind) : 'reject';
-    // A user who clicked deny (or picked an option) decided; anything else the core decided for them.
-    const decidedBy: DecidedBy = answer !== undefined && reason === undefined ? 'user' : 'policy';
 
     const decidedAt = clock.now();
     publisher.transact((append) => {
@@ -322,16 +449,17 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
     signal: AbortSignal,
   ): Promise<PolicyVerdict> {
     const command = commandLineOf(req.command, req.args);
-    const runMode = permissionModeOf(ctx.mode);
+    const runMode = ctx.permissionMode ?? permissionModeOf(ctx.mode, rules.defaultMode);
     const { verdict, reason } = explain(
       { runMode, tool: 'terminal', command, paths: [req.cwd], worktree: ctx.worktree, env: req.env },
       rules,
+      taskAllowAlways.get(ctx.taskId),
     );
     const detail = { command, cwd: req.cwd, env: req.env };
     const pending: Pending = { ctx, id: newId(), tool: 'terminal', detail };
     if (verdict === 'ask') {
       const { option } = await askUser(pending, TERMINAL_OPTIONS, signal);
-      return option?.kind === 'allow_once' ? 'allow' : 'deny';
+      return option?.kind === 'allow_once' || option?.kind === 'allow_always' ? 'allow' : 'deny';
     }
     recordPolicy(pending, verdict === 'allow' ? 'allow_once' : 'reject', reason);
     return verdict;
@@ -339,9 +467,11 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
 
   function fsHook(ctx: RunPermissionContext, tool: 'fs_read' | 'fs_write'): (p: string) => PolicyVerdict {
     return (file) => {
+      const runMode = ctx.permissionMode ?? permissionModeOf(ctx.mode, rules.defaultMode);
       const { verdict, reason } = explain(
-        { runMode: permissionModeOf(ctx.mode), tool, paths: [file], worktree: ctx.worktree },
+        { runMode, tool, paths: [file], worktree: ctx.worktree },
         rules,
+        taskAllowAlways.get(ctx.taskId),
       );
       // Auto-allowed in-worktree access is the bulk of traffic and carries no decision worth keeping.
       if (verdict !== 'allow')
@@ -356,9 +486,11 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
     signal: AbortSignal,
   ): Promise<PermissionDecision> {
     const classified = classifyToolCall(req.detail);
+    const runMode = ctx.permissionMode ?? permissionModeOf(ctx.mode, rules.defaultMode);
     const { verdict, reason } = explain(
-      { ...classified, runMode: permissionModeOf(ctx.mode), worktree: ctx.worktree },
+      { ...classified, runMode, worktree: ctx.worktree },
       rules,
+      taskAllowAlways.get(ctx.taskId),
     );
     const pending: Pending = { ctx, id: req.id, tool: req.tool, detail: req.detail };
     const pick = (kinds: PermissionOption['kind'][]): PermissionOption | undefined =>
@@ -422,6 +554,14 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
 
   return {
     decideVerify,
+    respond(requestId: string, optionId: string): boolean {
+      const active = activeQuestions.get(requestId);
+      if (!active) return false;
+      if (active.timer) clearTimeout(active.timer);
+      activeQuestions.delete(requestId);
+      active.resolve(optionId);
+      return true;
+    },
     hooksFor(ctx) {
       const signal = ctx.signal ?? new AbortController().signal;
       return {

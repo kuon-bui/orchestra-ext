@@ -162,6 +162,8 @@ export class TaskService {
       from?: TaskState;
       /** Written with the state (null clears it). */
       integration?: TaskIntegration | null;
+      /** Optional budget update (e.g. when resuming a paused task). */
+      budget?: TaskBudget;
     } = {},
   ): Promise<TaskRecord> {
     return this.mutex.run(taskId, () =>
@@ -177,9 +179,46 @@ export class TaskService {
         if (options.integration !== undefined) {
           this.store.tasks.update(taskId, { integration: options.integration });
         }
+        if (options.budget !== undefined) {
+          this.store.tasks.update(taskId, { budget: options.budget });
+        }
         return toTaskRecord(this.applyTaskTransition(append, task, to, reason, payload));
       }),
     );
+  }
+
+  /**
+   * Resumes a paused task into the state it was paused from (`task.pausedFrom`), optionally raising
+   * the budget.
+   */
+  resumeTask(
+    taskId: string,
+    options: { budget?: TaskBudget; reason?: string } = {},
+  ): Promise<TaskRecord> {
+    return this.mutex.run(taskId, () => {
+      const task = this.store.tasks.get(taskId);
+      if (!task) throw notFound('task', taskId);
+      if (task.state !== 'paused') {
+        throw new OrchestraError(ErrorCodes.InvalidState, `task ${taskId} is ${task.state}, not paused`);
+      }
+      const to = task.pausedFrom;
+      if (!to) {
+        throw new OrchestraError(
+          ErrorCodes.InvalidState,
+          `task ${taskId} has no recorded state it paused from`,
+        );
+      }
+      return this.publisher.transact((append) => {
+        if (options.budget !== undefined) {
+          this.store.tasks.update(taskId, { budget: options.budget });
+        }
+        return toTaskRecord(
+          this.applyTaskTransition(append, task, to, options.reason ?? 'resumed', {
+            ...(options.budget ? { budget: options.budget } : {}),
+          }),
+        );
+      });
+    });
   }
 
   /**

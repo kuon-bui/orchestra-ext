@@ -15,6 +15,8 @@ import type { Clock } from '../util/clock.ts';
 import type { EventBus, EventListener } from '../util/event-bus.ts';
 import type { Logger } from '../util/log.ts';
 import type { StatusSnapshot, WorkspaceManager } from '../workspace/workspace-manager.ts';
+import { createBudgetTracker } from '../policy/budget-tracker.ts';
+import type { BudgetTracker } from '../policy/budget-tracker.ts';
 import { buildTaskFile } from './context-builder.ts';
 import { ImplementFlow } from './implement-flow.ts';
 import type { FlowEnd } from './implement-flow.ts';
@@ -96,6 +98,8 @@ export type EngineOptions = {
   rateLimitDelaysMs?: readonly number[];
   /** Waits `ms`; must resolve early once `signal` aborts (the task stopped running). */
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** Budget tracker; defaults to the real BudgetTracker; tests may stand in for it. */
+  budgetTracker?: BudgetTracker;
 };
 
 const ACTIVE_RUN_STATES = ['queued', 'starting', 'running'];
@@ -150,6 +154,7 @@ export class Engine {
   readonly runManager: RunManager;
   readonly planner: Planner;
   readonly scheduler: Scheduler;
+  readonly budgetTracker: BudgetTracker;
   private readonly options: EngineOptions;
   private readonly store: Store;
   private readonly logger: Logger;
@@ -199,6 +204,16 @@ export class Engine {
     });
     this.registry = configured.registry;
     this.disposeRegistry = configured.dispose;
+    this.budgetTracker =
+      options.budgetTracker ??
+      createBudgetTracker({
+        store,
+        publisher: createEventPublisher(store, bus),
+        taskService: this.taskService,
+        clock,
+        config,
+        logger,
+      });
     this.runManager = new RunManager({
       store,
       registry: this.registry.adapters(),
@@ -207,6 +222,7 @@ export class Engine {
       bus,
       logger,
       clock,
+      budgetTracker: this.budgetTracker,
     });
     this.planner = new Planner({
       taskService: this.taskService,
@@ -259,6 +275,7 @@ export class Engine {
     this.options.bus.off('*', this.listener);
     this.disposeConfig?.();
     this.disposeRegistry();
+    this.budgetTracker.dispose();
   }
 
   /** Resolves once every flow, plan and tick started so far, and whatever they started, has finished. */
@@ -480,6 +497,7 @@ export class Engine {
       return;
     }
     if (from !== 'paused') return;
+    this.budgetTracker.reset(taskId);
     if (to === 'planning') this.startTask(taskId);
     if (to === 'running') this.resume(taskId);
     if (to === 'integrating') this.integrate(taskId);
