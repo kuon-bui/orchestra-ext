@@ -7,7 +7,7 @@ import type { Clock } from '../util/clock.ts';
 import { newId } from '../util/ids.ts';
 import type { Logger } from '../util/log.ts';
 import { ensureInside } from '../util/path-guard.ts';
-import { commandLineOf, matchesCommand, normalizeCommandLine } from './command-match.ts';
+import { commandLineOf, hasShellSyntax, matchesCommand, normalizeCommandLine } from './command-match.ts';
 
 /** `allow_listed` (spec §13) arrives with the config-driven modes. */
 export type PermissionMode = 'read_only' | 'ask';
@@ -143,6 +143,18 @@ export type VerifyDecisionInput = {
   source: 'config' | 'plan';
   /** Patterns of the current config, checked on top of the broker's own deny list. */
   denyCommands?: readonly string[];
+  /**
+   * The plan was approved by the core itself (task mode `auto`), so nobody approved its verify commands:
+   * only a simple command (no shell syntax) that `allowCommands` lists may run.
+   */
+  autoApprovedPlan?: boolean;
+  /** Patterns of the current config, on top of the broker's own allow list. */
+  allowCommands?: readonly string[];
+};
+
+export type VerifyDecision = {
+  verdict: 'allow' | 'deny';
+  reason: 'deny_list' | 'unapproved_plan_verify' | 'allow_list' | 'approved_config' | 'approved_plan';
 };
 
 export type PermissionBroker = {
@@ -151,11 +163,13 @@ export type PermissionBroker = {
   ): Pick<SessionHooks, 'onPermission' | 'onFsRead' | 'onFsWrite' | 'onTerminal'>;
   /**
    * Spec section 8, step "Tích hợp": a verify command was approved with the config or the plan, so the policy
-   * decides it alone and nobody is asked. It is denied when it matches a deny list, else allowed. The decision
+   * decides it alone and nobody is asked. It is denied when it matches a deny list; a command of a plan that
+   * nobody approved (`autoApprovedPlan`) is also denied unless it is a simple command `allowCommands` lists;
+   * anything else is allowed. The decision
    * is published as `permission.resolved` (`decidedBy: 'policy'`, `tool: 'verify'`); it has no
    * `permission_requests` row, those belong to a run.
    */
-  decideVerify(input: VerifyDecisionInput): 'allow' | 'deny';
+  decideVerify(input: VerifyDecisionInput): VerifyDecision;
 };
 
 type Decided = NonNullable<PermissionRequestRecord['decision']>;
@@ -368,12 +382,25 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
     return answerWith(pick(['reject_once', 'reject_always']));
   }
 
-  function decideVerify(input: VerifyDecisionInput): 'allow' | 'deny' {
+  function explainVerify(input: VerifyDecisionInput): VerifyDecision {
     const command = normalizeCommandLine(input.command);
-    const patterns = [...(rules.denyCommands ?? DEFAULT_DENY_COMMANDS), ...(input.denyCommands ?? [])];
-    const denied = patterns.some((p) => matchesCommand(p, command));
-    const decision: Decided = denied ? 'reject' : 'allow_once';
-    const reason = denied ? 'deny_list' : `approved_${input.source}`;
+    const deny = [...(rules.denyCommands ?? DEFAULT_DENY_COMMANDS), ...(input.denyCommands ?? [])];
+    if (deny.some((p) => matchesCommand(p, command))) return { verdict: 'deny', reason: 'deny_list' };
+    if (input.source === 'plan' && input.autoApprovedPlan) {
+      // Shell syntax first: a pattern such as `npm run *` would otherwise also cover `npm run x && rm …`.
+      const allow = [...(rules.allowCommands ?? []), ...(input.allowCommands ?? [])];
+      const listed = !hasShellSyntax(input.command) && allow.some((p) => matchesCommand(p, command));
+      return listed
+        ? { verdict: 'allow', reason: 'allow_list' }
+        : { verdict: 'deny', reason: 'unapproved_plan_verify' };
+    }
+    return { verdict: 'allow', reason: input.source === 'plan' ? 'approved_plan' : 'approved_config' };
+  }
+
+  function decideVerify(input: VerifyDecisionInput): VerifyDecision {
+    const verdict = explainVerify(input);
+    const decision: Decided = verdict.verdict === 'deny' ? 'reject' : 'allow_once';
+    const { reason } = verdict;
     const now = clock.now();
     publisher.transact((append) => {
       append({
@@ -390,7 +417,7 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
         },
       });
     });
-    return denied ? 'deny' : 'allow';
+    return verdict;
   }
 
   return {

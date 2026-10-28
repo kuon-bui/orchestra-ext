@@ -40,7 +40,7 @@ import { isAlive } from '../util/process-tree.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { Engine, MAX_CONFLICT_FIXES } from './engine.ts';
 import type { EngineModules, ReviewEngine } from './engine.ts';
-import { UNTRUSTED_VERIFY_HINT, createIntegrator } from './integrator.ts';
+import { UNAPPROVED_PLAN_VERIFY_HINT, UNTRUSTED_VERIFY_HINT, createIntegrator } from './integrator.ts';
 import { createVerifyRunner } from './verify-runner.ts';
 import type { RunVerifyCommand } from './verify-runner.ts';
 
@@ -172,6 +172,8 @@ function baseConfig(opts: {
   maxIntegrationFixes?: number;
   limits?: ConfigV1['limits'];
   denyCommands?: string[];
+  allowCommands?: string[];
+  mode?: 'auto' | 'step';
 }): ConfigV1 {
   return {
     version: 1,
@@ -183,14 +185,21 @@ function baseConfig(opts: {
     },
     roles: { planner: 'planner', implementers: opts.implementers ?? Object.keys(opts.agents), reviewers: [] },
     orchestration: {
-      mode: 'auto',
+      mode: opts.mode ?? 'auto',
       maxParallelRuns: opts.maxParallelRuns ?? 3,
       maxReviewRounds: 2,
       ...(opts.maxIntegrationFixes === undefined ? {} : { maxIntegrationFixes: opts.maxIntegrationFixes }),
     },
     ...(opts.verify ? { verify: opts.verify } : {}),
     limits: opts.limits ?? {},
-    ...(opts.denyCommands ? { permissions: { denyCommands: opts.denyCommands } } : {}),
+    ...(opts.denyCommands || opts.allowCommands
+      ? {
+          permissions: {
+            ...(opts.denyCommands ? { denyCommands: opts.denyCommands } : {}),
+            ...(opts.allowCommands ? { allowCommands: opts.allowCommands } : {}),
+          },
+        }
+      : {}),
     git: { branchPrefix: 'orchestra/' },
   };
 }
@@ -265,12 +274,16 @@ function start(
   };
 }
 
-async function runTask(h: Harness): Promise<TaskRecord> {
+async function runTask(h: Harness, mode: 'auto' | 'step' = 'auto'): Promise<TaskRecord> {
   const task = await h.engine.taskService.createTask({
     title: 'Integrate',
     description: 'Do it',
-    mode: 'auto',
+    mode,
   });
+  if (mode === 'step') {
+    await h.engine.settled();
+    await h.engine.taskService.approvePlan(task.id, 1);
+  }
   await h.engine.settled();
   return task;
 }
@@ -376,13 +389,14 @@ describe('merging and verification', () => {
     const h = start({
       agents: { alpha: { scenario: IMPLEMENT } },
       plan: planOf([subtask('S1')], [verify('mark', marker)]),
+      allowCommands: ['node *verify.mjs mark*'],
     });
     const task = await runTask(h);
     expect(taskOf(task.id).state).toBe('awaiting_user_review');
     expect(existsSync(marker)).toBe(true);
     expect(payloads(task.id, 'integration.result').at(-1)).toMatchObject({ ok: true, source: 'plan' });
     expect(payloads(task.id, 'permission.resolved')).toEqual([
-      expect.objectContaining({ tool: 'verify', reason: 'approved_plan' }),
+      expect.objectContaining({ tool: 'verify', reason: 'allow_list' }),
     ]);
   });
 
@@ -777,5 +791,121 @@ describe('verify command policy', () => {
       }),
     ]);
     expect(runsOf(task.id).filter((r) => r.kind === 'integrate_fix')).toHaveLength(0);
+  });
+
+  it('blocks auto-mode plan verify commands not in allowCommands without spawning process', async () => {
+    const marker = path.join(home, 'unapproved-plan-ran');
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1')], [verify('mark', marker)]),
+    });
+    const task = await runTask(h);
+    expect(h.verifyCalls).toHaveLength(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    expect(taskOf(task.id).integration).toEqual({ verifyBlocked: 'unapproved_plan_verify' });
+    expect(lastStateChange(task.id, 'awaiting_user_review')).toMatchObject({
+      reason: `unapproved_plan_verify: ${verify('mark', marker)}`,
+      verifyBlocked: 'unapproved_plan_verify',
+      hint: UNAPPROVED_PLAN_VERIFY_HINT,
+    });
+    expect(payloads(task.id, 'integration.result')).toEqual([
+      expect.objectContaining({ ok: false, reason: 'unapproved_plan_verify' }),
+      expect.objectContaining({ ok: false, reason: 'unapproved_plan_verify' }),
+    ]);
+    expect(runsOf(task.id).filter((r) => r.kind === 'integrate_fix')).toHaveLength(0);
+  });
+
+  it('runs auto-mode plan verify command when single command matches allowCommands', async () => {
+    const marker = path.join(home, 'allowed-plan-ran');
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1')], [verify('mark', marker)]),
+      allowCommands: ['node *verify.mjs mark*'],
+    });
+    const task = await runTask(h);
+    expect(h.verifyCalls).toHaveLength(1);
+    expect(existsSync(marker)).toBe(true);
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    expect(taskOf(task.id).integration).toBeUndefined();
+    expect(payloads(task.id, 'permission.resolved')).toEqual([
+      expect.objectContaining({
+        tool: 'verify',
+        decision: 'allow_once',
+        decidedBy: 'policy',
+        reason: 'allow_list',
+      }),
+    ]);
+  });
+
+  it('blocks auto-mode plan verify command with shell syntax even if prefix matches allowCommands', async () => {
+    const marker = path.join(home, 'compound-plan-ran');
+    const compound = `${verify('mark', marker)} && echo pwned`;
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1')], [compound]),
+      allowCommands: ['node *verify.mjs mark*'],
+    });
+    const task = await runTask(h);
+    expect(h.verifyCalls).toHaveLength(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    expect(taskOf(task.id).integration).toEqual({ verifyBlocked: 'unapproved_plan_verify' });
+  });
+
+  it('runs plan verify command in step mode without allowCommands', async () => {
+    const marker = path.join(home, 'step-plan-ran');
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1')], [verify('mark', marker)]),
+      mode: 'step',
+    });
+    const task = await runTask(h, 'step');
+    expect(h.verifyCalls).toHaveLength(1);
+    expect(existsSync(marker)).toBe(true);
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    expect(taskOf(task.id).integration).toBeUndefined();
+    expect(payloads(task.id, 'permission.resolved')).toEqual([
+      expect.objectContaining({
+        tool: 'verify',
+        decision: 'allow_once',
+        decidedBy: 'policy',
+        reason: 'approved_plan',
+      }),
+    ]);
+  });
+
+  it('falls back to plan verify when repo config sets verify: [] without requiring trust', async () => {
+    const homeMarker = path.join(home, 'home-verify-ran');
+    const planMarker = path.join(home, 'plan-verify-ran');
+    const homeDir = path.join(home, 'home');
+    mkdirSync(homeDir, { recursive: true });
+    writeFileSync(
+      path.join(homeDir, 'config.json'),
+      JSON.stringify({ version: 1, verify: [verify('mark', homeMarker)] }),
+    );
+    mkdirSync(path.join(repo.path, '.orchestra'), { recursive: true });
+    writeFileSync(
+      path.join(repo.path, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({ version: 1, verify: [] }),
+    );
+
+    const opts = {
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1')], [verify('mark', planMarker)]),
+      allowCommands: ['node *verify.mjs mark*'],
+    };
+    const loaded = loadConfig(repo.path, { homeDir, overrides: baseConfig(opts) });
+    expect(loaded.untrustedVerify).toBe(false);
+
+    const h = start({
+      ...opts,
+      loaded,
+    });
+    const task = await runTask(h);
+    expect(existsSync(homeMarker)).toBe(false);
+    expect(existsSync(planMarker)).toBe(true);
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    expect(taskOf(task.id).integration).toBeUndefined();
   });
 });

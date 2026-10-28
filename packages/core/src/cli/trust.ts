@@ -108,7 +108,10 @@ export async function runTrust(argv: string[], io: CliIo): Promise<number> {
         io.stdout.write(`Approved trust for agents in repo ${repoPath}: ${res.approved.join(', ')}\n`);
       }
       if (res.verifyApproved) {
-        io.stdout.write(`Approved trust for the verify commands in repo ${repoPath}\n`);
+        io.stdout.write(`Approved trust for the verify commands in repo ${repoPath}:\n`);
+        for (const command of res.verifyCommands ?? []) {
+          io.stdout.write(`  ${command}\n`);
+        }
       }
     }
 

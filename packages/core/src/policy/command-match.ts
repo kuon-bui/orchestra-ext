@@ -65,3 +65,15 @@ export function matchesCommand(pattern: string, commandLine: string): boolean {
   const patterns = normalized.endsWith(' *') ? [normalized, normalized.slice(0, -2)] : [normalized];
   return patterns.some((p) => picomatch.isMatch(subject, forMatching(p), MATCH_OPTIONS));
 }
+
+// Operators, redirections, substitutions, grouping and line breaks of sh and cmd.exe.
+const SHELL_SYNTAX = /[&|;<>()`$\r\n]/;
+
+/**
+ * True when a command line uses shell syntax beyond words and quotes (`&&`, `||`, `;`, `|`, `&`, `>`, `<`,
+ * backticks, `$`, parentheses, line breaks): such a line runs more than its first command, so it never counts as
+ * one listed command.
+ */
+export function hasShellSyntax(line: string): boolean {
+  return SHELL_SYNTAX.test(line);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { commandLineOf, matchesCommand, splitCommand } from './command-match.ts';
+import { commandLineOf, hasShellSyntax, matchesCommand, splitCommand } from './command-match.ts';
 
 describe('splitCommand', () => {
   it('splits on whitespace and honours quotes', () => {
@@ -62,3 +62,28 @@ describe('matchesCommand', () => {
     expect(matchesCommand('echo @(a|b)', 'echo a')).toBe(false);
   });
 });
+
+describe('hasShellSyntax', () => {
+  it('detects compound operators, pipes, redirections, substitutions, and grouping', () => {
+    expect(hasShellSyntax('npm test && rm -rf /')).toBe(true);
+    expect(hasShellSyntax('npm test || true')).toBe(true);
+    expect(hasShellSyntax('npm test; echo done')).toBe(true);
+    expect(hasShellSyntax('cat file | grep error')).toBe(true);
+    expect(hasShellSyntax('npm test &')).toBe(true);
+    expect(hasShellSyntax('echo foo > out.txt')).toBe(true);
+    expect(hasShellSyntax('cat < in.txt')).toBe(true);
+    expect(hasShellSyntax('echo `whoami`')).toBe(true);
+    expect(hasShellSyntax('echo $(whoami)')).toBe(true);
+    expect(hasShellSyntax('(cd dir && npm test)')).toBe(true);
+    expect(hasShellSyntax('echo line1\necho line2')).toBe(true);
+    expect(hasShellSyntax('echo line1\recho line2')).toBe(true);
+  });
+
+  it('returns false for plain commands, arguments, and safe quotes', () => {
+    expect(hasShellSyntax('npm test')).toBe(false);
+    expect(hasShellSyntax('node script.mjs "arg one"')).toBe(false);
+    expect(hasShellSyntax("git commit -m 'clean fix'")).toBe(false);
+    expect(hasShellSyntax('pytest -k test_math --verbose')).toBe(false);
+  });
+});
+

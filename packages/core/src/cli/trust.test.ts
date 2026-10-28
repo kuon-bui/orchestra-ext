@@ -143,6 +143,7 @@ describe('orchestra trust CLI', () => {
     const { io: io2, stdout: out2 } = capture();
     expect(await runCli(['trust', '--repo', repoDir, '--home', homeDir], io2)).toBe(0);
     expect(out2()).toContain('Approved trust for the verify commands');
+    expect(out2()).toContain('npm test');
 
     const { io: io3, stdout: out3 } = capture();
     expect(await runCli(['trust', '--repo', repoDir, '--list', '--home', homeDir], io3)).toBe(0);

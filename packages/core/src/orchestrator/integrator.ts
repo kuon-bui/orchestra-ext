@@ -20,6 +20,9 @@ export const INTEGRATION_KEY = 'integration';
 export const UNTRUSTED_VERIFY_HINT =
   'The repo config (.orchestra/orchestra.config.json) lists verify commands that are not trusted yet: ' +
   'review them, then trust them with `orchestra trust --repo <repo>`.';
+export const UNAPPROVED_PLAN_VERIFY_HINT =
+  'The plan proposed verify commands while the task was running in auto mode: ' +
+  'review them and add permitted commands to `permissions.allowCommands`, or run the task in step mode.';
 
 const DEFAULT_MAX_INTEGRATION_FIXES = DEFAULT_CONFIG.orchestration?.maxIntegrationFixes ?? 2;
 const DEFAULT_RUN_HARD_TIMEOUT_SEC = DEFAULT_CONFIG.limits?.runHardTimeoutSec ?? 1800;
@@ -35,6 +38,7 @@ type Attempt =
   | { kind: 'passed' }
   | { kind: 'failed'; failure: Failure }
   | { kind: 'denied'; command: string }
+  | { kind: 'unapproved'; command: string }
   | { kind: 'untrusted' }
   /** The task left `integrating` while a command ran. */
   | { kind: 'stopped' };
@@ -184,6 +188,17 @@ class DefaultIntegrator implements Integrator {
             },
           );
           return;
+        case 'unapproved':
+          await this.finish(
+            taskId,
+            { verifyBlocked: 'unapproved_plan_verify' },
+            `unapproved_plan_verify: ${result.command}`,
+            {
+              command: result.command,
+              hint: UNAPPROVED_PLAN_VERIFY_HINT,
+            },
+          );
+          return;
         case 'failed': {
           const { command, exitCode, logPath } = result.failure;
           if (fixes >= maxFixes) {
@@ -209,7 +224,7 @@ class DefaultIntegrator implements Integrator {
     integrationId: string,
     attempt: number,
   ): Promise<Attempt> {
-    const { broker, config, signalWhile, workspace } = this.modules;
+    const { broker, config, signalWhile, workspace, taskService } = this.modules;
     const source = this.verifySource(taskId);
     if (source.kind === 'untrusted') {
       this.publish(taskId, { scope: 'attempt', ok: false, attempt, reason: 'untrusted_verify' });
@@ -221,21 +236,27 @@ class DefaultIntegrator implements Integrator {
     const summary = (ok: boolean, extra: Record<string, unknown> = {}) =>
       this.publish(taskId, { scope: 'attempt', ok, attempt, source: from, commands, ...extra });
 
+    // Every command is decided before any runs, so a refused one never follows a half-run list.
+    const permissions = config().permissions;
+    const autoApprovedPlan = taskService.getTask(taskId).task.mode === 'auto';
+    for (const command of commands) {
+      const decision = broker.decideVerify({
+        taskId,
+        command,
+        source: from,
+        denyCommands: permissions?.denyCommands,
+        allowCommands: permissions?.allowCommands,
+        autoApprovedPlan,
+      });
+      if (decision.verdict === 'allow') continue;
+      const reason = decision.reason === 'deny_list' ? 'denied_command' : 'unapproved_plan_verify';
+      this.publish(taskId, { scope: 'command', ok: false, attempt, command, exitCode: null, reason });
+      summary(false, { failed: command, reason });
+      return reason === 'denied_command' ? { kind: 'denied', command } : { kind: 'unapproved', command };
+    }
+
     for (const [index, command] of commands.entries()) {
       if (signal.aborted) return { kind: 'stopped' };
-      const denyCommands = config().permissions?.denyCommands;
-      if (broker.decideVerify({ taskId, command, source: from, denyCommands }) === 'deny') {
-        this.publish(taskId, {
-          scope: 'command',
-          ok: false,
-          attempt,
-          command,
-          exitCode: null,
-          reason: 'denied_command',
-        });
-        summary(false, { failed: command, reason: 'denied_command' });
-        return { kind: 'denied', command };
-      }
       const logPath = path.join(
         workspace.dataDir,
         'logs',

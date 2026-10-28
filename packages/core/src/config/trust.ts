@@ -177,7 +177,11 @@ const repoConfigPath = (repoPath: string) => path.join(repoPath, '.orchestra', '
  * Approves trust for an agent, or for every agent requiring trust and the `verify` list, in a repository.
  * Reads repo config from <repo>/.orchestra/orchestra.config.json.
  */
-export function trustRepoAgent(opts: TrustAgentOptions): { approved: string[]; verifyApproved: boolean } {
+export function trustRepoAgent(opts: TrustAgentOptions): {
+  approved: string[];
+  verifyApproved: boolean;
+  verifyCommands?: string[];
+} {
   const configFile = repoConfigPath(opts.repoPath);
   if (!existsSync(configFile)) {
     throw new Error(`Orchestra config not found at ${configFile}`);
@@ -191,6 +195,7 @@ export function trustRepoAgent(opts: TrustAgentOptions): { approved: string[]; v
 
   const approved: string[] = [];
   let verifyApproved = false;
+  let verifyCommands: string[] | undefined;
 
   if (opts.agentId) {
     const agent = agents[opts.agentId];
@@ -213,11 +218,12 @@ export function trustRepoAgent(opts: TrustAgentOptions): { approved: string[]; v
     if (verify.currentHash !== undefined) {
       repoTrust[VERIFY_TRUST_KEY] = verify.currentHash;
       verifyApproved = true;
+      verifyCommands = verify.commands;
     }
   }
 
   saveRepoTrustMap(trustMap, opts.homeDir);
-  return { approved, verifyApproved };
+  return { approved, verifyApproved, ...(verifyCommands ? { verifyCommands } : {}) };
 }
 
 export type AgentTrustStatus = {

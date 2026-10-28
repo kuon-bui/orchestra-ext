@@ -177,7 +177,11 @@ describe('trust', () => {
       writeRepoConfig({ version: 1, verify: ['npm test'] });
       expect(checkRepoVerifyTrust(repoDir, ['npm test'], homeDir).status).toBe('untrusted');
 
-      expect(trustRepoAgent({ repoPath: repoDir, homeDir })).toEqual({ approved: [], verifyApproved: true });
+      expect(trustRepoAgent({ repoPath: repoDir, homeDir })).toEqual({
+        approved: [],
+        verifyApproved: true,
+        verifyCommands: ['npm test'],
+      });
       expect(checkRepoVerifyTrust(repoDir, ['npm test'], homeDir)).toMatchObject({
         status: 'trusted',
         currentHash: computeVerifyTrustHash(['npm test']),

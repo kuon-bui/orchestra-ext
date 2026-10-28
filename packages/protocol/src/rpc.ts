@@ -43,9 +43,9 @@ export type TaskIntegration = {
   verifyFailed?: boolean;
   /**
    * Verification was not run: the repo config's `verify` is not trusted yet (`orchestra trust`), or a
-   * command matches `permissions.denyCommands`.
+   * command matches `permissions.denyCommands`, or an auto-mode plan proposed unapproved verify commands.
    */
-  verifyBlocked?: 'untrusted_verify' | 'denied_command';
+  verifyBlocked?: 'untrusted_verify' | 'denied_command' | 'unapproved_plan_verify';
 };
 
 export type TaskRecord = {
