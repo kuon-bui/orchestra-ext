@@ -1,0 +1,138 @@
+import { PassThrough } from 'node:stream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CoreEvent, TaskState } from '@orchestra/protocol';
+import type { CliIo } from './io.ts';
+
+type Listener = (ev: CoreEvent) => void;
+
+function makeIo(): CliIo {
+  return {
+    stdin: Object.assign(new PassThrough(), { isTTY: false }),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+  };
+}
+
+function mockClient(opts: {
+  createState?: TaskState;
+  onDecide?: (decision: string) => void | Promise<void>;
+  decideFails?: boolean;
+}) {
+  const listeners = new Set<Listener>();
+  let state: TaskState = opts.createState ?? 'running';
+  const calls: { method: string; params: unknown }[] = [];
+
+  const client = {
+    onEvent(fn: Listener) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    async subscribeEvents() {
+      return 'sub-1';
+    },
+    async call(method: string, params: unknown) {
+      calls.push({ method, params });
+      if (method === 'task.create') return { taskId: 'task-1' };
+      if (method === 'task.get') {
+        return {
+          task: { id: 'task-1', state },
+          plans: [],
+          subtasks: [],
+          reviews: [],
+        };
+      }
+      if (method === 'diff.list') return [];
+      if (method === 'review.decide') {
+        if (opts.decideFails) throw new Error('decide boom');
+        const decision = (params as { decision: string }).decision;
+        await opts.onDecide?.(decision);
+        if (decision === 'request_changes') state = 'running';
+        else if (decision === 'keep_branch' || decision === 'merge') state = 'completed';
+        else if (decision === 'reject') state = 'failed';
+        return {};
+      }
+      return {};
+    },
+    async close() {},
+    emit(ev: CoreEvent) {
+      for (const l of listeners) l(ev);
+    },
+    setState(next: TaskState) {
+      state = next;
+    },
+    getCalls: () => calls,
+  };
+  return client;
+}
+
+const connectOrSpawn = vi.fn();
+vi.mock('../rpc/client.ts', () => ({
+  connectOrSpawn: (...args: unknown[]) => connectOrSpawn(...args),
+}));
+
+const { runRun } = await import('./run.ts');
+
+afterEach(() => {
+  connectOrSpawn.mockReset();
+});
+
+describe('runRun review flow', () => {
+  it('re-prompts on second awaiting_user_review after request_changes', async () => {
+    const decisions: string[] = [];
+    const client = mockClient({
+      createState: 'awaiting_user_review',
+      onDecide: (d) => {
+        decisions.push(d);
+      },
+    });
+    connectOrSpawn.mockResolvedValue(client);
+
+    // --yes → keep_branch by default; first decide we override via side-effecting mock:
+    // Force first decide to request_changes, second to keep_branch.
+    let decideN = 0;
+    const origCall = client.call.bind(client);
+    client.call = async (method: string, params: unknown) => {
+      if (method === 'review.decide') {
+        decideN += 1;
+        const forced = decideN === 1 ? 'request_changes' : 'keep_branch';
+        return origCall(method, { ...(params as object), decision: forced });
+      }
+      return origCall(method, params);
+    };
+
+    const runPromise = runRun(['desc', '--yes', '--repo', process.cwd()], makeIo());
+
+    // Allow create + first decide; then simulate return to review.
+    await vi.waitFor(() => expect(decisions).toEqual(['request_changes']));
+    client.setState('awaiting_user_review');
+    client.emit({
+      type: 'task.state_changed',
+      taskId: 'task-1',
+      seq: 2,
+      ts: Date.now(),
+      payload: { to: 'awaiting_user_review', from: 'running' },
+    } as CoreEvent);
+
+    await vi.waitFor(() => expect(decisions).toEqual(['request_changes', 'keep_branch']));
+    client.emit({
+      type: 'task.state_changed',
+      taskId: 'task-1',
+      seq: 3,
+      ts: Date.now(),
+      payload: { to: 'completed', from: 'awaiting_user_review' },
+    } as CoreEvent);
+
+    await expect(runPromise).resolves.toBe(0);
+  });
+
+  it('settles exit 1 when review.decide fails', async () => {
+    const client = mockClient({
+      createState: 'awaiting_user_review',
+      decideFails: true,
+    });
+    connectOrSpawn.mockResolvedValue(client);
+
+    const code = await runRun(['desc', '--yes', '--repo', process.cwd()], makeIo());
+    expect(code).toBe(1);
+  });
+});

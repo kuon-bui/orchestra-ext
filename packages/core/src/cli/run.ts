@@ -228,11 +228,30 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
   const say = (line: string) => void io.stdout.write(`${line}\n`);
   let exitCode = 1;
   let handledPlan = false;
-  let handledReview = false;
+  // In-flight guard (not one-shot): request_changes returns to awaiting_user_review later.
+  let reviewInFlight = false;
   let settled: (state: TaskState) => void;
+  let settleOnce = false;
   const done = new Promise<TaskState>((resolve) => {
-    settled = resolve;
+    settled = (state) => {
+      if (settleOnce) return;
+      settleOnce = true;
+      resolve(state);
+    };
   });
+
+  const startReviewFlow = (taskId: string): void => {
+    if (reviewInFlight) return;
+    reviewInFlight = true;
+    void decideReviewFlow(client, taskId, io, args.yes)
+      .catch((err) => {
+        io.stderr.write(`orchestra run: review flow failed: ${(err as Error).message}\n`);
+        settled('failed');
+      })
+      .finally(() => {
+        reviewInFlight = false;
+      });
+  };
 
   const unsub = client.onEvent((ev) => {
     for (const line of renderEvent(ev)) say(line);
@@ -267,18 +286,15 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
       const to = String((ev.payload as { to?: string } | undefined)?.to ?? '');
       if (to === 'awaiting_plan_approval' && !handledPlan) {
         handledPlan = true;
-              // Auto mode: planner already calls plan.approve; CLI must not race it.
-              if (args.mode !== 'auto') {
-                void approvePlanFlow(client, String(ev.taskId), io, args.yes, args.mode).catch((err) => {
-                  io.stderr.write(`orchestra run: plan flow failed: ${(err as Error).message}\n`);
-                });
-              }
-            }
-      if (to === 'awaiting_user_review' && !handledReview) {
-        handledReview = true;
-        void decideReviewFlow(client, String(ev.taskId), io, args.yes).catch((err) => {
-          io.stderr.write(`orchestra run: review flow failed: ${(err as Error).message}\n`);
-        });
+        // Auto mode: planner already calls plan.approve; CLI must not race it.
+        if (args.mode !== 'auto') {
+          void approvePlanFlow(client, String(ev.taskId), io, args.yes, args.mode).catch((err) => {
+            io.stderr.write(`orchestra run: plan flow failed: ${(err as Error).message}\n`);
+          });
+        }
+      }
+      if (to === 'awaiting_user_review') {
+        startReviewFlow(String(ev.taskId));
       }
       if (TERMINAL.has(to as TaskState)) settled(to as TaskState);
     }
@@ -295,17 +311,27 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
       clientRequestId: newId(),
     });
     say(`task ${taskId}`);
-    await client.subscribeEvents(taskId);
+    // Catch-up from seq 0 so lines between create and subscribe are not dropped.
+    await client.subscribeEvents(taskId, 0);
 
     // Race: task may already be past plan approval (auto) before we subscribed.
     const detail = await client.call('task.get', { taskId });
     if (detail.task.state === 'awaiting_plan_approval' && !handledPlan) {
       handledPlan = true;
-          if (args.mode !== 'auto') await approvePlanFlow(client, taskId, io, args.yes, args.mode);
+      if (args.mode !== 'auto') await approvePlanFlow(client, taskId, io, args.yes, args.mode);
     }
-    if (detail.task.state === 'awaiting_user_review' && !handledReview) {
-      handledReview = true;
-      await decideReviewFlow(client, taskId, io, args.yes);
+    if (detail.task.state === 'awaiting_user_review') {
+      if (!reviewInFlight) {
+        reviewInFlight = true;
+        try {
+          await decideReviewFlow(client, taskId, io, args.yes);
+        } catch (err) {
+          io.stderr.write(`orchestra run: review flow failed: ${(err as Error).message}\n`);
+          settled!('failed');
+        } finally {
+          reviewInFlight = false;
+        }
+      }
     }
     if (TERMINAL.has(detail.task.state)) settled!(detail.task.state);
 
