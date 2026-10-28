@@ -1,0 +1,83 @@
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createTempRepo } from '../../test/helpers/temp-repo.ts';
+import type { TempRepo } from '../../test/helpers/temp-repo.ts';
+import { runCli } from '../cli/cli.ts';
+import type { CliIo } from '../cli/io.ts';
+import { coreLockPath, readCoreLock, releaseCoreLock } from './lock.ts';
+import { connectOrSpawn } from './client.ts';
+
+let repo: TempRepo;
+let home: string;
+let savedHome: string | undefined;
+
+beforeEach(() => {
+  home = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'orchestra-serve-')));
+  savedHome = process.env.ORCHESTRA_HOME;
+  process.env.ORCHESTRA_HOME = path.join(home, 'home');
+  repo = createTempRepo();
+});
+
+afterEach(() => {
+  releaseCoreLock(repo.path);
+  repo.cleanup();
+  if (savedHome === undefined) delete process.env.ORCHESTRA_HOME;
+  else process.env.ORCHESTRA_HOME = savedHome;
+  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+function capture() {
+  const out: string[] = [];
+  const err: string[] = [];
+  const stdin = Object.assign(new PassThrough(), { isTTY: false });
+  const sink = (into: string[]) => {
+    const stream = new PassThrough();
+    stream.on('data', (chunk: Buffer) => into.push(chunk.toString('utf8')));
+    return stream;
+  };
+  const io: CliIo = { stdin, stdout: sink(out), stderr: sink(err) };
+  return { io, stdout: () => out.join(''), stderr: () => err.join('') };
+}
+
+describe('orchestra serve CLI', () => {
+  it('fails with code 2 when --repo is missing', async () => {
+    const { io, stderr } = capture();
+    const code = await runCli(['serve'], io);
+    expect(code).toBe(2);
+    expect(stderr()).toContain('--repo is required');
+  });
+
+  it('starts server, writes core.lock, accepts RPC and shuts down on idle', async () => {
+    const { io, stdout } = capture();
+    // Run serve with short idle timeout (100ms)
+    const servePromise = runCli(
+      ['serve', '--repo', repo.path, '--idle-timeout-sec', '0.2'],
+      io,
+    );
+
+    // Give it a moment to write lock
+    let lock: ReturnType<typeof readCoreLock>;
+    for (let i = 0; i < 20; i++) {
+      lock = readCoreLock(repo.path);
+      if (lock) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(lock).toBeDefined();
+    expect(existsSync(coreLockPath(repo.path))).toBe(true);
+
+    // Connect via RPC client
+    const client = await connectOrSpawn(repo.path, { spawnAllowed: false });
+    const listRes = await client.call('task.list', {});
+    expect(listRes).toHaveProperty('items');
+    await client.close();
+
+    // After client closes, server should shut down due to idle timeout
+    const exitCode = await servePromise;
+    expect(exitCode).toBe(0);
+    expect(stdout()).toContain('Orchestra core listening on');
+    expect(existsSync(coreLockPath(repo.path))).toBe(false);
+  });
+});

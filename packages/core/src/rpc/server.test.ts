@@ -1,0 +1,299 @@
+import { WebSocket } from 'ws';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CoreEvent } from '@orchestra/protocol';
+import { PROTOCOL_VERSION, ErrorCodes } from '@orchestra/protocol';
+import { createTempRepo } from '../../test/helpers/temp-repo.ts';
+import type { TempRepo } from '../../test/helpers/temp-repo.ts';
+import { createStoreFixture } from '../../test/helpers/store-fixture.ts';
+import type { StoreFixture } from '../../test/helpers/store-fixture.ts';
+import { createEventPublisher } from '../store/event-publisher.ts';
+import { createEventBus } from '../util/event-bus.ts';
+import { createTestLogger } from '../util/log.ts';
+import { systemClock } from '../util/clock.ts';
+import { TaskService } from '../orchestrator/task-service.ts';
+import { WorkspaceManager } from '../workspace/workspace-manager.ts';
+import { repoDataDir } from '../util/paths.ts';
+import { createRpcServer } from './server.ts';
+import type { RpcServer } from './server.ts';
+
+let repo: TempRepo;
+let fx: StoreFixture;
+let server: RpcServer | undefined;
+const TEST_TOKEN = 'test-secret-token-32-chars-long!!';
+
+beforeEach(() => {
+  repo = createTempRepo();
+  fx = createStoreFixture();
+});
+
+afterEach(async () => {
+  if (server) {
+    await server.close();
+    server = undefined;
+  }
+  fx.cleanup();
+  repo.cleanup();
+});
+
+function connectWs(port: number, headers: Record<string, string> = {}): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/rpc`, { headers });
+    ws.once('open', () => resolve(ws));
+    ws.once('error', reject);
+  });
+}
+
+function callRpc<T = unknown>(ws: WebSocket, id: number, method: string, params: unknown = {}): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const onMessage = (data: Buffer) => {
+      const msg = JSON.parse(data.toString('utf8'));
+      if (msg.id === id) {
+        ws.off('message', onMessage);
+        if (msg.error) reject(msg.error);
+        else resolve(msg.result as T);
+      }
+    };
+    ws.on('message', onMessage);
+    ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+  });
+}
+
+describe('RpcServer', () => {
+  it('rejects connection upgrade when Origin header is present', async () => {
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      logger: createTestLogger(),
+    });
+
+    await expect(connectWs(server.port, { Origin: 'http://evil.com' })).rejects.toThrow();
+  });
+
+  it('closes connection with Unauthorized when calling methods before hello', async () => {
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    const closePromise = new Promise<{ code: number; reason: string }>((resolve) => {
+      ws.on('close', (code, reason) => resolve({ code, reason: reason.toString('utf8') }));
+    });
+
+    ws.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'task.list', params: {} }));
+    const closed = await closePromise;
+    expect(closed.code).toBe(4001); // Unauthorized close code
+  });
+
+  it('closes connection when hello has invalid token', async () => {
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    await expect(
+      callRpc(ws, 1, 'hello', {
+        token: 'wrong-token',
+        clientName: 'test',
+        clientVersion: '1.0',
+        protocolVersion: PROTOCOL_VERSION,
+        workspaceRoot: repo.path,
+      }),
+    ).rejects.toMatchObject({
+      code: ErrorCodes.Unauthorized,
+    });
+  });
+
+  it('authenticates with hello and dispatches methods', async () => {
+    const bus = createEventBus();
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const taskService = new TaskService({
+      store: fx.store,
+      bus,
+      clock: systemClock,
+      workspace,
+    });
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      workspace,
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    const helloRes = await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'test-cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    expect(helloRes).toMatchObject({
+      protocolVersion: PROTOCOL_VERSION,
+      capabilities: expect.any(Array),
+    });
+
+    // task.create
+    const createRes = await callRpc<{ taskId: string }>(ws, 2, 'task.create', {
+      title: 'RPC Task',
+      description: 'Created via RPC',
+      mode: 'auto',
+    });
+    expect(createRes).toHaveProperty('taskId');
+
+    // task.get
+    const getRes = await callRpc<{ task: { title: string } }>(ws, 3, 'task.get', {
+      taskId: createRes.taskId,
+    });
+    expect(getRes.task.title).toBe('RPC Task');
+  });
+
+  it('subscribes to events, replaying missed events from sinceSeq', async () => {
+    const bus = createEventBus();
+    const publisher = createEventPublisher(fx.store, bus);
+
+    // Append some past events
+    publisher.transact((append) => {
+      append({
+        taskId: fx.taskId,
+        type: 'task.created',
+        ts: 1000,
+        payload: { title: 'Old 1' },
+      });
+      append({
+        taskId: fx.taskId,
+        type: 'task.state_changed',
+        ts: 1001,
+        payload: { from: 'draft', to: 'planning' },
+      });
+    });
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'test-cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    const receivedEvents: CoreEvent[] = [];
+    ws.on('message', (data) => {
+      const msg = JSON.parse(data.toString('utf8'));
+      if (msg.method === 'event') {
+        receivedEvents.push(msg.params as CoreEvent);
+      }
+    });
+
+    // Subscribe with sinceSeq: 0 to get all past events
+    const subRes = await callRpc(ws, 2, 'events.subscribe', {
+      taskId: fx.taskId,
+      sinceSeq: 0,
+    });
+    expect(subRes).toHaveProperty('subscriptionId');
+
+    // Past events should have arrived:
+    expect(receivedEvents.map((e) => e.type)).toContain('task.created');
+    expect(receivedEvents.map((e) => e.type)).toContain('task.state_changed');
+
+    // Emit a live event:
+    publisher.transact((append) => {
+      append({
+        taskId: fx.taskId,
+        type: 'budget.warning',
+        ts: 1002,
+        payload: { percent: 85 },
+      });
+    });
+
+    await vi.waitFor(() => {
+      expect(receivedEvents.map((e) => e.type)).toContain('budget.warning');
+    });
+  });
+
+  it('rejects ui.reveal with NoIdeClient if no IDE client is connected', async () => {
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli', // NOT an IDE client
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    await expect(
+      callRpc(ws, 2, 'ui.reveal', {
+        taskId: fx.taskId,
+      }),
+    ).rejects.toMatchObject({
+      code: ErrorCodes.NoIdeClient,
+    });
+  });
+
+  it('triggers idle shutdown after timeout with no clients and no active runs', async () => {
+    let shutdownCalled = false;
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      logger: createTestLogger(),
+      idleTimeoutMs: 50,
+      onIdleShutdown: () => {
+        shutdownCalled = true;
+      },
+    });
+
+    // Connect a client
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    // Disconnect
+    ws.close();
+
+    await vi.waitFor(() => expect(shutdownCalled).toBe(true), { timeout: 1000 });
+  });
+});

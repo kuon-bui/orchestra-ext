@@ -13,10 +13,12 @@
     "@zed-industries/codex-acp": "0.16.0",
     "picomatch": "4.0.7",
     "ulid": "3.0.2",
+    "ws": "8.22.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@orchestra/mock-agent": "workspace:*",
-    "@types/picomatch": "4.0.3"
+    "@types/picomatch": "4.0.3",
+    "@types/ws": "8.18.2"
   }
 }

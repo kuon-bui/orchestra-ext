@@ -1,4 +1,5 @@
 import { CORE_VERSION, PROTOCOL_VERSION } from '../index.ts';
+import { runServe } from '../rpc/serve.ts';
 import type { CliIo } from './io.ts';
 import { runOnce } from './run-once.ts';
 import { runTrust } from './trust.ts';
@@ -7,6 +8,7 @@ const USAGE = `Usage: orchestra <command> [options]
 
 Commands:
   run-once   Run one agent turn in a fresh worktree and commit the result
+  serve      Start the background core server for a repository
   trust      Approve or list trusted repo agents
   version    Print the core and protocol versions
 
@@ -19,6 +21,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   switch (command) {
     case 'run-once':
       return runOnce(rest, io);
+    case 'serve':
+      return runServe(rest, io);
     case 'trust':
       return runTrust(rest, io);
     case 'version':

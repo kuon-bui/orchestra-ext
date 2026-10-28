@@ -1,0 +1,113 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createTempRepo } from '../../test/helpers/temp-repo.ts';
+import type { TempRepo } from '../../test/helpers/temp-repo.ts';
+import { PROTOCOL_VERSION } from '@orchestra/protocol';
+import {
+  acquireCoreLock,
+  coreLockPath,
+  readCoreLock,
+  releaseCoreLock,
+} from './lock.ts';
+import type { CoreLockData } from './lock.ts';
+
+let repo: TempRepo;
+let home: string;
+let savedHome: string | undefined;
+
+beforeEach(() => {
+  home = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'orchestra-lock-')));
+  savedHome = process.env.ORCHESTRA_HOME;
+  process.env.ORCHESTRA_HOME = path.join(home, 'home');
+  repo = createTempRepo();
+});
+
+afterEach(() => {
+  repo.cleanup();
+  if (savedHome === undefined) delete process.env.ORCHESTRA_HOME;
+  else process.env.ORCHESTRA_HOME = savedHome;
+  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+describe('core.lock', () => {
+  it('acquires lock and writes lock file with mode 0600', async () => {
+    const lockData: Omit<CoreLockData, 'startedAt'> = {
+      port: 54321,
+      token: 'test-token-123',
+      pid: process.pid,
+      coreVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+    };
+
+    const lock = await acquireCoreLock(repo.path, lockData);
+    expect(lock.port).toBe(54321);
+    expect(lock.token).toBe('test-token-123');
+    expect(lock.pid).toBe(process.pid);
+    expect(typeof lock.startedAt).toBe('number');
+
+    const file = coreLockPath(repo.path);
+    expect(existsSync(file)).toBe(true);
+
+    const read = readCoreLock(repo.path);
+    expect(read).toMatchObject(lockData);
+  });
+
+  it('adds .orchestra/core.lock to .git/info/exclude', async () => {
+    const lockData = {
+      port: 12345,
+      token: 'tok',
+      pid: process.pid,
+      coreVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+    };
+
+    await acquireCoreLock(repo.path, lockData);
+
+    const excludePath = path.join(repo.path, '.git', 'info', 'exclude');
+    expect(existsSync(excludePath)).toBe(true);
+    const content = readFileSync(excludePath, 'utf8');
+    expect(content).toContain('.orchestra/core.lock');
+  });
+
+  it('replaces a stale lock whose process is dead', async () => {
+    const file = coreLockPath(repo.path);
+    mkdirSync(path.dirname(file), { recursive: true });
+    // Use an almost certainly non-existent PID:
+    const staleData: CoreLockData = {
+      port: 9999,
+      token: 'dead-tok',
+      pid: 99999999,
+      coreVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      startedAt: Date.now() - 100000,
+    };
+    writeFileSync(file, JSON.stringify(staleData), { mode: 0o600 });
+
+    const newLock = await acquireCoreLock(repo.path, {
+      port: 1111,
+      token: 'new-tok',
+      pid: process.pid,
+      coreVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+    });
+
+    expect(newLock.port).toBe(1111);
+    expect(readCoreLock(repo.path)?.port).toBe(1111);
+  });
+
+  it('removes lock file on release', async () => {
+    await acquireCoreLock(repo.path, {
+      port: 12345,
+      token: 'tok',
+      pid: process.pid,
+      coreVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    expect(existsSync(coreLockPath(repo.path))).toBe(true);
+
+    releaseCoreLock(repo.path);
+    expect(existsSync(coreLockPath(repo.path))).toBe(false);
+  });
+});

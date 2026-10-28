@@ -1,0 +1,619 @@
+import { timingSafeEqual } from 'node:crypto';
+import http from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { WebSocket, WebSocketServer } from 'ws';
+import { ErrorCodes, OrchestraError, PROTOCOL_VERSION, RPC_METHODS } from '@orchestra/protocol';
+import type {
+  AgentInfo,
+  ConfigV1,
+  CoreEvent,
+  DiffEntry,
+  HealthStatus,
+  PlanV1,
+  ReviewDecision,
+  RpcMethodName,
+  TaskBudget,
+  TaskMode,
+  TaskState,
+  UiView,
+} from '@orchestra/protocol';
+import type { AgentRegistry } from '../agents/registry.ts';
+import type { ConfigService } from '../config/watch.ts';
+import type { Engine } from '../orchestrator/engine.ts';
+import type { Planner } from '../orchestrator/planner.ts';
+import type { RunManager } from '../orchestrator/run-manager.ts';
+import type { Scheduler } from '../orchestrator/scheduler.ts';
+import type { TaskService } from '../orchestrator/task-service.ts';
+import type { PermissionBroker } from '../policy/permission-broker.ts';
+import type { Store } from '../store/index.ts';
+import { readTranscript } from '../store/transcript.ts';
+import type { EventBus, EventListener } from '../util/event-bus.ts';
+import { newId } from '../util/ids.ts';
+import type { Logger } from '../util/log.ts';
+import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
+
+import { CORE_VERSION } from '../index.ts';
+
+const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
+
+export type RpcServerOptions = {
+  repoPath: string;
+  token: string;
+  port?: number;
+  store: Store;
+  bus: EventBus;
+  logger: Logger;
+  taskService?: TaskService;
+  planner?: Planner;
+  engine?: Engine;
+  scheduler?: Scheduler;
+  runManager?: RunManager;
+  broker?: PermissionBroker;
+  configService?: Pick<ConfigService, 'get'>;
+  workspace?: WorkspaceManager;
+  registry?: AgentRegistry;
+  idleTimeoutMs?: number;
+  onIdleShutdown?: () => void;
+};
+
+export type RpcServer = {
+  readonly port: number;
+  readonly close: () => Promise<void>;
+};
+
+function safeTokenCompare(provided: string, expected: string): boolean {
+  if (typeof provided !== 'string') return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+type ClientConnection = {
+  ws: WebSocket;
+  authenticated: boolean;
+  clientName?: string;
+  clientVersion?: string;
+  isIdeClient: boolean;
+  subscriptions: Map<string, { taskId?: string }>;
+};
+
+export async function createRpcServer(options: RpcServerOptions): Promise<RpcServer> {
+  const {
+    repoPath,
+    token,
+    port = 0,
+    store,
+    bus,
+    logger,
+    taskService,
+    engine,
+    runManager,
+    broker,
+    configService,
+    workspace,
+    registry,
+    idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
+    onIdleShutdown,
+  } = options;
+
+  const connections = new Set<ClientConnection>();
+  let idleTimer: NodeJS.Timeout | undefined;
+
+  function resetIdleCheck(): void {
+    if (idleTimeoutMs <= 0) return;
+    const hasClients = connections.size > 0;
+    const hasRuns = runManager ? store.runs.listByTask('').some((r) => r.state === 'running') : false;
+    if (!hasClients && !hasRuns) {
+      if (!idleTimer) {
+        idleTimer = setTimeout(() => {
+          logger.info('rpc: idle shutdown triggered');
+          onIdleShutdown?.();
+        }, idleTimeoutMs);
+      }
+    } else {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = undefined;
+      }
+    }
+  }
+
+  const httpServer = http.createServer((_req, res) => {
+    res.writeHead(404);
+    res.end();
+  });
+
+  const wss = new WebSocketServer({ noServer: true });
+
+  httpServer.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    // 1. Origin header check: browser web sockets on localhost are strictly forbidden
+    if (req.headers.origin !== undefined) {
+      logger.warn('rpc: rejected upgrade request with Origin header', { origin: req.headers.origin });
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    // 2. Path check: only /rpc is accepted
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname !== '/rpc') {
+      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  wss.on('connection', (ws: WebSocket) => {
+    const conn: ClientConnection = {
+      ws,
+      authenticated: false,
+      isIdeClient: false,
+      subscriptions: new Map(),
+    };
+    connections.add(conn);
+    resetIdleCheck();
+
+    ws.on('message', async (data: Buffer | string) => {
+      let rawText: string;
+      if (typeof data === 'string') rawText = data;
+      else if (Buffer.isBuffer(data)) rawText = data.toString('utf8');
+      else rawText = Buffer.from(data as ArrayBuffer).toString('utf8');
+
+      let req: { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
+      try {
+        req = JSON.parse(rawText);
+      } catch {
+        ws.send(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32700, message: 'Parse error: invalid JSON' },
+          }),
+        );
+        return;
+      }
+
+      const id = req.id ?? null;
+      const method = req.method as RpcMethodName | undefined;
+      const params = req.params ?? {};
+
+      if (!conn.authenticated) {
+        if (method !== 'hello') {
+          ws.send(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: ErrorCodes.Unauthorized,
+                message: 'Unauthorized: first RPC call must be hello',
+              },
+            }),
+          );
+          ws.close(4001, 'Unauthorized');
+          return;
+        }
+
+        const providedToken = typeof params['token'] === 'string' ? params['token'] : '';
+        if (!safeTokenCompare(providedToken, token)) {
+          ws.send(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: ErrorCodes.Unauthorized,
+                message: 'Unauthorized: invalid token',
+              },
+            }),
+          );
+          ws.close(4001, 'Unauthorized');
+          return;
+        }
+
+        const clientProtocolVersion = params['protocolVersion'];
+        if (clientProtocolVersion !== PROTOCOL_VERSION) {
+          ws.send(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: -32602,
+                message: `protocolVersion mismatch: client has ${clientProtocolVersion}, core has ${PROTOCOL_VERSION}`,
+                data: {
+                  clientProtocolVersion,
+                  coreProtocolVersion: PROTOCOL_VERSION,
+                },
+              },
+            }),
+          );
+          ws.close(4002, 'Protocol version mismatch');
+          return;
+        }
+
+        conn.authenticated = true;
+        conn.clientName = typeof params['clientName'] === 'string' ? params['clientName'] : undefined;
+        conn.clientVersion = typeof params['clientVersion'] === 'string' ? params['clientVersion'] : undefined;
+        conn.isIdeClient = conn.clientName !== 'cli' && conn.clientName !== 'mcp';
+
+        ws.send(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              coreVersion: CORE_VERSION,
+              protocolVersion: PROTOCOL_VERSION,
+              capabilities: ['events', 'streaming', 'tools'],
+            },
+          }),
+        );
+        return;
+      }
+
+      if (!method || !RPC_METHODS.includes(method)) {
+        ws.send(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32601, message: `Method not found: ${String(method)}` },
+          }),
+        );
+        return;
+      }
+
+      try {
+        const result = await handleRpcMethod(conn, method, params);
+        ws.send(JSON.stringify({ jsonrpc: '2.0', id, result: result ?? null }));
+      } catch (err: unknown) {
+        if (err instanceof OrchestraError) {
+          ws.send(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: err.code,
+                message: err.message,
+                ...(err.data !== undefined ? { data: err.data } : {}),
+              },
+            }),
+          );
+        } else {
+          ws.send(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: -32603,
+                message: (err as Error).message || 'Internal error',
+              },
+            }),
+          );
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      connections.delete(conn);
+      resetIdleCheck();
+    });
+  });
+
+  async function handleRpcMethod(
+    conn: ClientConnection,
+    method: RpcMethodName,
+    params: Record<string, unknown>,
+  ): Promise<unknown> {
+    switch (method) {
+      case 'hello':
+        return {
+          coreVersion: CORE_VERSION,
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: ['events', 'streaming', 'tools'],
+        };
+
+      case 'agents.list': {
+        if (!registry) return [];
+        const ids = registry.ids();
+        const list: AgentInfo[] = [];
+        for (const id of ids) {
+          const cfg = registry.config(id);
+          if (!cfg) continue;
+          const health: HealthStatus = registry.cachedHealth(id) ?? {
+            ready: false,
+            installed: false,
+            authenticated: 'unknown',
+            detail: 'health not checked yet',
+          };
+          list.push({
+            id: cfg.id,
+            transport: cfg.transport,
+            roles: cfg.roles,
+            health,
+            version: health.version,
+          });
+        }
+        return list;
+      }
+
+      case 'agents.check': {
+        if (!registry) {
+          return { ready: false, installed: false, authenticated: 'unknown', detail: 'no registry' };
+        }
+        const agentId = String(params['agentId'] ?? '');
+        await registry.ensureHealth([agentId]);
+        return (
+          registry.cachedHealth(agentId) ?? {
+            ready: false,
+            installed: false,
+            authenticated: 'unknown',
+          }
+        );
+      }
+
+      case 'task.create': {
+        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        const task = await taskService.createTask({
+          title: String(params['title'] ?? ''),
+          description: String(params['description'] ?? ''),
+          mode: params['mode'] as TaskMode,
+          scope: params['scope'] as string[] | undefined,
+          budget: params['budget'] as TaskBudget | undefined,
+          plannerAgent: params['plannerAgent'] as string | undefined,
+          clientRequestId: params['clientRequestId'] as string | undefined,
+        });
+        if (engine && (task.state === 'draft' || task.state === 'planning')) {
+          engine.startTask(task.id);
+        }
+        return { taskId: task.id };
+      }
+
+      case 'task.list': {
+        if (!taskService) return { items: [], nextCursor: null };
+        return taskService.listTasks({
+          state: params['state'] as TaskState | undefined,
+          limit: params['limit'] as number | undefined,
+          cursor: params['cursor'] as string | undefined,
+        });
+      }
+
+      case 'task.get': {
+        const taskId = String(params['taskId']);
+        if (!taskService) throw new OrchestraError(ErrorCodes.NotFound, `Task ${taskId} not found`);
+        return taskService.getTask(taskId);
+      }
+
+      case 'task.pause': {
+        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        await taskService.transitionTask(String(params['taskId']), 'paused', 'user pause');
+        return null;
+      }
+
+      case 'task.resume': {
+        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        await taskService.resumeTask(String(params['taskId']), { reason: 'user resume' });
+        return null;
+      }
+
+      case 'task.cancel': {
+        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        await taskService.transitionTask(String(params['taskId']), 'cancelled', 'user cancel');
+        return null;
+      }
+
+      case 'plan.update': {
+        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        const newVersion = await taskService.savePlan(
+          String(params['taskId']),
+          params['body'] as PlanV1,
+          'user',
+        );
+        return { version: newVersion };
+      }
+
+      case 'plan.approve': {
+        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        await taskService.approvePlan(String(params['taskId']), Number(params['version']));
+        return null;
+      }
+
+      case 'subtask.retry': {
+        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        await taskService.transitionSubtask(String(params['subtaskId']), 'ready', 'user retry');
+        return { runId: newId() };
+      }
+
+      case 'subtask.reassign': {
+        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        await taskService.updateSubtask(String(params['subtaskId']), {
+          assignedAgent: String(params['agentId']),
+        });
+        return null;
+      }
+
+      case 'subtask.skip': {
+        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        await taskService.transitionSubtask(String(params['subtaskId']), 'skipped', String(params['reason'] ?? ''));
+        return null;
+      }
+
+      case 'run.cancel': {
+        if (!runManager) throw new OrchestraError(ErrorCodes.InvalidState, 'RunManager not configured');
+        await runManager.cancel(String(params['runId']));
+        return null;
+      }
+
+      case 'permission.respond': {
+        if (!broker) throw new OrchestraError(ErrorCodes.InvalidState, 'PermissionBroker not configured');
+        broker.respond(String(params['requestId']), String(params['optionId']));
+        return null;
+      }
+
+      case 'review.decide': {
+        // Full review decide logic arrives with Task 21; basic handling here
+        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        const taskId = String(params['taskId']);
+        const decision = params['decision'] as ReviewDecision;
+        if (decision === 'reject') {
+          await taskService.transitionTask(taskId, 'cancelled', 'review rejected');
+        } else if (decision === 'keep_branch') {
+          await taskService.transitionTask(taskId, 'completed', 'review approved');
+        } else if (decision === 'request_changes') {
+          await taskService.transitionTask(taskId, 'running', 'changes requested');
+        } else if (decision === 'merge') {
+          await taskService.transitionTask(taskId, 'completed', 'merged');
+        }
+        return null;
+      }
+
+      case 'diff.list': {
+        if (!workspace) return [];
+        const taskId = String(params['taskId']);
+        const task = store.tasks.get(taskId);
+        if (!task) throw new OrchestraError(ErrorCodes.NotFound, `Task ${taskId} not found`);
+
+        let leftRef = task.baseCommit;
+        let rightRef = task.integrationBranch;
+        const subtaskId = params['subtaskId'] as string | undefined;
+        if (subtaskId) {
+          const subtask = store.subtasks.get(subtaskId);
+          if (subtask) {
+            leftRef = subtask.baseCommit ?? task.baseCommit;
+            rightRef = subtask.headCommit ?? subtask.branch ?? 'HEAD';
+          }
+        }
+        const diffs = await workspace.diffNameStatus(leftRef, rightRef);
+        return diffs.map((d): DiffEntry => {
+          let status: DiffEntry['status'] = 'modified';
+          if (d.status.startsWith('A')) status = 'added';
+          else if (d.status.startsWith('D')) status = 'deleted';
+          else if (d.status.startsWith('R')) status = 'renamed';
+          return {
+            path: d.path,
+            status,
+            leftRef,
+            rightRef,
+          };
+        });
+      }
+
+      case 'file.readAtRef': {
+        if (!workspace) throw new OrchestraError(ErrorCodes.InvalidState, 'WorkspaceManager not configured');
+        const content = await workspace.readFileAtRef(String(params['ref']), String(params['path']));
+        return { content };
+      }
+
+      case 'events.subscribe': {
+        const subscriptionId = newId();
+        const taskId = params['taskId'] as string | undefined;
+        conn.subscriptions.set(subscriptionId, { taskId });
+
+        const sinceSeq = params['sinceSeq'] as number | undefined;
+        if (typeof sinceSeq === 'number') {
+          const missed = store.events.since(sinceSeq, taskId);
+          for (const ev of missed) {
+            conn.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: ev }));
+          }
+        }
+        return { subscriptionId };
+      }
+
+      case 'transcript.get': {
+        const records = readTranscript(
+          repoPath,
+          String(params['runId']),
+          (params['offset'] as number | undefined) ?? 0,
+          params['limit'] as number | undefined,
+        );
+        return { lines: records.map((r) => JSON.stringify(r)) };
+      }
+
+      case 'config.get': {
+        if (!configService) return { config: {} as ConfigV1, errors: [] };
+        const loaded = configService.get();
+        return { config: loaded.config, errors: loaded.errors };
+      }
+
+      case 'config.reload': {
+        if (!configService) return { config: {} as ConfigV1, errors: [] };
+        const loaded = configService.get();
+        return { config: loaded.config, errors: loaded.errors };
+      }
+
+      case 'ui.reveal': {
+        const ideClients = [...connections].filter((c) => c.authenticated && c.isIdeClient);
+        if (ideClients.length === 0) {
+          throw new OrchestraError(ErrorCodes.NoIdeClient, 'No IDE client connected');
+        }
+        const taskId = String(params['taskId'] ?? '');
+        const view = (params['view'] as UiView | undefined) ?? 'board';
+        const event: CoreEvent = {
+          seq: 0,
+          taskId,
+          type: 'ui.reveal_requested',
+          ts: Date.now(),
+          payload: { taskId, view },
+        };
+        for (const ide of ideClients) {
+          ide.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: event }));
+        }
+        return null;
+      }
+    }
+  }
+
+  // Event bus listener: push matching live events to subscribers
+  const eventListener: EventListener = (event: CoreEvent) => {
+    for (const conn of connections) {
+      if (!conn.authenticated) continue;
+      for (const sub of conn.subscriptions.values()) {
+        if (sub.taskId === undefined || sub.taskId === event.taskId) {
+          try {
+            conn.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: event }));
+          } catch {
+            // Ignore socket send error on closing socket
+          }
+          break;
+        }
+      }
+    }
+  };
+  bus.on('*', eventListener);
+
+  await new Promise<void>((resolve, reject) => {
+    httpServer.listen(port, '127.0.0.1', () => resolve());
+    httpServer.once('error', reject);
+  });
+
+  const address = httpServer.address();
+  const actualPort = typeof address === 'object' && address !== null ? address.port : port;
+
+  resetIdleCheck();
+
+  return {
+    port: actualPort,
+    async close() {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = undefined;
+      }
+      bus.off('*', eventListener);
+      for (const conn of connections) {
+        try {
+          conn.ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      connections.clear();
+      await new Promise<void>((resolve) => {
+        wss.close(() => {
+          httpServer.close(() => resolve());
+        });
+      });
+    },
+  };
+}
