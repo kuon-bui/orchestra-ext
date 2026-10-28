@@ -1,0 +1,23 @@
+{
+  "prompts": [
+    [
+      {
+        "writeFile": {
+          "path": "src/marker.txt",
+          "content": "ok\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Added marker for verify.",
+          "changedFiles": [
+            "src/marker.txt"
+          ],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "prompts": [
+    [
+      {
+        "writeFile": {
+          "path": "src/multiply.js",
+          "content": "export function multiply(a, b) { return a * b; }\n",
+          "via": "direct"
+        }
+      },
+      {
+        "usage": {
+          "inputTokens": 200,
+          "outputTokens": 80,
+          "costUsd": 0.02
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Added multiply.",
+          "changedFiles": [
+            "src/multiply.js"
+          ],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

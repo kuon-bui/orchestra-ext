@@ -1,0 +1,27 @@
+{
+  "prompts": [
+    [
+      {
+        "writeFile": {
+          "path": "src/note.txt",
+          "content": "x\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "finished",
+          "summary": 42
+        }
+      }
+    ],
+    [
+      {
+        "result": {
+          "status": "finished",
+          "summary": 99
+        }
+      }
+    ]
+  ]
+}

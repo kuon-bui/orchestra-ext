@@ -1,0 +1,522 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), 'scenarios');
+
+const plan3 = {
+  prompts: [
+    [
+      { say: 'Planning three subtasks.', channel: 'thought' },
+      {
+        result: {
+          summary: 'Add multiply and divide helpers, then document them.',
+          assumptions: ['sample-repo has node --test'],
+          subtasks: [
+            {
+              key: 'S1',
+              title: 'Add multiply helper',
+              description: 'Create src/multiply.js exporting multiply(a,b).',
+              paths: ['src/multiply.js'],
+              acceptance: ['src/multiply.js exports multiply'],
+              dependsOn: [],
+              size: 'S',
+            },
+            {
+              key: 'S2',
+              title: 'Add divide helper',
+              description: 'Create src/divide.js exporting divide(a,b).',
+              paths: ['src/divide.js'],
+              acceptance: ['src/divide.js exports divide'],
+              dependsOn: [],
+              size: 'S',
+            },
+            {
+              key: 'S3',
+              title: 'Document helpers',
+              description: 'Create docs/helpers.md describing multiply and divide.',
+              paths: ['docs/helpers.md'],
+              acceptance: ['docs/helpers.md exists'],
+              dependsOn: ['S1', 'S2'],
+              size: 'S',
+            },
+          ],
+          verify: ['node --test'],
+        },
+      },
+      { say: 'Plan ready.' },
+    ],
+  ],
+};
+
+const plan1 = (extra = {}) => ({
+  prompts: [
+    [
+      {
+        result: {
+          summary: 'One subtask.',
+          subtasks: [
+            {
+              key: 'S1',
+              title: 'Add note',
+              description: 'Write src/note.txt.',
+              paths: ['src/note.txt'],
+              acceptance: ['src/note.txt exists'],
+              dependsOn: [],
+              size: 'S',
+              ...(extra.subtask ?? {}),
+            },
+          ],
+          verify: extra.verify ?? ['node --test'],
+        },
+      },
+    ],
+  ],
+});
+
+const planConflict = {
+  prompts: [
+    [
+      {
+        result: {
+          summary: 'Two subtasks touch the same file.',
+          subtasks: [
+            {
+              key: 'S1',
+              title: 'Write shared A',
+              description: 'Write shared.txt as A.',
+              paths: ['shared.txt'],
+              acceptance: ['shared.txt exists'],
+              dependsOn: [],
+            },
+            {
+              key: 'S2',
+              title: 'Write shared B',
+              description: 'Write shared.txt as B.',
+              paths: ['shared.txt'],
+              acceptance: ['shared.txt exists'],
+              dependsOn: [],
+            },
+          ],
+          verify: ['node --test'],
+        },
+      },
+    ],
+  ],
+};
+
+const implementS1 = {
+  prompts: [
+    [
+      {
+        writeFile: {
+          path: 'src/multiply.js',
+          content: 'export function multiply(a, b) { return a * b; }\n',
+          via: 'direct',
+        },
+      },
+      { usage: { inputTokens: 200, outputTokens: 80, costUsd: 0.02 } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Added multiply.',
+          changedFiles: ['src/multiply.js'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+const implementS2 = {
+  prompts: [
+    [
+      {
+        writeFile: {
+          path: 'src/divide.js',
+          content: 'export function divide(a, b) { return a / b; }\n',
+          via: 'direct',
+        },
+      },
+      { usage: { inputTokens: 200, outputTokens: 80, costUsd: 0.02 } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Added divide.',
+          changedFiles: ['src/divide.js'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+const implementS3 = {
+  prompts: [
+    [
+      {
+        writeFile: {
+          path: 'docs/helpers.md',
+          content: '# Helpers\n\nmultiply and divide.\n',
+          via: 'direct',
+        },
+      },
+      { usage: { inputTokens: 100, outputTokens: 40, costUsd: 0.01 } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Documented helpers.',
+          changedFiles: ['docs/helpers.md'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
+const implementNote = {
+  prompts: [
+    [
+      { writeFile: { path: 'src/note.txt', content: 'note\n', via: 'direct' } },
+      { usage: { inputTokens: 100, outputTokens: 40, costUsd: 0.01 } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Wrote note.',
+          changedFiles: ['src/note.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
+const implementNoteExpensive = {
+  prompts: [
+    [
+      { writeFile: { path: 'src/note.txt', content: 'note\n', via: 'direct' } },
+      { usage: { inputTokens: 1000, outputTokens: 500, costUsd: 1.0 } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Wrote note (expensive).',
+          changedFiles: ['src/note.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
+const implementShared = {
+  prompts: [
+    [
+      { sleep: 200 },
+      { writeFile: { path: 'shared.txt', content: 'written by {{subtaskKey}}\n', via: 'direct' } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Wrote shared.txt',
+          changedFiles: ['shared.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
+const implementFixShared = {
+  prompts: [
+    [
+      { writeFile: { path: 'shared.txt', content: 'merged by {{subtaskKey}}\n', via: 'direct' } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Resolved shared.txt conflict.',
+          changedFiles: ['shared.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
+const implementHang = {
+  prompts: [[{ say: 'Working...' }, { hang: true }]],
+};
+
+const implementCrashThenOk = {
+  prompts: [
+    [
+      { say: 'Crashing {{subtaskKey}}' },
+      {
+        writeFile: {
+          path: 'src/{{subtaskKey}}-partial.txt',
+          content: 'partial\n',
+          via: 'direct',
+        },
+      },
+      { exit: 3 },
+    ],
+    [
+      { writeFile: { path: 'src/note.txt', content: 'recovered\n', via: 'direct' } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Recovered after crash.',
+          changedFiles: ['src/note.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
+const implementBadTwice = {
+  prompts: [
+    [
+      { writeFile: { path: 'src/note.txt', content: 'x\n', via: 'direct' } },
+      { result: { status: 'finished', summary: 42 } },
+    ],
+    [{ result: { status: 'finished', summary: 99 } }],
+  ],
+};
+
+const implementSlow = {
+  prompts: [
+    [
+      { sleep: 800 },
+      { writeFile: { path: 'src/note.txt', content: 'after-restart\n', via: 'direct' } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Finished after delay.',
+          changedFiles: ['src/note.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
+const implementMissingMarker = {
+  prompts: [
+    [
+      { writeFile: { path: 'src/note.txt', content: 'note\n', via: 'direct' } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Wrote note without marker.',
+          changedFiles: ['src/note.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
+const integrateFixOk = {
+  prompts: [
+    [
+      { writeFile: { path: 'src/marker.txt', content: 'ok\n', via: 'direct' } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Added marker for verify.',
+          changedFiles: ['src/marker.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
+const reviewApprove = {
+  prompts: [
+    [
+      {
+        result: {
+          verdict: 'approve',
+          summary: 'Looks good.',
+          issues: [],
+          acceptanceCheck: [{ criterion: 'done', met: true }],
+        },
+      },
+    ],
+  ],
+};
+
+const reviewRequestThenApprove = {
+  prompts: [
+    [
+      {
+        result: {
+          verdict: 'request_changes',
+          summary: 'Need a footer.',
+          issues: [
+            {
+              severity: 'major',
+              message: 'Add a footer line.',
+              suggestion: 'Append footer.',
+            },
+          ],
+          acceptanceCheck: [{ criterion: 'footer present', met: false }],
+        },
+      },
+    ],
+    [
+      {
+        result: {
+          verdict: 'approve',
+          summary: 'Footer added; approved.',
+          issues: [],
+          acceptanceCheck: [{ criterion: 'footer present', met: true }],
+        },
+      },
+    ],
+  ],
+};
+
+const fixAfterReview = {
+  prompts: [
+    [
+      { writeFile: { path: 'src/note.txt', content: 'note\nfooter\n', via: 'direct' } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Added footer.',
+          changedFiles: ['src/note.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
+function write(caseName, agent, files) {
+  const dir = path.join(root, caseName, agent);
+  mkdirSync(dir, { recursive: true });
+  for (const [name, body] of Object.entries(files)) {
+    writeFileSync(path.join(dir, name), `${JSON.stringify(body, null, 2)}\n`);
+  }
+}
+
+write('happy', 'mock-claude', {
+  'plan.json': plan3,
+  'implement-S1.json': implementS1,
+  'implement-S2.json': implementS2,
+  'implement-S3.json': implementS3,
+  'integrate_fix.json': integrateFixOk,
+});
+write('happy', 'mock-codex', {
+  'implement-S1.json': implementS1,
+  'implement-S2.json': implementS2,
+  'implement-S3.json': implementS3,
+  'integrate_fix.json': integrateFixOk,
+});
+write('happy', 'mock-reviewer', { 'review.json': reviewApprove });
+
+write('review-fix', 'mock-claude', {
+  'plan.json': plan1(),
+  'implement-S1.json': implementNote,
+  'implement.json': implementNote,
+  'fix-S1.json': fixAfterReview,
+  'fix.json': fixAfterReview,
+});
+write('review-fix', 'mock-codex', {
+  'implement-S1.json': implementNote,
+  'implement.json': implementNote,
+  'fix-S1.json': fixAfterReview,
+  'fix.json': fixAfterReview,
+});
+write('review-fix', 'mock-reviewer', { 'review.json': reviewRequestThenApprove });
+
+const planVerifyMarker = plan1({
+  verify: ['node scripts/check-marker.mjs'],
+});
+write('verify-fix', 'mock-claude', {
+  'plan.json': planVerifyMarker,
+  'implement-S1.json': implementMissingMarker,
+  'implement.json': implementMissingMarker,
+  'integrate_fix.json': integrateFixOk,
+});
+write('verify-fix', 'mock-codex', {
+  'implement-S1.json': implementMissingMarker,
+  'implement.json': implementMissingMarker,
+  'integrate_fix.json': integrateFixOk,
+});
+write('verify-fix', 'mock-reviewer', { 'review.json': reviewApprove });
+
+write('conflict', 'mock-claude', {
+  'plan.json': planConflict,
+  'implement-S1.json': implementShared,
+  'implement-S2.json': implementShared,
+  'implement.json': implementShared,
+  'fix.json': implementFixShared,
+  'fix-S1.json': implementFixShared,
+  'fix-S2.json': implementFixShared,
+});
+write('conflict', 'mock-codex', {
+  'implement-S1.json': implementShared,
+  'implement-S2.json': implementShared,
+  'implement.json': implementShared,
+  'fix.json': implementFixShared,
+  'fix-S1.json': implementFixShared,
+  'fix-S2.json': implementFixShared,
+});
+write('conflict', 'mock-reviewer', { 'review.json': reviewApprove });
+
+write('hang', 'mock-claude', {
+  'plan.json': plan1(),
+  'implement-S1.json': implementHang,
+  'implement.json': implementHang,
+});
+write('hang', 'mock-codex', {
+  'implement-S1.json': implementNote,
+  'implement.json': implementNote,
+});
+write('hang', 'mock-reviewer', { 'review.json': reviewApprove });
+
+write('crash', 'mock-claude', {
+  'plan.json': plan1(),
+  'implement-S1.json': implementCrashThenOk,
+  'implement.json': implementCrashThenOk,
+});
+write('crash', 'mock-codex', {
+  'implement-S1.json': implementCrashThenOk,
+  'implement.json': implementCrashThenOk,
+});
+write('crash', 'mock-reviewer', { 'review.json': reviewApprove });
+
+write('bad-schema', 'mock-claude', {
+  'plan.json': plan1(),
+  'implement-S1.json': implementBadTwice,
+  'implement.json': implementBadTwice,
+});
+write('bad-schema', 'mock-codex', {
+  'implement-S1.json': implementBadTwice,
+  'implement.json': implementBadTwice,
+});
+write('bad-schema', 'mock-reviewer', { 'review.json': reviewApprove });
+
+write('restart', 'mock-claude', {
+  'plan.json': plan1(),
+  'implement-S1.json': implementSlow,
+  'implement.json': implementSlow,
+});
+write('restart', 'mock-codex', {
+  'implement-S1.json': implementSlow,
+  'implement.json': implementSlow,
+});
+write('restart', 'mock-reviewer', { 'review.json': reviewApprove });
+
+write('budget', 'mock-claude', {
+  'plan.json': plan1(),
+  'implement-S1.json': implementNoteExpensive,
+  'implement.json': implementNoteExpensive,
+});
+write('budget', 'mock-codex', {
+  'implement-S1.json': implementNoteExpensive,
+  'implement.json': implementNoteExpensive,
+});
+write('budget', 'mock-reviewer', { 'review.json': reviewApprove });
+
+console.log('scenarios written under', root);

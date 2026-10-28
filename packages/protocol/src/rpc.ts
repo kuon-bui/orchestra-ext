@@ -180,7 +180,7 @@ export type RpcMethods = {
   };
   'task.get': { params: { taskId: string }; result: TaskDetail };
   'task.pause': { params: { taskId: string }; result: null };
-  'task.resume': { params: { taskId: string }; result: null };
+  'task.resume': { params: { taskId: string; budget?: TaskBudget }; result: null };
   'task.cancel': { params: { taskId: string }; result: null };
   'plan.update': {
     params: { taskId: string; baseVersion: number; body: PlanV1 };

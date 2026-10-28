@@ -1,0 +1,23 @@
+{
+  "prompts": [
+    [
+      {
+        "writeFile": {
+          "path": "src/note.txt",
+          "content": "note\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Wrote note without marker.",
+          "changedFiles": [
+            "src/note.txt"
+          ],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

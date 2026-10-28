@@ -385,6 +385,8 @@ describe('scenario loading', () => {
     const unset = RawClient.spawnWithoutScenario();
     clients.push(unset);
     expect((await unset.exited).code).toBe(2);
-    expect(unset.stderrJson()[0]?.error).toMatch(/ORCHESTRA_MOCK_SCENARIO is not set/);
+    expect(unset.stderrJson()[0]?.error).toMatch(
+      /ORCHESTRA_MOCK_SCENARIO or ORCHESTRA_MOCK_SCENARIO_DIR is required/,
+    );
   });
 });

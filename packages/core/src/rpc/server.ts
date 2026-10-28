@@ -409,7 +409,10 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
 
       case 'task.resume': {
         if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
-        await taskService.resumeTask(String(params['taskId']), { reason: 'user resume' });
+        await taskService.resumeTask(String(params['taskId']), {
+          reason: 'user resume',
+          budget: params['budget'] as TaskBudget | undefined,
+        });
         return null;
       }
 

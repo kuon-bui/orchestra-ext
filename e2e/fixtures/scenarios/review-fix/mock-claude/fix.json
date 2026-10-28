@@ -1,0 +1,23 @@
+{
+  "prompts": [
+    [
+      {
+        "writeFile": {
+          "path": "src/note.txt",
+          "content": "note\nfooter\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Added footer.",
+          "changedFiles": [
+            "src/note.txt"
+          ],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

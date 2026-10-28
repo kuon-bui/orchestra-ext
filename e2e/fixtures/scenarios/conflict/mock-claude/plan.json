@@ -1,0 +1,40 @@
+{
+  "prompts": [
+    [
+      {
+        "result": {
+          "summary": "Two subtasks touch the same file.",
+          "subtasks": [
+            {
+              "key": "S1",
+              "title": "Write shared A",
+              "description": "Write shared.txt as A.",
+              "paths": [
+                "shared.txt"
+              ],
+              "acceptance": [
+                "shared.txt exists"
+              ],
+              "dependsOn": []
+            },
+            {
+              "key": "S2",
+              "title": "Write shared B",
+              "description": "Write shared.txt as B.",
+              "paths": [
+                "shared.txt"
+              ],
+              "acceptance": [
+                "shared.txt exists"
+              ],
+              "dependsOn": []
+            }
+          ],
+          "verify": [
+            "node --test"
+          ]
+        }
+      }
+    ]
+  ]
+}

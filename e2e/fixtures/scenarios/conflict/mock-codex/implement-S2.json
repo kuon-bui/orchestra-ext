@@ -1,0 +1,26 @@
+{
+  "prompts": [
+    [
+      {
+        "sleep": 200
+      },
+      {
+        "writeFile": {
+          "path": "shared.txt",
+          "content": "written by {{subtaskKey}}\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Wrote shared.txt",
+          "changedFiles": [
+            "shared.txt"
+          ],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

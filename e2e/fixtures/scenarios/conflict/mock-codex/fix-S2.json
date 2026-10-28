@@ -1,0 +1,23 @@
+{
+  "prompts": [
+    [
+      {
+        "writeFile": {
+          "path": "shared.txt",
+          "content": "merged by {{subtaskKey}}\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Resolved shared.txt conflict.",
+          "changedFiles": [
+            "shared.txt"
+          ],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

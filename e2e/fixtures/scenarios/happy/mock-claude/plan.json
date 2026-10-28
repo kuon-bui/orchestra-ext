@@ -1,0 +1,68 @@
+{
+  "prompts": [
+    [
+      {
+        "say": "Planning three subtasks.",
+        "channel": "thought"
+      },
+      {
+        "result": {
+          "summary": "Add multiply and divide helpers, then document them.",
+          "assumptions": [
+            "sample-repo has node --test"
+          ],
+          "subtasks": [
+            {
+              "key": "S1",
+              "title": "Add multiply helper",
+              "description": "Create src/multiply.js exporting multiply(a,b).",
+              "paths": [
+                "src/multiply.js"
+              ],
+              "acceptance": [
+                "src/multiply.js exports multiply"
+              ],
+              "dependsOn": [],
+              "size": "S"
+            },
+            {
+              "key": "S2",
+              "title": "Add divide helper",
+              "description": "Create src/divide.js exporting divide(a,b).",
+              "paths": [
+                "src/divide.js"
+              ],
+              "acceptance": [
+                "src/divide.js exports divide"
+              ],
+              "dependsOn": [],
+              "size": "S"
+            },
+            {
+              "key": "S3",
+              "title": "Document helpers",
+              "description": "Create docs/helpers.md describing multiply and divide.",
+              "paths": [
+                "docs/helpers.md"
+              ],
+              "acceptance": [
+                "docs/helpers.md exists"
+              ],
+              "dependsOn": [
+                "S1",
+                "S2"
+              ],
+              "size": "S"
+            }
+          ],
+          "verify": [
+            "node --test"
+          ]
+        }
+      },
+      {
+        "say": "Plan ready."
+      }
+    ]
+  ]
+}

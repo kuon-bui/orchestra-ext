@@ -1,0 +1,12 @@
+{
+  "prompts": [
+    [
+      {
+        "say": "Working..."
+      },
+      {
+        "hang": true
+      }
+    ]
+  ]
+}

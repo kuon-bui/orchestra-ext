@@ -1,0 +1,26 @@
+{
+  "prompts": [
+    [
+      {
+        "sleep": 800
+      },
+      {
+        "writeFile": {
+          "path": "src/note.txt",
+          "content": "after-restart\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Finished after delay.",
+          "changedFiles": [
+            "src/note.txt"
+          ],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

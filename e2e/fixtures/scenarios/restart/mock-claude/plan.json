@@ -1,0 +1,29 @@
+{
+  "prompts": [
+    [
+      {
+        "result": {
+          "summary": "One subtask.",
+          "subtasks": [
+            {
+              "key": "S1",
+              "title": "Add note",
+              "description": "Write src/note.txt.",
+              "paths": [
+                "src/note.txt"
+              ],
+              "acceptance": [
+                "src/note.txt exists"
+              ],
+              "dependsOn": [],
+              "size": "S"
+            }
+          ],
+          "verify": [
+            "node --test"
+          ]
+        }
+      }
+    ]
+  ]
+}

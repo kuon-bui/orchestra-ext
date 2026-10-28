@@ -1,0 +1,38 @@
+{
+  "prompts": [
+    [
+      {
+        "say": "Crashing {{subtaskKey}}"
+      },
+      {
+        "writeFile": {
+          "path": "src/{{subtaskKey}}-partial.txt",
+          "content": "partial\n",
+          "via": "direct"
+        }
+      },
+      {
+        "exit": 3
+      }
+    ],
+    [
+      {
+        "writeFile": {
+          "path": "src/note.txt",
+          "content": "recovered\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Recovered after crash.",
+          "changedFiles": [
+            "src/note.txt"
+          ],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}
