@@ -1,0 +1,185 @@
+import type { CoreEvent, PlanV1, TaskDetail } from '@orchestra/protocol';
+import { describe, expect, it } from 'vitest';
+import {
+  formatDecisionPrompt,
+  renderCoreEvent,
+  renderDiffStat,
+  renderEvent,
+  renderPlanTable,
+  renderReviewSummary,
+  singleLine,
+} from './render.ts';
+
+const event = (type: CoreEvent['type'], payload: unknown, taskId: string | null = 't'): CoreEvent => ({
+  seq: 1,
+  taskId,
+  runId: 'r',
+  type,
+  ts: 0,
+  payload,
+});
+
+describe('renderCoreEvent', () => {
+  it('renders agent output as one-liners', () => {
+    expect(renderCoreEvent(event('run.output', { kind: 'message', channel: 'answer', text: 'a\nb' }))).toBe(
+      'agent: a b',
+    );
+    expect(renderCoreEvent(event('run.output', { kind: 'terminal', command: 'npm test', exitCode: 1 }))).toBe(
+      'terminal $ npm test (exit 1)',
+    );
+    expect(
+      renderCoreEvent(event('run.output', { kind: 'done', stopReason: 'end_turn', finalText: '' })),
+    ).toBe('done: end_turn');
+  });
+
+  it('shows why a run ended badly', () => {
+    expect(
+      renderCoreEvent(
+        event('run.ended', { state: 'timed_out', error: { kind: 'timeout', message: 'idle' } }),
+      ),
+    ).toBe('run ended: timed_out - timeout: idle');
+  });
+
+  it('renders task and subtask state changes', () => {
+    expect(renderCoreEvent(event('task.state_changed', { from: 'draft', to: 'planning' }))).toBe(
+      'task draft -> planning',
+    );
+    expect(
+      renderCoreEvent(event('subtask.state_changed', { key: 'S1', from: 'ready', to: 'in_progress' })),
+    ).toBe('subtask S1: ready -> in_progress');
+  });
+
+  it('renders plan and permission events', () => {
+    expect(renderCoreEvent(event('plan.proposed', { version: 1 }))).toBe('plan proposed v1');
+    expect(
+      renderCoreEvent(
+        event('permission.requested', { requestId: 'p1', tool: 'terminal', detail: { command: 'ls' } }),
+      ),
+    ).toContain('permission requested: terminal');
+  });
+
+  it('skips unknown event types', () => {
+    expect(renderCoreEvent(event('ui.reveal_requested', {}))).toBeUndefined();
+  });
+});
+
+describe('renderEvent', () => {
+  it('returns zero or one line', () => {
+    expect(renderEvent(event('ui.reveal_requested', {}))).toEqual([]);
+    expect(renderEvent(event('task.created', {}, 'abc'))).toEqual(['task created abc']);
+  });
+});
+
+describe('renderPlanTable', () => {
+  it('formats a plan as a compact table', () => {
+    const plan: PlanV1 = {
+      summary: 'Add greeting',
+      subtasks: [
+        {
+          key: 'S1',
+          title: 'Create greeting module',
+          description: 'd',
+          paths: ['src/a.txt'],
+          acceptance: ['exists'],
+          dependsOn: [],
+        },
+        {
+          key: 'S2',
+          title: 'Document it',
+          description: 'd',
+          paths: ['docs/a.md'],
+          acceptance: ['exists'],
+          dependsOn: ['S1'],
+        },
+      ],
+      verify: ['node --version'],
+    };
+    expect(renderPlanTable(plan)).toMatchInlineSnapshot(`
+      [
+        "plan: Add greeting",
+        "key  title                         deps",
+        "S1   Create greeting module       -",
+        "S2   Document it                  S1",
+        "verify: node --version",
+      ]
+    `);
+  });
+});
+
+describe('renderDiffStat / renderReviewSummary', () => {
+  it('renders diff entries', () => {
+    expect(
+      renderDiffStat([
+        { path: 'src/a.txt', status: 'added', leftRef: 'a', rightRef: 'b' },
+        { path: 'docs/b.md', status: 'modified', leftRef: 'a', rightRef: 'b' },
+      ]),
+    ).toEqual(['diff: 2 file(s)', '  added     src/a.txt', '  modified  docs/b.md']);
+  });
+
+  it('renders review summary from task detail', () => {
+    const detail = {
+      task: {
+        id: 't',
+        title: 'T',
+        description: 'D',
+        state: 'awaiting_user_review',
+        mode: 'auto',
+        baseCommit: 'c',
+        integrationBranch: 'orchestra/t',
+        createdAt: 0,
+        updatedAt: 0,
+        integration: { verifyBlocked: 'untrusted_verify' },
+      },
+      plans: [],
+      subtasks: [
+        {
+          id: 'st1',
+          taskId: 't',
+          planId: 'p',
+          key: 'S1',
+          title: 'One',
+          spec: { description: 'd', paths: [], acceptance: [] },
+          dependsOn: [],
+          state: 'merged',
+          reviewRound: 0,
+        },
+      ],
+      runs: [],
+      reviews: [
+        {
+          id: 'r1',
+          subtaskId: 'st1',
+          runId: 'run1',
+          round: 1,
+          verdict: 'approve',
+          body: {
+            verdict: 'approve',
+            summary: 'Looks good',
+            issues: [],
+            acceptanceCheck: [],
+          },
+        },
+      ],
+    } satisfies TaskDetail;
+    expect(renderReviewSummary(detail)).toEqual([
+      'subtasks:',
+      '  S1 [merged] One',
+      'reviews:',
+      '  S1 round 1: approve — Looks good',
+      'integration: verify blocked (untrusted_verify)',
+    ]);
+  });
+});
+
+describe('formatDecisionPrompt', () => {
+  it('defaults to keep_branch', () => {
+    expect(formatDecisionPrompt()).toContain('default keep_branch');
+  });
+});
+
+describe('singleLine', () => {
+  it('strips terminal escape sequences and truncates', () => {
+    expect(singleLine('x\u001b[31mred\u001b[0m')).not.toContain('\u001b');
+    expect(singleLine('y'.repeat(500), 10)).toBe(`${'y'.repeat(10)}…`);
+  });
+});

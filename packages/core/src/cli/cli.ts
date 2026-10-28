@@ -1,12 +1,22 @@
 import { CORE_VERSION, PROTOCOL_VERSION } from '../index.ts';
 import { runServe } from '../rpc/serve.ts';
+import { runAgents } from './agents.ts';
+import { runCancel } from './cancel.ts';
+import { runDecide } from './decide.ts';
 import type { CliIo } from './io.ts';
+import { runRun } from './run.ts';
 import { runOnce } from './run-once.ts';
+import { runStatus } from './status.ts';
 import { runTrust } from './trust.ts';
 
 const USAGE = `Usage: orchestra <command> [options]
 
 Commands:
+  run        Create a task and follow it to completion
+  status     Show task status or list recent tasks
+  decide     Apply a final review decision
+  cancel     Cancel a task
+  agents     List agents and health
   run-once   Run one agent turn in a fresh worktree and commit the result
   serve      Start the background core server for a repository
   trust      Approve or list trusted repo agents
@@ -19,6 +29,16 @@ Run "orchestra <command> --help" for details.
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
   const [command, ...rest] = argv;
   switch (command) {
+    case 'run':
+      return runRun(rest, io);
+    case 'status':
+      return runStatus(rest, io);
+    case 'decide':
+      return runDecide(rest, io);
+    case 'cancel':
+      return runCancel(rest, io);
+    case 'agents':
+      return runAgents(rest, io);
     case 'run-once':
       return runOnce(rest, io);
     case 'serve':

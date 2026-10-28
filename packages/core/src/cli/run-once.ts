@@ -18,7 +18,7 @@ import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import type { CliIo } from './io.ts';
 import { createTerminalAsker } from './permission-asker.ts';
-import { renderCoreEvent } from './render-event.ts';
+import { renderCoreEvent } from './render.ts';
 
 export const RUN_ONCE_USAGE = `Usage: orchestra run-once --repo <path> --agent <id> --prompt <text> [options]
 

@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import type { PermissionOption } from '@orchestra/protocol';
 import type { Asker } from '../policy/permission-broker.ts';
-import { singleLine } from './render-event.ts';
+import { singleLine } from './render.ts';
 
 export type TerminalAskerOptions = {
   input: Readable & { isTTY?: boolean };
