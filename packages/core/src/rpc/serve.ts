@@ -15,6 +15,7 @@ import { createLogger } from '../util/log.ts';
 import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { CoreAlreadyRunningError, acquireCoreLock, releaseCoreLock } from './lock.ts';
+import { purgeOldTasks, recover } from '../orchestrator/recovery.ts';
 import { createRpcServer } from './server.ts';
 
 export const SERVE_USAGE = `Usage: orchestra serve --repo <path> [options]
@@ -95,7 +96,22 @@ export async function runServe(argv: string[], io: CliIo): Promise<number> {
     logger,
   });
 
-  // Recovery hook (Task 21 will expand this)
+  const config = configService.get().config;
+  await recover({
+    store,
+    workspace,
+    repoPath,
+    logger,
+    startPlanning: (taskId) => engine.startTask(taskId),
+    startIntegration: (taskId) => engine.integrate(taskId),
+    tickTask: (taskId) => engine.scheduler.tick(taskId),
+  });
+  await purgeOldTasks({
+    store,
+    repoPath,
+    retentionDays: config.retentionDays ?? 30,
+  });
+
   engine.start();
 
   const token = randomBytes(32).toString('hex');

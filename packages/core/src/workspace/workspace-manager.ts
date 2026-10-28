@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { GitCli, GitError } from './git.ts';
@@ -151,6 +151,111 @@ export class WorkspaceManager {
   async deleteBranch(name: string): Promise<void> {
     // -D: subtask branches are merged into the integration branch, not into the main repo's HEAD.
     await this.git.run(['branch', '-D', name]);
+  }
+
+  async currentBranch(): Promise<string> {
+    return this.git.text(['branch', '--show-current']);
+  }
+
+  async listBranches(pattern = 'refs/heads/**'): Promise<string[]> {
+    const raw = await this.git.text(['for-each-ref', '--format=%(refname:short)', pattern], {
+      allowFail: true,
+    });
+    return raw
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+  }
+
+  async deleteTaskBranches(
+    taskId: string,
+    options: { keepBranches?: boolean; keepIntegration?: boolean; branchPrefix?: string } = {},
+  ): Promise<void> {
+    assertSegment('taskId', taskId);
+    const prefix = options.branchPrefix ?? 'orchestra/';
+    const subtaskPrefix = `${prefix}${taskId}-`;
+    const integrationBranch = `${prefix}${taskId}`;
+
+    if (!options.keepBranches) {
+      const branches = await this.listBranches(`refs/heads/${subtaskPrefix}*`);
+      for (const branch of branches) {
+        try {
+          await this.deleteBranch(branch);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (!options.keepIntegration && !options.keepBranches) {
+      if (await this.branchExists(integrationBranch)) {
+        try {
+          await this.deleteBranch(integrationBranch);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  async removeTaskWorktrees(taskId: string): Promise<void> {
+    assertSegment('taskId', taskId);
+    const taskDir = path.resolve(this.dataDir, 'worktrees', taskId);
+    if (!existsSync(taskDir)) return;
+    try {
+      const entries = readdirSync(taskDir);
+      for (const entry of entries) {
+        const wt = path.join(taskDir, entry);
+        try {
+          await this.removeWorktree(wt, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+    await this.pruneWorktrees();
+    try {
+      if (existsSync(taskDir)) {
+        rmSync(taskDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async cleanWorktreeToCommit(worktree: string, commit: string, stashRef?: string): Promise<void> {
+    if (stashRef) {
+      try {
+        await this.saveUncommitted(worktree, stashRef, 'stash dirty worktree before retry/reassign');
+      } catch {
+        // ignore
+      }
+    }
+    await this.git.run(['reset', '--hard', commit], { cwd: worktree });
+    await this.git.run(['clean', '-ffd'], { cwd: worktree });
+  }
+
+  async mergeIntegrationBranch(
+    integrationBranch: string,
+    targetBranch: string,
+    message: string,
+  ): Promise<string> {
+    const current = await this.currentBranch();
+    if (current !== targetBranch) {
+      await this.git.run(['checkout', targetBranch]);
+    }
+    await this.git.run([
+      ...IDENTITY_ARGS,
+      ...this.hookArgs(),
+      'merge',
+      '--no-ff',
+      '-m',
+      message,
+      integrationBranch,
+    ]);
+    return this.git.text(['rev-parse', 'HEAD']);
   }
 
   /** Where `createWorktree` puts the worktree of `key` of a task. */

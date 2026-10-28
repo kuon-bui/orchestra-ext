@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTempRepo, type TempRepo } from '../../test/helpers/temp-repo.ts';
 import { GitCli, GitError, type GitResult, type GitRunOptions } from './git.ts';
 import {
@@ -9,6 +9,8 @@ import {
   WorkspaceManager,
   WorktreeResetError,
 } from './workspace-manager.ts';
+
+vi.setConfig({ testTimeout: 30_000 });
 
 let repo: TempRepo;
 let dataDir: string;

@@ -53,3 +53,6 @@ export type { IntegratorOptions } from './integrator.ts';
 export { createVerifyRunner, shellFor, verifyEnv } from './verify-runner.ts';
 export type { RunVerifyCommand, VerifyCommandInput, VerifyCommandResult } from './verify-runner.ts';
 export { MERGE_CONFLICT_PROMPT } from './prompts.ts';
+export { purgeOldTasks, recover } from './recovery.ts';
+export type { PurgeOptions, RecoveryOptions } from './recovery.ts';
+

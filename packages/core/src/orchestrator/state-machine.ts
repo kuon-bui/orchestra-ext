@@ -48,7 +48,8 @@ export const SUBTASK_TRANSITIONS: Record<SubtaskState, SubtaskState[]> = {
   merged: [],
   skipped: [],
   cancelled: [],
-  failed: [],
+  // User retry (`subtask.retry`): blocked|failed -> ready (spec §13); or user skip (`subtask.skip`)
+  failed: ['ready', 'skipped'],
 };
 
 export const canTransitionTask = (from: TaskState, to: TaskState): boolean =>

@@ -1,7 +1,7 @@
 import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
-import type { ConfigV1, PlanV1, TaskRecord } from '@orchestra/protocol';
+import type { ConfigV1, PlanRecord, PlanV1, TaskRecord } from '@orchestra/protocol';
 import type { AgentRegistry } from '../agents/registry.ts';
 import type { Logger } from '../util/log.ts';
 import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
@@ -130,6 +130,137 @@ export class Planner {
       if (!isInvalidState || this.isPlanning(taskId)) throw e;
     }
     return taskService.getTask(taskId).task;
+  }
+
+  /** Amends an existing plan based on feedback from review request_changes. */
+  async amend(taskId: string, feedback: string): Promise<TaskRecord> {
+    const { taskService } = this.options;
+    const detail = taskService.getTask(taskId);
+    const task = detail.task;
+    const latestPlan = detail.plans.filter((p) => p.status === 'approved').at(-1);
+    if (!latestPlan) {
+      throw new OrchestraError(ErrorCodes.InvalidState, `task ${taskId} has no approved plan to amend`);
+    }
+
+    const agentId = task.plannerAgent ?? this.config().roles?.planner;
+    if (!agentId) throw new OrchestraError(ErrorCodes.InvalidState, 'no planner agent configured');
+    const agent = this.options.registry.config(agentId);
+    if (!agent || agent.untrusted) {
+      throw new OrchestraError(
+        ErrorCodes.InvalidState,
+        `planner agent '${agentId}' is unavailable or untrusted`,
+      );
+    }
+
+    const worktreeInput = {
+      taskId,
+      key: 'plan',
+      branch: `${this.config().git?.branchPrefix ?? 'orchestra/'}${taskId}-plan`,
+      startPoint: task.baseCommit,
+    };
+    let worktree: string | undefined;
+    let planned: Planned | undefined;
+    let lastErrors: string[] = [];
+    let attempts = 0;
+
+    try {
+      worktree = await this.options.workspace.createWorktree(worktreeInput);
+      let correction: string[] | undefined;
+      for (
+        let round = 0;
+        round < MAX_PLAN_ATTEMPTS && !planned && taskService.getTask(taskId).task.state === 'running';
+        round++
+      ) {
+        attempts++;
+        const attempt = await this.attemptAmend(
+          task,
+          latestPlan,
+          feedback,
+          agentId,
+          worktree,
+          round,
+          correction,
+        );
+        if (attempt.ok) planned = attempt;
+        else {
+          lastErrors = attempt.errors;
+          correction = attempt.answered ? attempt.errors : undefined;
+          this.options.logger?.warn('plan amend attempt failed', { taskId, round, errors: attempt.errors });
+        }
+      }
+    } catch (e) {
+      lastErrors = [`planner error: ${e instanceof Error ? e.message : String(e)}`];
+    } finally {
+      await this.cleanup(worktree, worktreeInput.branch);
+    }
+
+    if (taskService.getTask(taskId).task.state !== 'running') {
+      return taskService.getTask(taskId).task;
+    }
+    if (!planned) {
+      throw new OrchestraError(ErrorCodes.PlanInvalid, failureReason(attempts, lastErrors));
+    }
+
+    const saved = await taskService.savePlan(
+      taskId,
+      planned.plan,
+      agentId,
+      latestPlan.version,
+      planned.warnings,
+    );
+    await taskService.approvePlan(taskId, saved.version);
+    return taskService.getTask(taskId).task;
+  }
+
+  private async attemptAmend(
+    task: TaskRecord,
+    previousPlan: PlanRecord,
+    userFeedback: string,
+    agentId: string,
+    worktree: string,
+    round: number,
+    correction: string[] | undefined,
+  ): Promise<Attempt> {
+    const { runManager, contextBuilder } = this.options;
+    const config = this.config();
+    rmSync(path.join(worktree, RESULT_FILE), { force: true });
+    writeFileSync(
+      path.join(worktree, TASK_FILE),
+      contextBuilder.buildTaskFile({
+        task,
+        plan: previousPlan,
+        depSummaries: [],
+        runKind: 'plan',
+        round,
+      }),
+    );
+    const prompt = [
+      buildPrompt('plan'),
+      `The user requested changes on the previous plan with the following feedback:\n${userFeedback}\n\nProduce an updated plan adhering to orchestra/plan.v1. Retain the existing subtasks (especially those already completed or in progress) and add new subtasks or dependencies necessary to address the feedback.`,
+      ...(correction ? [buildCorrectionPrompt(correction, 'plan.v1')] : []),
+    ];
+    const { done } = runManager.start({
+      taskId: task.id,
+      kind: 'plan',
+      agentId,
+      cwd: worktree,
+      mode: 'read_only',
+      prompt: prompt.join('\n\n'),
+      timeouts: runTimeouts(config),
+    });
+    const outcome = await done;
+    if (this.options.guard && !(await this.options.guard(task.id))) {
+      return { ok: false, errors: ['stopped by the guard after the planner run'], answered: false };
+    }
+    if (outcome.state !== 'succeeded') {
+      const why = outcome.error?.message ?? outcome.stopReason ?? 'no reason given';
+      return { ok: false, errors: [`the planner run ${outcome.state}: ${why}`], answered: false };
+    }
+    const extracted = extractResult(worktree, outcome.finalText, 'plan.v1');
+    if (!extracted.ok) return { ok: false, errors: extracted.errors, answered: true };
+    const { errors, warnings } = validatePlanSemantics(extracted.value);
+    if (errors.length > 0) return { ok: false, errors, answered: true };
+    return { ok: true, plan: extracted.value, warnings };
   }
 
   /** One planner run followed by extraction and validation of what it produced. */

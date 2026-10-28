@@ -47,6 +47,8 @@ const ALLOWED_SUBTASK: [SubtaskState, SubtaskState][] = [
   ['approved', 'in_progress'],
   ['approved', 'blocked'],
   ['blocked', 'ready'],
+  ['failed', 'ready'],
+  ['failed', 'skipped'],
   ...NON_TERMINAL_SUBTASK.flatMap((s): [SubtaskState, SubtaskState][] => [
     [s, 'skipped'],
     [s, 'cancelled'],
@@ -90,8 +92,9 @@ describe('subtask transitions', () => {
     }
   });
 
-  it('has no way out of a terminal state and no self transitions', () => {
-    for (const s of TERMINAL_SUBTASK_STATES) expect(SUBTASK_TRANSITIONS[s]).toEqual([]);
+  it('has no way out of merged/skipped/cancelled, allows retry and skip from failed, and no self transitions', () => {
+    for (const s of ['merged', 'skipped', 'cancelled'] as const) expect(SUBTASK_TRANSITIONS[s]).toEqual([]);
+    expect(SUBTASK_TRANSITIONS.failed).toEqual(['ready', 'skipped']);
     for (const s of SUBTASK_STATES) expect(SUBTASK_TRANSITIONS[s]).not.toContain(s);
   });
 

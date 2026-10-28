@@ -1,0 +1,164 @@
+import { existsSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import type { TaskState } from '@orchestra/protocol';
+import type { Store } from '../store/index.ts';
+import { isAlive, killTree } from '../util/process-tree.ts';
+import { repoDataDir } from '../util/paths.ts';
+import type { Logger } from '../util/log.ts';
+import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
+
+const TERMINAL_TASK_STATES: readonly TaskState[] = ['completed', 'cancelled', 'failed'];
+
+export type RecoveryOptions = {
+  store: Store;
+  workspace: WorkspaceManager;
+  repoPath: string;
+  logger: Logger;
+  startPlanning?: (taskId: string) => Promise<void> | void;
+  startIntegration?: (taskId: string) => Promise<void> | void;
+  tickTask?: (taskId: string) => Promise<void> | void;
+};
+
+export type PurgeOptions = {
+  store: Store;
+  repoPath: string;
+  retentionDays?: number;
+  now?: number;
+};
+
+export async function recover(options: RecoveryOptions): Promise<void> {
+  const { store, workspace, logger, startPlanning, startIntegration, tickTask } = options;
+
+  // 1. Recover active runs across all tasks
+  const allActiveRuns = store.db.sqlite
+    .prepare("SELECT * FROM runs WHERE state IN ('queued', 'starting', 'running')")
+    .all() as Array<{ id: string; task_id: string; subtask_id: string | null; pid: number | null }>;
+
+  for (const r of allActiveRuns) {
+    logger.info('recovery: failing orphaned run', { runId: r.id, taskId: r.task_id });
+    store.runs.update(r.id, {
+      state: 'failed',
+      stopReason: 'core_restart',
+    });
+
+    if (r.pid !== null && isAlive(r.pid)) {
+      logger.info('recovery: killing orphaned run process', { runId: r.id, pid: r.pid });
+      await killTree(r.pid);
+    }
+
+    if (r.subtask_id) {
+      const subtask = store.subtasks.get(r.subtask_id);
+      if (subtask && subtask.state === 'in_progress') {
+        const worktree = workspace.worktreePath(r.task_id, subtask.key);
+        if (existsSync(worktree)) {
+          try {
+            await workspace.cleanWorktreeToCommit(
+              worktree,
+              'HEAD',
+              `refs/orchestra/stash/${r.id}`,
+            );
+          } catch (e) {
+            logger.warn('recovery: failed to clean subtask worktree', {
+              subtaskId: subtask.id,
+              error: String(e),
+            });
+          }
+        }
+        store.subtasks.update(subtask.id, { state: 'ready' });
+      }
+    }
+  }
+
+  // 2. Tasks in planning
+  const planningTasks = store.tasks.list({ state: 'planning' });
+  for (const task of planningTasks) {
+    const planWorktree = workspace.worktreePath(task.id, 'plan');
+    if (existsSync(planWorktree)) {
+      try {
+        await workspace.removeWorktree(planWorktree, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+    const branch = `orchestra/${task.id}-plan`;
+    if (await workspace.branchExists(branch)) {
+      try {
+        await workspace.deleteBranch(branch);
+      } catch {
+        // ignore
+      }
+    }
+    await startPlanning?.(task.id);
+  }
+
+  // 3. Tasks in integrating
+  const integratingTasks = store.tasks.list({ state: 'integrating' });
+  for (const task of integratingTasks) {
+    await startIntegration?.(task.id);
+  }
+
+  // 4. Tasks in running
+  const runningTasks = store.tasks.list({ state: 'running' });
+  for (const task of runningTasks) {
+    await tickTask?.(task.id);
+  }
+}
+
+export async function purgeOldTasks(options: PurgeOptions): Promise<number> {
+  const { store, repoPath, retentionDays = 30, now = Date.now() } = options;
+  if (retentionDays <= 0) return 0;
+
+  const cutoff = now - retentionDays * 24 * 60 * 60 * 1000;
+  const terminalTasks = store.tasks
+    .list()
+    .filter((t) => TERMINAL_TASK_STATES.includes(t.state) && t.updatedAt < cutoff);
+
+  if (terminalTasks.length === 0) return 0;
+
+  const dataDir = repoDataDir(repoPath);
+
+  for (const task of terminalTasks) {
+    // Delete transcripts
+    const runs = store.runs.listByTask(task.id);
+    for (const run of runs) {
+      const transcriptFile = path.join(dataDir, 'transcripts', `${run.id}.jsonl`);
+      if (existsSync(transcriptFile)) {
+        try {
+          rmSync(transcriptFile, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    // Delete logs
+    const taskLogDir = path.join(dataDir, 'logs', task.id);
+    if (existsSync(taskLogDir)) {
+      try {
+        rmSync(taskLogDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+
+    // Delete DB rows in transaction
+    store.db.transaction(() => {
+      store.db.sqlite
+        .prepare('DELETE FROM permission_requests WHERE run_id IN (SELECT id FROM runs WHERE task_id = ?)')
+        .run(task.id);
+      store.db.sqlite
+        .prepare('DELETE FROM reviews WHERE subtask_id IN (SELECT id FROM subtasks WHERE task_id = ?)')
+        .run(task.id);
+      store.db.sqlite
+        .prepare('DELETE FROM subtask_deps WHERE subtask_id IN (SELECT id FROM subtasks WHERE task_id = ?)')
+        .run(task.id);
+      store.db.sqlite.prepare('DELETE FROM subtasks WHERE task_id = ?').run(task.id);
+      store.db.sqlite.prepare('DELETE FROM runs WHERE task_id = ?').run(task.id);
+      store.db.sqlite.prepare('DELETE FROM plans WHERE task_id = ?').run(task.id);
+      store.db.sqlite.prepare('DELETE FROM events WHERE task_id = ?').run(task.id);
+      store.db.sqlite.prepare('DELETE FROM tasks WHERE id = ?').run(task.id);
+    });
+  }
+
+  return terminalTasks.length;
+}

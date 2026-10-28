@@ -424,10 +424,10 @@ export class TaskService {
       this.publisher.transact((append) => {
         const task = this.store.tasks.get(taskId);
         if (!task) throw notFound('task', taskId);
-        if (task.state !== 'awaiting_plan_approval') {
+        if (task.state !== 'awaiting_plan_approval' && task.state !== 'running') {
           throw new OrchestraError(
             ErrorCodes.InvalidState,
-            `task ${taskId} is ${task.state}, not awaiting_plan_approval`,
+            `task ${taskId} is ${task.state}, not awaiting_plan_approval or running`,
           );
         }
         const plan = this.store.plans.listByTask(taskId).find((p) => p.version === version);
@@ -452,9 +452,15 @@ export class TaskService {
           payload: { planId: plan.id, version, subtaskCount: plan.body.subtasks.length },
         });
 
-        const ids = new Map(plan.body.subtasks.map((s) => [s.key, newId()]));
+        const existingSubtasks = this.store.subtasks.listByTask(taskId);
+        const existingByKey = new Map(existingSubtasks.map((s) => [s.key, s]));
+
+        const ids = new Map(
+          plan.body.subtasks.map((s) => [s.key, existingByKey.get(s.key)?.id ?? newId()]),
+        );
         const idOf = (key: string) => ids.get(key) as string;
         for (const s of plan.body.subtasks) {
+          if (existingByKey.has(s.key)) continue;
           this.store.subtasks.insert({
             id: idOf(s.key),
             taskId,
@@ -470,14 +476,28 @@ export class TaskService {
           });
         }
         for (const s of plan.body.subtasks) {
-          for (const dep of new Set(s.dependsOn)) this.store.subtasks.addDependency(idOf(s.key), idOf(dep));
+          if (existingByKey.has(s.key)) continue;
+          for (const dep of new Set(s.dependsOn)) {
+            const depId = idOf(dep);
+            if (depId) this.store.subtasks.addDependency(idOf(s.key), depId);
+          }
         }
         for (const s of plan.body.subtasks) {
-          if (s.dependsOn.length > 0) continue;
-          const subtask = this.store.subtasks.get(idOf(s.key)) as SubtaskRecord;
-          this.applySubtaskTransition(append, subtask, 'ready', 'no dependencies');
+          if (existingByKey.has(s.key)) continue;
+          const subtaskId = idOf(s.key);
+          const deps = this.store.subtasks.get(subtaskId)?.dependsOn ?? [];
+          const allMerged = deps.every((depId) => {
+            const st = this.store.subtasks.get(depId)?.state;
+            return st === 'merged' || st === 'skipped';
+          });
+          if (allMerged) {
+            const subtask = this.store.subtasks.get(subtaskId) as SubtaskRecord;
+            this.applySubtaskTransition(append, subtask, 'ready', 'no dependencies or dependencies satisfied');
+          }
         }
-        this.applyTaskTransition(append, task, 'running', 'plan approved', { planVersion: version });
+        if (task.state === 'awaiting_plan_approval') {
+          this.applyTaskTransition(append, task, 'running', 'plan approved', { planVersion: version });
+        }
       }),
     );
   }

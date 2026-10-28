@@ -19,7 +19,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 /** A command line running a Node script written into the temp dir. */
@@ -113,6 +113,7 @@ describe('verify runner', () => {
     const until = Date.now() + 5000;
     while (isAlive(pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
     expect(isAlive(pid)).toBe(false);
+    await new Promise((r) => setTimeout(r, 300));
   });
 
   it('kills the command when the signal aborts', async () => {

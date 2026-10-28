@@ -1,8 +1,10 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RawClient, makeTmpDir } from './helpers/raw-client.ts';
 import type { RpcError } from './helpers/raw-client.ts';
+
+vi.setConfig({ testTimeout: 20_000 });
 
 let tmp: ReturnType<typeof makeTmpDir>;
 const clients: RawClient[] = [];

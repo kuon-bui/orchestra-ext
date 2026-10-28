@@ -19,7 +19,13 @@ export function isAlive(pid: number): boolean {
 export function killTree(pid: number, platform: NodeJS.Platform = process.platform): Promise<void> {
   if (platform === 'win32') {
     return new Promise((resolve) => {
-      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve());
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, async () => {
+        let attempts = 0;
+        while (isAlive(pid) && attempts++ < 30) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        resolve();
+      });
     });
   }
   try {

@@ -1,5 +1,6 @@
+import { existsSync } from 'node:fs';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
-import type { ConfigV1, CoreEvent, SubtaskState, TaskState } from '@orchestra/protocol';
+import type { ConfigV1, CoreEvent, ReviewDecision, SubtaskState, TaskState } from '@orchestra/protocol';
 import { createConfiguredRegistry } from '../agents/from-config.ts';
 import type { AgentRegistry, AgentRegistryOptions } from '../agents/registry.ts';
 import type { LoadedConfig } from '../config/load.ts';
@@ -13,6 +14,7 @@ import type { TranscriptWriter } from '../store/transcript.ts';
 import { systemClock } from '../util/clock.ts';
 import type { Clock } from '../util/clock.ts';
 import type { EventBus, EventListener } from '../util/event-bus.ts';
+import { newId } from '../util/ids.ts';
 import type { Logger } from '../util/log.ts';
 import type { StatusSnapshot, WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { createBudgetTracker } from '../policy/budget-tracker.ts';
@@ -494,6 +496,13 @@ export class Engine {
       this.snapshots.delete(taskId);
       this.forgetSubtasks(taskId);
       if (to === 'cancelled' || to === 'failed') this.track(this.cancelActiveRuns(taskId));
+      const config = this.options.configService.get().config;
+      this.track(
+        this.cleanupTask(taskId, {
+          keepBranches: config.git?.keepBranches ?? true,
+          keepIntegration: to === 'completed',
+        }),
+      );
       return;
     }
     if (from !== 'paused') return;
@@ -501,6 +510,166 @@ export class Engine {
     if (to === 'planning') this.startTask(taskId);
     if (to === 'running') this.resume(taskId);
     if (to === 'integrating') this.integrate(taskId);
+  }
+
+  private async cleanupTask(
+    taskId: string,
+    options: { keepBranches?: boolean; keepIntegration?: boolean } = {},
+  ): Promise<void> {
+    try {
+      await this.options.workspace.removeTaskWorktrees(taskId);
+      await this.options.workspace.deleteTaskBranches(taskId, options);
+    } catch (e) {
+      this.logger.warn('engine: cleanup failed for task', { taskId, error: String(e) });
+    }
+  }
+
+  async cancelTask(taskId: string): Promise<void> {
+    await this.taskService.transitionTask(taskId, 'cancelled', 'user cancel');
+  }
+
+  async retrySubtask(subtaskId: string, agentId?: string): Promise<{ runId: string }> {
+    const subtask = this.store.subtasks.get(subtaskId);
+    if (!subtask) throw new OrchestraError(ErrorCodes.NotFound, `subtask ${subtaskId} not found`);
+    if (subtask.state !== 'blocked' && subtask.state !== 'failed') {
+      throw new OrchestraError(
+        ErrorCodes.InvalidState,
+        `subtask ${subtaskId} is ${subtask.state}; only a blocked or failed subtask can be retried`,
+      );
+    }
+    const { taskId } = subtask;
+    const task = this.store.tasks.get(taskId);
+    if (!task) throw new OrchestraError(ErrorCodes.NotFound, `task ${taskId} not found`);
+
+    const worktree = this.options.workspace.worktreePath(taskId, subtask.key);
+    if (existsSync(worktree)) {
+      const commit = subtask.headCommit ?? subtask.baseCommit ?? task.baseCommit;
+      await this.options.workspace.cleanWorktreeToCommit(
+        worktree,
+        commit,
+        `refs/orchestra/stash/retry-${subtaskId}-${Date.now()}`,
+      );
+    }
+
+    if (agentId) {
+      await this.taskService.updateSubtask(subtaskId, { assignedAgent: agentId });
+    }
+
+    this.excluded.delete(subtaskId);
+    this.timeoutReassigned.delete(subtaskId);
+    this.conflictRounds.delete(subtaskId);
+    this.registry.expireHealth();
+
+    await this.taskService.transitionSubtask(subtaskId, 'ready', 'user retry');
+    this.track(
+      this.registry
+        .refreshHealth()
+        .catch((e: unknown) => this.logger.warn('engine: health refresh failed', { error: String(e) }))
+        .finally(() => this.tick(taskId)),
+    );
+
+    return { runId: newId() };
+  }
+
+  async reassignSubtask(subtaskId: string, agentId: string): Promise<void> {
+    const subtask = this.store.subtasks.get(subtaskId);
+    if (!subtask) throw new OrchestraError(ErrorCodes.NotFound, `subtask ${subtaskId} not found`);
+    const { taskId } = subtask;
+    const task = this.store.tasks.get(taskId);
+
+    if (subtask.state === 'blocked') {
+      const worktree = this.options.workspace.worktreePath(taskId, subtask.key);
+      if (existsSync(worktree) && task) {
+        const commit = subtask.headCommit ?? subtask.baseCommit ?? task.baseCommit;
+        await this.options.workspace.cleanWorktreeToCommit(
+          worktree,
+          commit,
+          `refs/orchestra/stash/reassign-${subtaskId}-${Date.now()}`,
+        );
+      }
+      this.excluded.delete(subtaskId);
+      this.timeoutReassigned.delete(subtaskId);
+      this.conflictRounds.delete(subtaskId);
+      this.registry.expireHealth();
+
+      await this.taskService.updateSubtask(subtaskId, { assignedAgent: agentId });
+      await this.taskService.transitionSubtask(subtaskId, 'ready', `reassigned to ${agentId}`);
+      this.track(
+        this.registry
+          .refreshHealth()
+          .catch((e: unknown) => this.logger.warn('engine: health refresh failed', { error: String(e) }))
+          .finally(() => this.tick(taskId)),
+      );
+    } else {
+      await this.taskService.updateSubtask(subtaskId, { assignedAgent: agentId });
+    }
+  }
+
+  async skipSubtask(subtaskId: string, reason: string): Promise<void> {
+    const subtask = this.store.subtasks.get(subtaskId);
+    if (!subtask) throw new OrchestraError(ErrorCodes.NotFound, `subtask ${subtaskId} not found`);
+    await this.taskService.transitionSubtask(subtaskId, 'skipped', reason);
+  }
+
+  async decideReview(input: {
+    taskId: string;
+    decision: ReviewDecision;
+    feedback?: string;
+    targetBranch?: string;
+  }): Promise<void> {
+    const { taskId, decision, feedback, targetBranch } = input;
+    const task = this.store.tasks.get(taskId);
+    if (!task) throw new OrchestraError(ErrorCodes.NotFound, `task ${taskId} not found`);
+    if (task.state !== 'awaiting_user_review') {
+      throw new OrchestraError(
+        ErrorCodes.InvalidState,
+        `task ${taskId} is ${task.state}, not awaiting_user_review`,
+      );
+    }
+
+    switch (decision) {
+      case 'keep_branch': {
+        await this.taskService.transitionTask(taskId, 'completed', 'review approved (keep_branch)');
+        break;
+      }
+      case 'merge': {
+        const snapshot = await this.options.workspace.statusSnapshot();
+        if (snapshot.status !== '') {
+          throw new OrchestraError(
+            ErrorCodes.InvalidState,
+            'Main repository working tree is dirty; commit or stash changes before merging',
+          );
+        }
+        const target = targetBranch ?? (await this.options.workspace.currentBranch());
+        await this.options.workspace.mergeIntegrationBranch(
+          task.integrationBranch,
+          target,
+          `[orchestra] merge task ${task.id}: ${task.title}`,
+        );
+        await this.taskService.transitionTask(taskId, 'completed', `merged into ${target}`);
+        break;
+      }
+      case 'reject': {
+        await this.taskService.transitionTask(taskId, 'cancelled', 'review rejected');
+        break;
+      }
+      case 'request_changes': {
+        await this.taskService.transitionTask(
+          taskId,
+          'running',
+          `changes requested${feedback ? `: ${feedback}` : ''}`,
+        );
+        this.track(
+          this.planner
+            .amend(taskId, feedback ?? '')
+            .catch((error: unknown) =>
+              this.logger.error('engine: plan amendment failed', { taskId, error: String(error) }),
+            )
+            .finally(() => this.tick(taskId)),
+        );
+        break;
+      }
+    }
   }
 
   /**
@@ -531,7 +700,7 @@ export class Engine {
   }
 
   /** Hands the task to the integrator, which starts only once every subtask is merged or skipped. */
-  private integrate(taskId: string): void {
+  integrate(taskId: string): void {
     if (!this.integrator.integrate) return;
     this.track(
       this.integrator
@@ -787,7 +956,15 @@ export class Engine {
 
   private async cancelActiveRuns(taskId: string): Promise<void> {
     const active = this.store.runs.listByTask(taskId).filter((r) => ACTIVE_RUN_STATES.includes(r.state));
-    await Promise.all(active.map((r) => this.runManager.cancel(r.id)));
+    await Promise.all(
+      active.map(async (r) => {
+        if (this.runManager.isActive(r.id)) {
+          await this.runManager.cancel(r.id);
+        } else {
+          this.store.runs.update(r.id, { state: 'cancelled' });
+        }
+      }),
+    );
   }
 
   private snapshotOf(taskId: string): Promise<StatusSnapshot> {

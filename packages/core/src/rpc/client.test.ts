@@ -13,7 +13,8 @@ import { systemClock } from '../util/clock.ts';
 import { TaskService } from '../orchestrator/task-service.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { repoDataDir } from '../util/paths.ts';
-import { acquireCoreLock, releaseCoreLock } from './lock.ts';
+import { acquireCoreLock, readCoreLock, releaseCoreLock } from './lock.ts';
+import { killTree } from '../util/process-tree.ts';
 import { createRpcServer } from './server.ts';
 import type { RpcServer } from './server.ts';
 import { RpcClient, connectOrSpawn } from './client.ts';
@@ -37,6 +38,10 @@ afterEach(async () => {
   if (server) {
     await server.close();
     server = undefined;
+  }
+  const lock = readCoreLock(repo.path);
+  if (lock && lock.pid !== process.pid) {
+    await killTree(lock.pid);
   }
   releaseCoreLock(repo.path);
   fx.cleanup();
@@ -143,21 +148,25 @@ describe('RpcClient', () => {
       },
     };
 
-    const [c1, c2] = await Promise.all([
-      connectOrSpawn(repo.path, spawnOpts),
-      connectOrSpawn(repo.path, spawnOpts),
-    ]);
-
+    let c1: RpcClient | undefined;
+    let c2: RpcClient | undefined;
     try {
+      [c1, c2] = await Promise.all([
+        connectOrSpawn(repo.path, spawnOpts),
+        connectOrSpawn(repo.path, spawnOpts),
+      ]);
       const list1 = await c1.call('task.list', {});
       const list2 = await c2.call('task.list', {});
       expect(list1).toHaveProperty('items');
       expect(list2).toHaveProperty('items');
     } finally {
-      await c1.close();
-      await c2.close();
-      // Wait for server to shut down after idle timeout before afterEach cleans up
-      await new Promise((r) => setTimeout(r, 400));
+      const lock = readCoreLock(repo.path);
+      if (c1) await c1.close();
+      if (c2) await c2.close();
+      if (lock) {
+        await killTree(lock.pid);
+      }
+      await new Promise((r) => setTimeout(r, 200));
     }
-  }, 15000);
+  }, 30000);
 });

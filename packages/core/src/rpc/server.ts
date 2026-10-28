@@ -414,8 +414,13 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
       }
 
       case 'task.cancel': {
-        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
-        await taskService.transitionTask(String(params['taskId']), 'cancelled', 'user cancel');
+        if (engine) {
+          await engine.cancelTask(String(params['taskId']));
+        } else if (taskService) {
+          await taskService.transitionTask(String(params['taskId']), 'cancelled', 'user cancel');
+        } else {
+          throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        }
         return null;
       }
 
@@ -436,28 +441,42 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
       }
 
       case 'subtask.retry': {
-        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
         const subtaskId = String(params['subtaskId']);
-        if (params['agentId']) {
-          await taskService.updateSubtask(subtaskId, {
-            assignedAgent: String(params['agentId']),
-          });
+        const agentId = params['agentId'] ? String(params['agentId']) : undefined;
+        if (engine) {
+          return engine.retrySubtask(subtaskId, agentId);
+        }
+        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        if (agentId) {
+          await taskService.updateSubtask(subtaskId, { assignedAgent: agentId });
         }
         await taskService.transitionSubtask(subtaskId, 'ready', 'user retry');
         return { runId: newId() };
       }
 
       case 'subtask.reassign': {
-        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
-        await taskService.updateSubtask(String(params['subtaskId']), {
-          assignedAgent: String(params['agentId']),
-        });
+        const subtaskId = String(params['subtaskId']);
+        const agentId = String(params['agentId']);
+        if (engine) {
+          await engine.reassignSubtask(subtaskId, agentId);
+        } else if (taskService) {
+          await taskService.updateSubtask(subtaskId, { assignedAgent: agentId });
+        } else {
+          throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        }
         return null;
       }
 
       case 'subtask.skip': {
-        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
-        await taskService.transitionSubtask(String(params['subtaskId']), 'skipped', String(params['reason'] ?? ''));
+        const subtaskId = String(params['subtaskId']);
+        const reason = String(params['reason'] ?? '');
+        if (engine) {
+          await engine.skipSubtask(subtaskId, reason);
+        } else if (taskService) {
+          await taskService.transitionSubtask(subtaskId, 'skipped', reason);
+        } else {
+          throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        }
         return null;
       }
 
@@ -474,18 +493,24 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
       }
 
       case 'review.decide': {
-        // Full review decide logic arrives with Task 21; basic handling here
-        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
         const taskId = String(params['taskId']);
         const decision = params['decision'] as ReviewDecision;
-        if (decision === 'reject') {
-          await taskService.transitionTask(taskId, 'cancelled', 'review rejected');
-        } else if (decision === 'keep_branch') {
-          await taskService.transitionTask(taskId, 'completed', 'review approved');
-        } else if (decision === 'request_changes') {
-          await taskService.transitionTask(taskId, 'running', 'changes requested');
-        } else if (decision === 'merge') {
-          await taskService.transitionTask(taskId, 'completed', 'merged');
+        const feedback = params['feedback'] ? String(params['feedback']) : undefined;
+        const targetBranch = params['targetBranch'] ? String(params['targetBranch']) : undefined;
+        if (engine) {
+          await engine.decideReview({ taskId, decision, feedback, targetBranch });
+        } else if (taskService) {
+          if (decision === 'reject') {
+            await taskService.transitionTask(taskId, 'cancelled', 'review rejected');
+          } else if (decision === 'keep_branch') {
+            await taskService.transitionTask(taskId, 'completed', 'review approved');
+          } else if (decision === 'request_changes') {
+            await taskService.transitionTask(taskId, 'running', 'changes requested');
+          } else if (decision === 'merge') {
+            await taskService.transitionTask(taskId, 'completed', 'merged');
+          }
+        } else {
+          throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
         }
         return null;
       }
