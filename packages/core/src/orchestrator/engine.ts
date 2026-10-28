@@ -495,13 +495,16 @@ export class Engine {
     if (TERMINAL_TASK_STATES.includes(to as TaskState)) {
       this.snapshots.delete(taskId);
       this.forgetSubtasks(taskId);
-      if (to === 'cancelled' || to === 'failed') this.track(this.cancelActiveRuns(taskId));
       const config = this.options.configService.get().config;
       this.track(
-        this.cleanupTask(taskId, {
-          keepBranches: config.git?.keepBranches ?? true,
-          keepIntegration: to === 'completed',
-        }),
+        (async () => {
+          if (to === 'cancelled' || to === 'failed') await this.cancelActiveRuns(taskId);
+          await this.cleanupTask(taskId, {
+            keepBranches: config.git?.keepBranches ?? true,
+            keepIntegration: to === 'completed',
+            branchPrefix: config.git?.branchPrefix,
+          });
+        })(),
       );
       return;
     }
@@ -514,7 +517,7 @@ export class Engine {
 
   private async cleanupTask(
     taskId: string,
-    options: { keepBranches?: boolean; keepIntegration?: boolean } = {},
+    options: { keepBranches?: boolean; keepIntegration?: boolean; branchPrefix?: string } = {},
   ): Promise<void> {
     try {
       await this.options.workspace.removeTaskWorktrees(taskId);
@@ -662,9 +665,10 @@ export class Engine {
         this.track(
           this.planner
             .amend(taskId, feedback ?? '')
-            .catch((error: unknown) =>
-              this.logger.error('engine: plan amendment failed', { taskId, error: String(error) }),
-            )
+            .catch(async (error: unknown) => {
+              this.logger.error('engine: plan amendment failed', { taskId, error: String(error) });
+              await this.failTask(taskId, `plan_amend_failed: ${messageOf(error)}`);
+            })
             .finally(() => this.tick(taskId)),
         );
         break;

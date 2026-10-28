@@ -124,7 +124,9 @@ describe('recovery', () => {
 
   it('purges tasks older than retentionDays including database rows and transcripts', async () => {
     const taskIdOld = '01JA0000000000000000000010';
-    const runIdOld = '01JA0000000000000000000011';
+    const planIdOld = '01JA0000000000000000000011';
+    const subtaskIdOld = '01JA0000000000000000000012';
+    const runIdOld = '01JA0000000000000000000013';
     const taskIdRecent = '01JA0000000000000000000020';
 
     const now = 100_000_000_000;
@@ -141,9 +143,29 @@ describe('recovery', () => {
       createdAt: oldTime,
       updatedAt: oldTime,
     });
+    store.plans.insert({
+      id: planIdOld,
+      taskId: taskIdOld,
+      version: 1,
+      authorAgent: 'claude',
+      body: { summary: 'plan', subtasks: [] },
+      status: 'approved',
+      createdAt: oldTime,
+    });
+    store.subtasks.insert({
+      id: subtaskIdOld,
+      taskId: taskIdOld,
+      planId: planIdOld,
+      key: 'S1',
+      title: 'Sub 1',
+      spec: { description: 'sub 1', paths: ['a.txt'], acceptance: ['ok'] },
+      state: 'merged',
+      reviewRound: 1,
+    });
     store.runs.insert({
       id: runIdOld,
       taskId: taskIdOld,
+      subtaskId: subtaskIdOld,
       kind: 'implement',
       agentId: 'claude',
       state: 'succeeded',

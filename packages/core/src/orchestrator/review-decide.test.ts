@@ -267,4 +267,19 @@ describe('review.decide', () => {
     );
     expect(s2Events.some((e) => (e.payload as Record<string, unknown>)['to'] === 'ready')).toBe(true);
   });
+
+  it('request_changes fails the task when plan amendment throws', async () => {
+    const task = await setupAwaitingTask();
+    vi.spyOn(engine.planner, 'amend').mockRejectedValue(new Error('planner agent crashed'));
+
+    await engine.decideReview({
+      taskId: task.id,
+      decision: 'request_changes',
+      feedback: 'please add S2',
+    });
+
+    await engine.settled();
+
+    expect(store.tasks.get(task.id)?.state).toBe('failed');
+  });
 });

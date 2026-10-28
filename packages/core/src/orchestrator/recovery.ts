@@ -149,11 +149,11 @@ export async function purgeOldTasks(options: PurgeOptions): Promise<number> {
       store.db.sqlite
         .prepare('DELETE FROM reviews WHERE subtask_id IN (SELECT id FROM subtasks WHERE task_id = ?)')
         .run(task.id);
+      store.db.sqlite.prepare('DELETE FROM runs WHERE task_id = ?').run(task.id);
       store.db.sqlite
         .prepare('DELETE FROM subtask_deps WHERE subtask_id IN (SELECT id FROM subtasks WHERE task_id = ?)')
         .run(task.id);
       store.db.sqlite.prepare('DELETE FROM subtasks WHERE task_id = ?').run(task.id);
-      store.db.sqlite.prepare('DELETE FROM runs WHERE task_id = ?').run(task.id);
       store.db.sqlite.prepare('DELETE FROM plans WHERE task_id = ?').run(task.id);
       store.db.sqlite.prepare('DELETE FROM events WHERE task_id = ?').run(task.id);
       store.db.sqlite.prepare('DELETE FROM tasks WHERE id = ?').run(task.id);
