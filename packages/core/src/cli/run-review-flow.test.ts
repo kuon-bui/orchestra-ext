@@ -19,6 +19,7 @@ function mockClient(opts: {
   decideFails?: boolean;
 }) {
   const listeners = new Set<Listener>();
+  const closeListeners = new Set<(code: number, reason: string) => void>();
   let state: TaskState = opts.createState ?? 'running';
   const calls: { method: string; params: unknown }[] = [];
 
@@ -26,6 +27,10 @@ function mockClient(opts: {
     onEvent(fn: Listener) {
       listeners.add(fn);
       return () => listeners.delete(fn);
+    },
+    onClose(fn: (code: number, reason: string) => void) {
+      closeListeners.add(fn);
+      return () => closeListeners.delete(fn);
     },
     async subscribeEvents() {
       return 'sub-1';
@@ -56,6 +61,9 @@ function mockClient(opts: {
     async close() {},
     emit(ev: CoreEvent) {
       for (const l of listeners) l(ev);
+    },
+    emitClose(code: number, reason: string) {
+      for (const l of closeListeners) l(code, reason);
     },
     setState(next: TaskState) {
       state = next;
@@ -228,5 +236,19 @@ describe('runRun review flow', () => {
     } as CoreEvent);
 
     await runPromise;
+  });
+
+  it('settles exit 1 when core connection closes unexpectedly during run', async () => {
+    const client = mockClient({ createState: 'running' });
+    connectOrSpawn.mockResolvedValue(client);
+
+    const io = makeIo();
+    const runPromise = runRun(['desc', '--yes', '--repo', process.cwd()], io);
+
+    await new Promise((r) => setTimeout(r, 20));
+    client.emitClose(1006, 'abnormal closure');
+
+    const code = await runPromise;
+    expect(code).toBe(1);
   });
 });

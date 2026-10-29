@@ -89,6 +89,12 @@ export class RpcClient {
     return () => this.eventListeners.delete(listener);
   }
 
+  onClose(listener: (code: number, reason: string) => void): () => void {
+    const handler = (code: number, reason: Buffer) => listener(code, reason.toString('utf8'));
+    this.ws.on('close', handler);
+    return () => this.ws.off('close', handler);
+  }
+
   async subscribeEvents(taskId?: string, sinceSeq?: number): Promise<string> {
     const res = await this.call('events.subscribe', { taskId, sinceSeq });
     return res.subscriptionId;

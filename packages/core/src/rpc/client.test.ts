@@ -172,4 +172,46 @@ describe('RpcClient', () => {
       await new Promise((r) => setTimeout(r, 600));
     }
   }, 30000);
+
+  it('invokes onClose listener when underlying websocket closes', async () => {
+    const bus = createEventBus();
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const taskService = new TaskService({
+      store: fx.store,
+      bus,
+      clock: systemClock,
+      workspace,
+    });
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      workspace,
+      logger: createTestLogger(),
+    });
+
+    await acquireCoreLock(repo.path, {
+      port: server.port,
+      token: TEST_TOKEN,
+      pid: process.pid,
+      coreVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+    });
+
+    client = await connectOrSpawn(repo.path, { spawnAllowed: false });
+    let closeFired = false;
+    const unsub = client.onClose(() => {
+      closeFired = true;
+    });
+
+    await server.close();
+    server = undefined;
+
+    await vi.waitFor(() => expect(closeFired).toBe(true));
+    unsub();
+  });
 });

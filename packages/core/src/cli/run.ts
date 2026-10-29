@@ -302,6 +302,15 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
       });
   };
 
+  const unsubClose = client.onClose((code, reason) => {
+    if (!settleOnce) {
+      io.stderr.write(
+        `orchestra run: core connection closed unexpectedly (${code}: ${reason || 'no reason'})\n`,
+      );
+      settled('failed');
+    }
+  });
+
   const unsub = client.onEvent((ev) => {
     for (const line of renderEvent(ev)) say(line);
 
@@ -392,6 +401,7 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
     io.stderr.write(`orchestra run: ${e instanceof Error ? e.message : String(e)}\n`);
     exitCode = 1;
   } finally {
+    unsubClose();
     unsub();
     await client.close().catch(() => {});
   }
