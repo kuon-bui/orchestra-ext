@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { isAlive, killTree } from './process-tree.ts';
+import { isAlive, isOrchestraRunProcess, killTree, readProcessCmdline } from './process-tree.ts';
 
 async function waitUntil(pred: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -10,9 +10,23 @@ async function waitUntil(pred: () => boolean, timeoutMs = 10_000): Promise<void>
   }
 }
 
+describe('isOrchestraRunProcess', () => {
+  it('returns false for empty/unknown cmdline (fail-closed)', () => {
+    expect(isOrchestraRunProcess(999_999_999)).toBe(false);
+  });
+
+  it('detects orchestra marker in this process cmdline when present', () => {
+    const cmd = readProcessCmdline(process.pid);
+    if (cmd.toLowerCase().includes('orchestra')) {
+      expect(isOrchestraRunProcess(process.pid)).toBe(true);
+    } else {
+      expect(isOrchestraRunProcess(process.pid)).toBe(false);
+    }
+  });
+});
+
 describe('killTree', () => {
   it('kills a process and the child it spawned', async () => {
-    // Parent prints the pid of a grandchild that would otherwise outlive it.
     const parentScript = `
       const { spawn } = require('node:child_process');
       const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });

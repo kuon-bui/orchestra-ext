@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 /** True while a process with this pid exists (EPERM means it exists but belongs to someone else). */
 export function isAlive(pid: number): boolean {
@@ -8,6 +9,43 @@ export function isAlive(pid: number): boolean {
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'EPERM';
   }
+}
+
+/**
+ * Best-effort cmdline for `pid`. Empty string when unavailable.
+ * POSIX: `/proc/<pid>/cmdline`. Windows: `wmic process ... CommandLine`.
+ */
+export function readProcessCmdline(pid: number, platform: NodeJS.Platform = process.platform): string {
+  try {
+    if (platform === 'win32') {
+      const out = execFileSync(
+        'wmic',
+        ['process', 'where', `ProcessId=${pid}`, 'get', 'CommandLine', '/value'],
+        { encoding: 'utf8', windowsHide: true, timeout: 3000 },
+      );
+      const m = /CommandLine=(.*)/i.exec(out);
+      return (m?.[1] ?? '').trim();
+    }
+    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ').trim();
+  } catch {
+    return '';
+  }
+}
+
+/** Markers that an orchestra agent / mock / core child is likely to carry on its argv. */
+const ORCHESTRA_CMDLINE_MARKERS = ['mock-agent', '@orchestra/mock-agent', 'orchestra', 'MOCK_AGENT'] as const;
+
+/**
+ * True when cmdline looks like an Orchestra-spawned run process.
+ * Fail-closed: empty/unknown cmdline → false (do not kill).
+ */
+export function isOrchestraRunProcess(
+  pid: number,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const cmdline = readProcessCmdline(pid, platform).toLowerCase();
+  if (cmdline.length === 0) return false;
+  return ORCHESTRA_CMDLINE_MARKERS.some((m) => cmdline.includes(m.toLowerCase()));
 }
 
 /**

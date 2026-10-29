@@ -3,7 +3,11 @@ import path from 'node:path';
 import type { TaskState } from '@orchestra/protocol';
 import type { EventPublisher } from '../store/event-publisher.ts';
 import type { Store } from '../store/index.ts';
-import { isAlive, killTree } from '../util/process-tree.ts';
+import {
+  isAlive as defaultIsAlive,
+  isOrchestraRunProcess as defaultIsOrchestra,
+  killTree as defaultKillTree,
+} from '../util/process-tree.ts';
 import { repoDataDir } from '../util/paths.ts';
 import type { Logger } from '../util/log.ts';
 import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
@@ -20,6 +24,14 @@ export type RecoveryOptions = {
   startIntegration?: (taskId: string) => Promise<void> | void;
   tickTask?: (taskId: string) => Promise<void> | void;
   resumeTask?: (taskId: string) => Promise<void> | void;
+  /** I5: transition in_progress → ready via TaskService (emits subtask.state_changed). */
+  setSubtaskReady?: (subtaskId: string) => Promise<void> | void;
+  /** I5: transition in_progress → blocked when clean fails. */
+  setSubtaskBlocked?: (subtaskId: string, reason: string) => Promise<void> | void;
+  /** I4 injectables (tests). Defaults: util/process-tree. */
+  isAlive?: (pid: number) => boolean;
+  isOrchestraRunProcess?: (pid: number) => boolean;
+  killTree?: (pid: number) => Promise<void>;
 };
 
 export type PurgeOptions = {
@@ -30,7 +42,21 @@ export type PurgeOptions = {
 };
 
 export async function recover(options: RecoveryOptions): Promise<void> {
-  const { store, workspace, logger, publisher, startPlanning, startIntegration, tickTask, resumeTask } = options;
+  const {
+    store,
+    workspace,
+    logger,
+    publisher,
+    startPlanning,
+    startIntegration,
+    tickTask,
+    resumeTask,
+    setSubtaskReady,
+    setSubtaskBlocked,
+    isAlive = defaultIsAlive,
+    isOrchestraRunProcess = defaultIsOrchestra,
+    killTree = defaultKillTree,
+  } = options;
 
   // 1. Recover active runs across all tasks
   const allActiveRuns = store.db.sqlite
@@ -53,15 +79,22 @@ export async function recover(options: RecoveryOptions): Promise<void> {
       });
     });
 
-    if (r.pid !== null && isAlive(r.pid)) {
+    if (r.pid !== null && isAlive(r.pid) && isOrchestraRunProcess(r.pid)) {
       logger.info('recovery: killing orphaned run process', { runId: r.id, pid: r.pid });
       await killTree(r.pid);
+    } else if (r.pid !== null && isAlive(r.pid)) {
+      logger.warn('recovery: skipping kill; pid alive but not orchestra run process', {
+        runId: r.id,
+        pid: r.pid,
+      });
     }
 
     if (r.subtask_id) {
       const subtask = store.subtasks.get(r.subtask_id);
       if (subtask && subtask.state === 'in_progress') {
         const worktree = workspace.worktreePath(r.task_id, subtask.key);
+        let cleanOk = true;
+        let cleanError = '';
         if (existsSync(worktree)) {
           try {
             await workspace.cleanWorktreeToCommit(
@@ -71,13 +104,25 @@ export async function recover(options: RecoveryOptions): Promise<void> {
               subtask.branch,
             );
           } catch (e) {
+            cleanOk = false;
+            cleanError = String(e);
             logger.warn('recovery: failed to clean subtask worktree', {
               subtaskId: subtask.id,
-              error: String(e),
+              error: cleanError,
             });
           }
         }
-        store.subtasks.update(subtask.id, { state: 'ready' });
+        if (cleanOk) {
+          if (setSubtaskReady) {
+            await setSubtaskReady(subtask.id);
+          } else {
+            store.subtasks.update(subtask.id, { state: 'ready' });
+          }
+        } else if (setSubtaskBlocked) {
+          await setSubtaskBlocked(subtask.id, `clean_worktree_failed: ${cleanError}`);
+        } else {
+          store.subtasks.update(subtask.id, { state: 'blocked' });
+        }
       }
     }
   }
