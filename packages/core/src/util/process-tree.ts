@@ -11,25 +11,88 @@ export function isAlive(pid: number): boolean {
   }
 }
 
+export interface ProcessInfo {
+  cmdline: string;
+  startedAtMs: number;
+}
+
 /**
- * Best-effort cmdline for `pid`. Empty string when unavailable.
- * POSIX: `/proc/<pid>/cmdline`. Windows: `wmic process ... CommandLine`.
+ * Best-effort process info (cmdline and start time) for `pid`.
+ * Returns undefined when unavailable.
+ * Windows: PowerShell Get-CimInstance Win32_Process.
+ * Linux: /proc/<pid>/cmdline + /proc/<pid>/stat starttime.
+ * macOS/other: ps -o lstart= -o command= -p <pid>.
  */
-export function readProcessCmdline(pid: number, platform: NodeJS.Platform = process.platform): string {
+export function getProcessInfo(
+  pid: number,
+  platform: NodeJS.Platform = process.platform,
+): ProcessInfo | undefined {
   try {
     if (platform === 'win32') {
+      const script = `Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" | Select-Object CommandLine,@{n="Start";e={$_.CreationDate.ToUniversalTime().ToString("o")}} | ConvertTo-Json -Compress`;
       const out = execFileSync(
-        'wmic',
-        ['process', 'where', `ProcessId=${pid}`, 'get', 'CommandLine', '/value'],
-        { encoding: 'utf8', windowsHide: true, timeout: 3000 },
-      );
-      const m = /CommandLine=(.*)/i.exec(out);
-      return (m?.[1] ?? '').trim();
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        { encoding: 'utf8', windowsHide: true, timeout: 5000 },
+      ).trim();
+      if (!out) return undefined;
+      const parsed = JSON.parse(out);
+      const startMs = parsed.Start ? Date.parse(parsed.Start) : NaN;
+      if (Number.isNaN(startMs)) return undefined;
+      return {
+        cmdline: parsed.CommandLine ?? '',
+        startedAtMs: startMs,
+      };
     }
-    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ').trim();
+
+    if (platform === 'linux') {
+      const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ').trim();
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const lastParen = stat.lastIndexOf(')');
+      if (lastParen === -1) return undefined;
+      const rest = stat.slice(lastParen + 1).trim().split(/\s+/);
+      if (rest.length <= 19 || !rest[19]) return undefined;
+      const starttimeTicks = Number.parseInt(rest[19], 10);
+      let btimeSec = 0;
+      try {
+        const procStat = readFileSync('/proc/stat', 'utf8');
+        const m = /^btime\s+(\d+)/m.exec(procStat);
+        if (m?.[1]) btimeSec = Number.parseInt(m[1], 10);
+      } catch {
+        // ignore
+      }
+      const startedAtMs = btimeSec > 0 ? btimeSec * 1000 + Math.round((starttimeTicks / 100) * 1000) : 0;
+      return {
+        cmdline,
+        startedAtMs,
+      };
+    }
+
+    // macOS and other Unix
+    const out = execFileSync('ps', ['-o', 'lstart=', '-o', 'command=', '-p', String(pid)], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 3000,
+    }).trim();
+    if (!out) return undefined;
+    const parts = out.split(/\s+/);
+    if (parts.length < 5) return undefined;
+    const dateStr = parts.slice(0, 5).join(' ');
+    const startedAtMs = Date.parse(dateStr);
+    const cmdline = parts.slice(5).join(' ');
+    if (Number.isNaN(startedAtMs)) return undefined;
+    return { cmdline, startedAtMs };
   } catch {
-    return '';
+    return undefined;
   }
+}
+
+/**
+ * Best-effort cmdline for `pid`. Empty string when unavailable.
+ */
+export function readProcessCmdline(pid: number, platform: NodeJS.Platform = process.platform): string {
+  const info = getProcessInfo(pid, platform);
+  return info?.cmdline ?? '';
 }
 
 /** Markers that an orchestra agent / mock / core child is likely to carry on its argv. */
@@ -46,6 +109,21 @@ export function isOrchestraRunProcess(
   const cmdline = readProcessCmdline(pid, platform).toLowerCase();
   if (cmdline.length === 0) return false;
   return ORCHESTRA_CMDLINE_MARKERS.some((m) => cmdline.includes(m.toLowerCase()));
+}
+
+/**
+ * Verifies that an orphaned run's recorded PID still matches the original process by creation time.
+ * Kill only when start time is within 30s of recorded started_at.
+ */
+export function defaultVerifyRunProcess(
+  run: { id: string; pid: number | null; started_at?: number | null },
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (run.pid === null) return false;
+  const info = getProcessInfo(run.pid, platform);
+  if (!info) return false;
+  if (!run.started_at) return false;
+  return Math.abs(info.startedAtMs - run.started_at) <= 30_000;
 }
 
 /**

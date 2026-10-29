@@ -4,8 +4,8 @@ import type { TaskState } from '@orchestra/protocol';
 import type { EventPublisher } from '../store/event-publisher.ts';
 import type { Store } from '../store/index.ts';
 import {
+  defaultVerifyRunProcess,
   isAlive as defaultIsAlive,
-  isOrchestraRunProcess as defaultIsOrchestra,
   killTree as defaultKillTree,
 } from '../util/process-tree.ts';
 import { repoDataDir } from '../util/paths.ts';
@@ -13,6 +13,14 @@ import type { Logger } from '../util/log.ts';
 import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
 
 const TERMINAL_TASK_STATES: readonly TaskState[] = ['completed', 'cancelled', 'failed'];
+
+export type RecoverableRun = {
+  id: string;
+  task_id: string;
+  subtask_id: string | null;
+  pid: number | null;
+  started_at?: number | null;
+};
 
 export type RecoveryOptions = {
   store: Store;
@@ -30,6 +38,7 @@ export type RecoveryOptions = {
   setSubtaskBlocked?: (subtaskId: string, reason: string) => Promise<void> | void;
   /** I4 injectables (tests). Defaults: util/process-tree. */
   isAlive?: (pid: number) => boolean;
+  verifyRunProcess?: (run: RecoverableRun) => boolean;
   isOrchestraRunProcess?: (pid: number) => boolean;
   killTree?: (pid: number) => Promise<void>;
 };
@@ -54,14 +63,19 @@ export async function recover(options: RecoveryOptions): Promise<void> {
     setSubtaskReady,
     setSubtaskBlocked,
     isAlive = defaultIsAlive,
-    isOrchestraRunProcess = defaultIsOrchestra,
     killTree = defaultKillTree,
   } = options;
 
+  const verifier =
+    options.verifyRunProcess ??
+    (options.isOrchestraRunProcess
+      ? (run: RecoverableRun) => run.pid !== null && options.isOrchestraRunProcess!(run.pid)
+      : defaultVerifyRunProcess);
+
   // 1. Recover active runs across all tasks
   const allActiveRuns = store.db.sqlite
-    .prepare("SELECT * FROM runs WHERE state IN ('queued', 'starting', 'running')")
-    .all() as Array<{ id: string; task_id: string; subtask_id: string | null; pid: number | null }>;
+    .prepare("SELECT id, task_id, subtask_id, pid, started_at FROM runs WHERE state IN ('queued', 'starting', 'running')")
+    .all() as RecoverableRun[];
 
   for (const r of allActiveRuns) {
     logger.info('recovery: failing orphaned run', { runId: r.id, taskId: r.task_id });
@@ -79,19 +93,32 @@ export async function recover(options: RecoveryOptions): Promise<void> {
       });
     });
 
-    if (r.pid !== null && isAlive(r.pid) && isOrchestraRunProcess(r.pid)) {
-      logger.info('recovery: killing orphaned run process', { runId: r.id, pid: r.pid });
-      await killTree(r.pid);
-    } else if (r.pid !== null && isAlive(r.pid)) {
-      logger.warn('recovery: skipping kill; pid alive but not orchestra run process', {
-        runId: r.id,
-        pid: r.pid,
-      });
+    let orphanKilledOrDead = true;
+    if (r.pid !== null && isAlive(r.pid)) {
+      if (verifier(r)) {
+        logger.info('recovery: killing orphaned run process', { runId: r.id, pid: r.pid });
+        await killTree(r.pid);
+      } else {
+        orphanKilledOrDead = false;
+        logger.warn('recovery: skipping kill; pid alive but not verified orchestra run process', {
+          runId: r.id,
+          pid: r.pid,
+        });
+      }
     }
 
     if (r.subtask_id) {
       const subtask = store.subtasks.get(r.subtask_id);
       if (subtask && subtask.state === 'in_progress') {
+        if (!orphanKilledOrDead) {
+          if (setSubtaskBlocked) {
+            await setSubtaskBlocked(subtask.id, `orphan_process_unverified: pid ${r.pid}`);
+          } else {
+            store.subtasks.update(subtask.id, { state: 'blocked' });
+          }
+          continue;
+        }
+
         const worktree = workspace.worktreePath(r.task_id, subtask.key);
         let cleanOk = true;
         let cleanError = '';

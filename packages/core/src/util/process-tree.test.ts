@@ -1,6 +1,12 @@
 import { spawn } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { isAlive, isOrchestraRunProcess, killTree, readProcessCmdline } from './process-tree.ts';
+import {
+  getProcessInfo,
+  isAlive,
+  isOrchestraRunProcess,
+  killTree,
+  readProcessCmdline,
+} from './process-tree.ts';
 
 async function waitUntil(pred: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -53,5 +59,21 @@ describe('killTree', () => {
     await new Promise((r) => p.on('exit', r));
     await expect(killTree(p.pid!)).resolves.toBeUndefined();
     expect(isAlive(p.pid!)).toBe(false);
+  });
+});
+
+describe('getProcessInfo', () => {
+  it('returns cmdline containing node and startedAtMs for current process', () => {
+    const info = getProcessInfo(process.pid);
+    expect(info).toBeDefined();
+    expect(info!.cmdline.toLowerCase()).toContain('node');
+    const now = Date.now();
+    const approxStart = now - process.uptime() * 1000;
+    expect(info!.startedAtMs).toBeGreaterThan(approxStart - 10_000);
+    expect(info!.startedAtMs).toBeLessThanOrEqual(now);
+  });
+
+  it('returns undefined for non-existent pid', () => {
+    expect(getProcessInfo(999_999_999)).toBeUndefined();
   });
 });

@@ -551,4 +551,249 @@ describe('recovery', () => {
       ),
     ).toBe(true);
   });
+
+  it('blocks subtask without cleaning when orphan process is alive but cannot be verified', async () => {
+    const taskId = '01JA0000000000000000000081';
+    const subtaskId = '01JA0000000000000000000082';
+    const planId = '01JA0000000000000000000080';
+    const runId = '01JA0000000000000000000083';
+    const baseCommit = await workspace.headCommit();
+    store.tasks.insert({
+      id: taskId,
+      title: 'T1',
+      description: 'D1',
+      state: 'running',
+      mode: 'auto',
+      baseCommit,
+      integrationBranch: `orchestra/${taskId}`,
+      createdAt: 1000,
+      updatedAt: 1000,
+    });
+    store.plans.insert({
+      id: planId,
+      taskId,
+      version: 1,
+      authorAgent: 'claude',
+      body: { summary: 'plan', subtasks: [] },
+      status: 'approved',
+      createdAt: 1000,
+    });
+    store.subtasks.insert({
+      id: subtaskId,
+      taskId,
+      planId,
+      key: 'S1',
+      title: 'Sub 1',
+      spec: { description: 'sub 1', paths: ['a.txt'], acceptance: ['ok'] },
+      state: 'in_progress',
+      branch: `orchestra/${taskId}-S1`,
+      reviewRound: 0,
+    });
+    store.runs.insert({
+      id: runId,
+      taskId,
+      subtaskId,
+      kind: 'implement',
+      agentId: 'claude',
+      state: 'running',
+      startedAt: 1000,
+      pid: 424242,
+    });
+
+    const worktree = await workspace.createWorktree({
+      taskId,
+      key: 'S1',
+      branch: `orchestra/${taskId}-S1`,
+      startPoint: baseCommit,
+    });
+    writeFileSync(path.join(worktree, 'dirty.txt'), 'uncommitted');
+
+    const killTree = vi.fn(async () => {});
+    const cleanSpy = vi.spyOn(workspace, 'cleanWorktreeToCommit');
+    const setSubtaskBlocked = vi.fn(async (id: string) => {
+      store.subtasks.update(id, { state: 'blocked' });
+    });
+    const setSubtaskReady = vi.fn(async () => {});
+
+    await recover({
+      store,
+      workspace,
+      repoPath: repo.path,
+      logger: createTestLogger(),
+      isAlive: () => true,
+      verifyRunProcess: () => false,
+      killTree,
+      setSubtaskBlocked,
+      setSubtaskReady,
+    });
+
+    expect(killTree).not.toHaveBeenCalled();
+    expect(cleanSpy).not.toHaveBeenCalled();
+    expect(setSubtaskReady).not.toHaveBeenCalled();
+    expect(setSubtaskBlocked).toHaveBeenCalledWith(
+      subtaskId,
+      expect.stringMatching(/orphan_process_unverified.*424242/),
+    );
+    expect(store.subtasks.get(subtaskId)?.state).toBe('blocked');
+    expect(existsSync(path.join(worktree, 'dirty.txt'))).toBe(true);
+  });
+
+  it('kills process, cleans worktree, and sets subtask ready when orphan process is verified', async () => {
+    const taskId = '01JA0000000000000000000091';
+    const subtaskId = '01JA0000000000000000000092';
+    const planId = '01JA0000000000000000000090';
+    const runId = '01JA0000000000000000000093';
+    const baseCommit = await workspace.headCommit();
+    store.tasks.insert({
+      id: taskId,
+      title: 'T1',
+      description: 'D1',
+      state: 'running',
+      mode: 'auto',
+      baseCommit,
+      integrationBranch: `orchestra/${taskId}`,
+      createdAt: 1000,
+      updatedAt: 1000,
+    });
+    store.plans.insert({
+      id: planId,
+      taskId,
+      version: 1,
+      authorAgent: 'claude',
+      body: { summary: 'plan', subtasks: [] },
+      status: 'approved',
+      createdAt: 1000,
+    });
+    store.subtasks.insert({
+      id: subtaskId,
+      taskId,
+      planId,
+      key: 'S1',
+      title: 'Sub 1',
+      spec: { description: 'sub 1', paths: ['a.txt'], acceptance: ['ok'] },
+      state: 'in_progress',
+      branch: `orchestra/${taskId}-S1`,
+      reviewRound: 0,
+    });
+    store.runs.insert({
+      id: runId,
+      taskId,
+      subtaskId,
+      kind: 'implement',
+      agentId: 'claude',
+      state: 'running',
+      startedAt: 1000,
+      pid: 424243,
+    });
+
+    const worktree = await workspace.createWorktree({
+      taskId,
+      key: 'S1',
+      branch: `orchestra/${taskId}-S1`,
+      startPoint: baseCommit,
+    });
+    writeFileSync(path.join(worktree, 'dirty.txt'), 'uncommitted');
+
+    const killTree = vi.fn(async () => {});
+    const cleanSpy = vi.spyOn(workspace, 'cleanWorktreeToCommit');
+    const setSubtaskReady = vi.fn(async (id: string) => {
+      store.subtasks.update(id, { state: 'ready' });
+    });
+
+    await recover({
+      store,
+      workspace,
+      repoPath: repo.path,
+      logger: createTestLogger(),
+      isAlive: () => true,
+      verifyRunProcess: () => true,
+      killTree,
+      setSubtaskReady,
+    });
+
+    expect(killTree).toHaveBeenCalledWith(424243);
+    expect(cleanSpy).toHaveBeenCalled();
+    expect(setSubtaskReady).toHaveBeenCalledWith(subtaskId);
+    expect(store.subtasks.get(subtaskId)?.state).toBe('ready');
+    expect(existsSync(path.join(worktree, 'dirty.txt'))).toBe(false);
+  });
+
+  it('cleans worktree and sets subtask ready when orphan process PID is dead', async () => {
+    const taskId = '01JA0000000000000000000101';
+    const subtaskId = '01JA0000000000000000000102';
+    const planId = '01JA0000000000000000000100';
+    const runId = '01JA0000000000000000000103';
+    const baseCommit = await workspace.headCommit();
+    store.tasks.insert({
+      id: taskId,
+      title: 'T1',
+      description: 'D1',
+      state: 'running',
+      mode: 'auto',
+      baseCommit,
+      integrationBranch: `orchestra/${taskId}`,
+      createdAt: 1000,
+      updatedAt: 1000,
+    });
+    store.plans.insert({
+      id: planId,
+      taskId,
+      version: 1,
+      authorAgent: 'claude',
+      body: { summary: 'plan', subtasks: [] },
+      status: 'approved',
+      createdAt: 1000,
+    });
+    store.subtasks.insert({
+      id: subtaskId,
+      taskId,
+      planId,
+      key: 'S1',
+      title: 'Sub 1',
+      spec: { description: 'sub 1', paths: ['a.txt'], acceptance: ['ok'] },
+      state: 'in_progress',
+      branch: `orchestra/${taskId}-S1`,
+      reviewRound: 0,
+    });
+    store.runs.insert({
+      id: runId,
+      taskId,
+      subtaskId,
+      kind: 'implement',
+      agentId: 'claude',
+      state: 'running',
+      startedAt: 1000,
+      pid: 424244,
+    });
+
+    const worktree = await workspace.createWorktree({
+      taskId,
+      key: 'S1',
+      branch: `orchestra/${taskId}-S1`,
+      startPoint: baseCommit,
+    });
+    writeFileSync(path.join(worktree, 'dirty.txt'), 'uncommitted');
+
+    const killTree = vi.fn(async () => {});
+    const cleanSpy = vi.spyOn(workspace, 'cleanWorktreeToCommit');
+    const setSubtaskReady = vi.fn(async (id: string) => {
+      store.subtasks.update(id, { state: 'ready' });
+    });
+
+    await recover({
+      store,
+      workspace,
+      repoPath: repo.path,
+      logger: createTestLogger(),
+      isAlive: () => false,
+      killTree,
+      setSubtaskReady,
+    });
+
+    expect(killTree).not.toHaveBeenCalled();
+    expect(cleanSpy).toHaveBeenCalled();
+    expect(setSubtaskReady).toHaveBeenCalledWith(subtaskId);
+    expect(store.subtasks.get(subtaskId)?.state).toBe('ready');
+    expect(existsSync(path.join(worktree, 'dirty.txt'))).toBe(false);
+  });
 });
