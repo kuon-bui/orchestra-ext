@@ -115,6 +115,37 @@ describe('decide', () => {
     ).toEqual({ verdict: 'deny', reason: 'deny_list' });
   });
 
+  it.each([
+    'echo "$(git push)"',
+    'echo "`git push`"',
+    'sudo -u root git push',
+    'nice -n 10 git push',
+    'exec -a x git push',
+    'timeout 10 git push',
+    'cat <(git push)',
+    '(git push)',
+    '{ git push; }',
+    'if true; then git push; fi',
+  ])('denies quoted substitution, wrapper-option, and grouping bypasses %#: %s', (command) => {
+    expect(
+      explain(input({ tool: 'terminal', command }), {
+        defaultMode: 'ask',
+        denyCommands: ['git push *'],
+        allowCommands: [],
+      }),
+    ).toEqual({ verdict: 'deny', reason: 'deny_list' });
+  });
+
+  it('does not over-deny literal single-quoted command string in safe command', () => {
+    expect(
+      explain(input({ tool: 'terminal', command: "echo 'git push'" }), {
+        defaultMode: 'ask',
+        denyCommands: ['git push *'],
+        allowCommands: [],
+      }),
+    ).not.toEqual({ verdict: 'deny', reason: 'deny_list' });
+  });
+
   it('denies rm with reversed flags rm -fr or separated flags rm -r -f', () => {
     expect(explain(input({ tool: 'terminal', command: 'rm -fr /' }))).toEqual({
       verdict: 'deny',

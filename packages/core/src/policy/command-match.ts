@@ -173,7 +173,83 @@ export function unwrapSubshell(tokens: string[]): string[] {
     }
   }
 
-  if (['sudo', 'nohup', 'time', 'nice', 'exec', 'command'].includes(exe)) {
+  if (['sudo', 'doas'].includes(exe)) {
+    let i = 1;
+    while (i < tokens.length) {
+      const tok = tokens[i]!;
+      if (/^-[ugCDhprtU]$/.test(tok) || /^--(user|group|close-from|auth-prompt|role|type)$/.test(tok)) {
+        i += 2;
+      } else if (tok.startsWith('-')) {
+        i += 1;
+      } else {
+        break;
+      }
+    }
+    if (i < tokens.length) return tokens.slice(i);
+  }
+
+  if (exe === 'nice') {
+    let i = 1;
+    while (i < tokens.length) {
+      const tok = tokens[i]!;
+      if (tok === '-n' || tok === '--adjustment') {
+        i += 2;
+      } else if (tok.startsWith('-')) {
+        i += 1;
+      } else {
+        break;
+      }
+    }
+    if (i < tokens.length) return tokens.slice(i);
+  }
+
+  if (exe === 'exec') {
+    let i = 1;
+    while (i < tokens.length) {
+      const tok = tokens[i]!;
+      if (tok === '-a') {
+        i += 2;
+      } else if (tok.startsWith('-')) {
+        i += 1;
+      } else {
+        break;
+      }
+    }
+    if (i < tokens.length) return tokens.slice(i);
+  }
+
+  if (exe === 'timeout') {
+    let i = 1;
+    while (i < tokens.length && tokens[i]!.startsWith('-')) {
+      const tok = tokens[i]!;
+      if (tok === '-s' || tok === '--signal' || tok === '-k' || tok === '--kill-after') {
+        i += 2;
+      } else {
+        i += 1;
+      }
+    }
+    if (i < tokens.length && !tokens[i]!.startsWith('-')) {
+      i += 1;
+    }
+    if (i < tokens.length) return tokens.slice(i);
+  }
+
+  if (exe === 'stdbuf') {
+    let i = 1;
+    while (i < tokens.length) {
+      const tok = tokens[i]!;
+      if (/^-[ioe]$/.test(tok) || /^--(input|output|error)$/.test(tok)) {
+        i += 2;
+      } else if (tok.startsWith('-')) {
+        i += 1;
+      } else {
+        break;
+      }
+    }
+    if (i < tokens.length) return tokens.slice(i);
+  }
+
+  if (['nohup', 'time', 'command'].includes(exe)) {
     let i = 1;
     while (i < tokens.length && tokens[i]!.startsWith('-')) i++;
     if (i < tokens.length) return tokens.slice(i);
@@ -269,6 +345,33 @@ export function normalizeCommandTokens(tokens: string[]): string[] {
   return tokens;
 }
 
+export function cleanShellGroupingAndKeywords(tokens: string[]): string[] {
+  const cleaned = [...tokens];
+  while (cleaned.length > 0 && (cleaned[0] === '{' || cleaned[0] === '(')) {
+    cleaned.shift();
+  }
+  while (cleaned.length > 0 && (cleaned[cleaned.length - 1] === '}' || cleaned[cleaned.length - 1] === ')')) {
+    cleaned.pop();
+  }
+  if (cleaned.length === 0) return cleaned;
+
+  if (cleaned[0]!.startsWith('(') || cleaned[0]!.startsWith('{')) {
+    cleaned[0] = cleaned[0]!.replace(/^[({\s]+/, '');
+  }
+  const last = cleaned.length - 1;
+  if (cleaned[last]!.endsWith(')') || cleaned[last]!.endsWith('}')) {
+    cleaned[last] = cleaned[last]!.replace(/[)}\s]+$/, '');
+  }
+  if (!cleaned[0]) cleaned.shift();
+  if (cleaned.length > 0 && !cleaned[cleaned.length - 1]) cleaned.pop();
+
+  const SHELL_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'fi', 'done', 'esac', '!']);
+  while (cleaned.length > 0 && SHELL_KEYWORDS.has(cleaned[0]!.toLowerCase())) {
+    cleaned.shift();
+  }
+  return cleaned;
+}
+
 /**
  * Recursively splits chained shell operators, unwraps subshells, normalizes command flags,
  * and returns canonical command strings for every leaf command.
@@ -286,7 +389,10 @@ export function extractLeafCommands(line: string): string[] {
     const rawTokens = splitCommand(part);
     if (rawTokens.length === 0) continue;
 
-    const unwrapped = unwrapSubshell(rawTokens);
+    const cleaned = cleanShellGroupingAndKeywords(rawTokens);
+    if (cleaned.length === 0) continue;
+
+    const unwrapped = unwrapSubshell(cleaned);
     const changed =
       unwrapped.length !== rawTokens.length ||
       unwrapped.some((t, i) => t !== rawTokens[i]);
@@ -309,21 +415,21 @@ export function extractLeafCommands(line: string): string[] {
   return result;
 }
 
-/** Pulls contents of `$(...)` and `` `...` `` outside quotes. */
+/** Pulls contents of `$(...)`, `<(...)`, `>(...)`, and `` `...` `` outside single quotes. */
 export function extractSubstitutions(line: string): string[] {
   const found: string[] = [];
-  let quote: '"' | "'" | undefined;
+  let inSingleQuote = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!;
-    if (quote !== undefined) {
-      if (ch === quote) quote = undefined;
+    if (inSingleQuote) {
+      if (ch === "'") inSingleQuote = false;
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
+    if (ch === "'") {
+      inSingleQuote = true;
       continue;
     }
-    if (ch === '$' && line[i + 1] === '(') {
+    if ((ch === '$' || ch === '<' || ch === '>') && line[i + 1] === '(') {
       let depth = 1;
       let j = i + 2;
       while (j < line.length && depth > 0) {
@@ -341,5 +447,44 @@ export function extractSubstitutions(line: string): string[] {
     }
   }
   return found.filter((s) => s.trim().length > 0);
+}
+
+/**
+ * Conservative safety net for lines with shell syntax:
+ * If a command line uses shell syntax, checks if the literal token prefix of any deny pattern
+ * (tokens preceding any wildcard `*` or `?`) appears as a contiguous subsequence in the line's tokens.
+ */
+export function checkDenySafetyNet(commandLine: string, denyPatterns: readonly string[]): boolean {
+  if (!hasShellSyntax(commandLine)) return false;
+
+  const lineTokens = commandLine
+    .split(/[\s;&|(){}<>`$"]+/)
+    .map((t) => normalizeExecutable(t.trim()))
+    .filter((t) => t.length > 0);
+
+  if (lineTokens.length === 0) return false;
+
+  for (const pattern of denyPatterns) {
+    const rawPatternTokens = splitCommand(pattern);
+    const literalTokens: string[] = [];
+    for (const pt of rawPatternTokens) {
+      if (pt.includes('*') || pt.includes('?')) break;
+      literalTokens.push(normalizeExecutable(pt));
+    }
+    if (literalTokens.length === 0) continue;
+
+    for (let i = 0; i <= lineTokens.length - literalTokens.length; i++) {
+      let match = true;
+      for (let j = 0; j < literalTokens.length; j++) {
+        if (lineTokens[i + j] !== literalTokens[j]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return true;
+    }
+  }
+
+  return false;
 }
 

@@ -8,6 +8,7 @@ import { newId } from '../util/ids.ts';
 import type { Logger } from '../util/log.ts';
 import { ensureInside } from '../util/path-guard.ts';
 import {
+  checkDenySafetyNet,
   commandLineOf,
   extractLeafCommands,
   hasShellSyntax,
@@ -114,6 +115,9 @@ export function explain(
     const leafCommands = extractLeafCommands(command);
     const targets = leafCommands.length > 0 ? leafCommands : [command];
     if (targets.some((leaf) => denyPatterns.some((p) => matchesCommand(p, leaf)))) {
+      return deny('deny_list');
+    }
+    if (checkDenySafetyNet(command, denyPatterns)) {
       return deny('deny_list');
     }
   }
