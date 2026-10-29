@@ -456,4 +456,127 @@ describe('RpcServer', () => {
     // Now idle timeout triggers shutdown
     await vi.waitFor(() => expect(shutdownCalled).toBe(true), { timeout: 1000 });
   });
+
+  it('handles null, primitive, and array JSON payloads safely without crashing (C0)', async () => {
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+
+    const nextMessage = (): Promise<{ error?: { code: number; message: string } }> =>
+      new Promise((resolve) => {
+        ws.once('message', (data) => resolve(JSON.parse(data.toString('utf8'))));
+      });
+
+    // Send JSON "null"
+    ws.send('null');
+    const res1 = await nextMessage();
+    expect(res1.error).toMatchObject({ code: -32600 });
+
+    // Send JSON "123"
+    ws.send('123');
+    const res2 = await nextMessage();
+    expect(res2.error).toMatchObject({ code: -32600 });
+
+    // Send JSON "[]"
+    ws.send('[]');
+    const res3 = await nextMessage();
+    expect(res3.error).toMatchObject({ code: -32600 });
+  });
+
+  it('closes connection if hello is not authenticated within auth timeout', async () => {
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      logger: createTestLogger(),
+      authTimeoutMs: 150,
+    });
+
+    const ws = await connectWs(server.port);
+    const closePromise = new Promise<{ code: number; reason: string }>((resolve) => {
+      ws.on('close', (code, reason) => resolve({ code, reason: reason.toString('utf8') }));
+    });
+
+    const closed = await closePromise;
+    expect(closed.code).toBe(4001);
+  });
+
+  it('rejects plan.update when baseVersion is missing or not a number', async () => {
+    const bus = createEventBus();
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const taskService = new TaskService({
+      store: fx.store,
+      bus,
+      clock: systemClock,
+      workspace,
+    });
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    await expect(
+      callRpc(ws, 2, 'plan.update', {
+        taskId: fx.taskId,
+        body: { summary: 's', subtasks: [] },
+      }),
+    ).rejects.toMatchObject({
+      code: -32602,
+    });
+  });
+
+  it('rejects file.readAtRef when ref starts with a dash', async () => {
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      workspace,
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    await expect(
+      callRpc(ws, 2, 'file.readAtRef', {
+        ref: '--output=evil',
+        path: 'src/index.ts',
+      }),
+    ).rejects.toMatchObject({
+      code: -32602,
+    });
+  });
 });

@@ -64,6 +64,7 @@ describe('OrchestraError', () => {
       AgentUnavailable: -32005,
       VersionConflict: -32006,
       NoIdeClient: -32007,
+      InvalidParams: -32602,
     });
   });
 

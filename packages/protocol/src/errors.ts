@@ -6,6 +6,7 @@ export const ErrorCodes = {
   AgentUnavailable: -32005,
   VersionConflict: -32006,
   NoIdeClient: -32007,
+  InvalidParams: -32602,
 } as const;
 export type ErrorName = keyof typeof ErrorCodes;
 export type ErrorCode = (typeof ErrorCodes)[ErrorName];

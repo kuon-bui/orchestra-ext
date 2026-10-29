@@ -54,6 +54,7 @@ export type RpcServerOptions = {
   workspace?: WorkspaceManager;
   registry?: AgentRegistry;
   idleTimeoutMs?: number;
+  authTimeoutMs?: number;
   onIdleShutdown?: () => void;
 };
 
@@ -75,6 +76,7 @@ type ClientConnection = {
   authenticated: boolean;
   clientName?: string;
   clientVersion?: string;
+  clientKind?: 'cli' | 'ide' | 'probe';
   isIdeClient: boolean;
   subscriptions: Map<string, { taskId?: string }>;
 };
@@ -95,6 +97,7 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
     workspace,
     registry,
     idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
+    authTimeoutMs = 5000,
     onIdleShutdown,
   } = options;
 
@@ -139,7 +142,7 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
     res.end();
   });
 
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 10 * 1024 * 1024 });
 
   httpServer.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     // 1. Origin header check: browser web sockets on localhost are strictly forbidden
@@ -174,144 +177,189 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
     connections.add(conn);
     resetIdleCheck();
 
+    let authTimer: NodeJS.Timeout | undefined;
+    if (authTimeoutMs > 0) {
+      authTimer = setTimeout(() => {
+        if (!conn.authenticated) {
+          try {
+            ws.close(4001, 'Authentication timeout');
+          } catch {
+            // ignore
+          }
+        }
+      }, authTimeoutMs);
+    }
+
     ws.on('message', async (data: Buffer | string) => {
-      let rawText: string;
-      if (typeof data === 'string') rawText = data;
-      else if (Buffer.isBuffer(data)) rawText = data.toString('utf8');
-      else rawText = Buffer.from(data as ArrayBuffer).toString('utf8');
-
-      let req: { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
       try {
-        req = JSON.parse(rawText);
-      } catch {
-        ws.send(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: null,
-            error: { code: -32700, message: 'Parse error: invalid JSON' },
-          }),
-        );
-        return;
-      }
+        let rawText: string;
+        if (typeof data === 'string') rawText = data;
+        else if (Buffer.isBuffer(data)) rawText = data.toString('utf8');
+        else rawText = Buffer.from(data as ArrayBuffer).toString('utf8');
 
-      const id = req.id ?? null;
-      const method = req.method as RpcMethodName | undefined;
-      const params = req.params ?? {};
-
-      if (!conn.authenticated) {
-        if (method !== 'hello') {
+        let req: { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
+        try {
+          req = JSON.parse(rawText);
+        } catch {
           ws.send(
             JSON.stringify({
               jsonrpc: '2.0',
-              id,
-              error: {
-                code: ErrorCodes.Unauthorized,
-                message: 'Unauthorized: first RPC call must be hello',
-              },
+              id: null,
+              error: { code: -32700, message: 'Parse error: invalid JSON' },
             }),
           );
-          ws.close(4001, 'Unauthorized');
           return;
         }
 
-        const providedToken = typeof params['token'] === 'string' ? params['token'] : '';
-        if (!safeTokenCompare(providedToken, token)) {
+        if (typeof req !== 'object' || req === null || Array.isArray(req)) {
           ws.send(
             JSON.stringify({
               jsonrpc: '2.0',
-              id,
-              error: {
-                code: ErrorCodes.Unauthorized,
-                message: 'Unauthorized: invalid token',
-              },
+              id: null,
+              error: { code: -32600, message: 'Invalid Request: payload must be a JSON object' },
             }),
           );
-          ws.close(4001, 'Unauthorized');
           return;
         }
 
-        const clientProtocolVersion = params['protocolVersion'];
-        if (clientProtocolVersion !== PROTOCOL_VERSION) {
-          ws.send(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id,
-              error: {
-                code: -32602,
-                message: `protocolVersion mismatch: client has ${clientProtocolVersion}, core has ${PROTOCOL_VERSION}`,
-                data: {
-                  clientProtocolVersion,
-                  coreProtocolVersion: PROTOCOL_VERSION,
+        const id = req.id ?? null;
+        const method = req.method as RpcMethodName | undefined;
+        const params = req.params ?? {};
+
+        if (!conn.authenticated) {
+          if (method !== 'hello') {
+            ws.send(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id,
+                error: {
+                  code: ErrorCodes.Unauthorized,
+                  message: 'Unauthorized: first RPC call must be hello',
                 },
+              }),
+            );
+            ws.close(4001, 'Unauthorized');
+            return;
+          }
+
+          const providedToken = typeof params['token'] === 'string' ? params['token'] : '';
+          if (!safeTokenCompare(providedToken, token)) {
+            ws.send(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id,
+                error: {
+                  code: ErrorCodes.Unauthorized,
+                  message: 'Unauthorized: invalid token',
+                },
+              }),
+            );
+            ws.close(4001, 'Unauthorized');
+            return;
+          }
+
+          const clientProtocolVersion = params['protocolVersion'];
+          if (clientProtocolVersion !== PROTOCOL_VERSION) {
+            ws.send(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id,
+                error: {
+                  code: -32602,
+                  message: `protocolVersion mismatch: client has ${clientProtocolVersion}, core has ${PROTOCOL_VERSION}`,
+                  data: {
+                    clientProtocolVersion,
+                    coreProtocolVersion: PROTOCOL_VERSION,
+                  },
+                },
+              }),
+            );
+            ws.close(4002, 'Protocol version mismatch');
+            return;
+          }
+
+          conn.authenticated = true;
+          conn.clientName = typeof params['clientName'] === 'string' ? params['clientName'] : undefined;
+          conn.clientVersion = typeof params['clientVersion'] === 'string' ? params['clientVersion'] : undefined;
+          const clientKind = typeof params['clientKind'] === 'string'
+            ? params['clientKind']
+            : conn.clientName === 'cli' || conn.clientName === 'mcp'
+              ? 'cli'
+              : conn.clientName === 'probe'
+                ? 'probe'
+                : 'ide';
+          conn.clientKind = clientKind as 'cli' | 'ide' | 'probe';
+          conn.isIdeClient = clientKind === 'ide';
+
+          if (authTimer) {
+            clearTimeout(authTimer);
+            authTimer = undefined;
+          }
+
+          ws.send(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id,
+              result: {
+                coreVersion: CORE_VERSION,
+                protocolVersion: PROTOCOL_VERSION,
+                capabilities: ['events', 'streaming', 'tools'],
               },
             }),
           );
-          ws.close(4002, 'Protocol version mismatch');
           return;
         }
 
-        conn.authenticated = true;
-        conn.clientName = typeof params['clientName'] === 'string' ? params['clientName'] : undefined;
-        conn.clientVersion = typeof params['clientVersion'] === 'string' ? params['clientVersion'] : undefined;
-        conn.isIdeClient = conn.clientName !== 'cli' && conn.clientName !== 'mcp';
-
-        ws.send(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id,
-            result: {
-              coreVersion: CORE_VERSION,
-              protocolVersion: PROTOCOL_VERSION,
-              capabilities: ['events', 'streaming', 'tools'],
-            },
-          }),
-        );
-        return;
-      }
-
-      if (!method || !RPC_METHODS.includes(method)) {
-        ws.send(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id,
-            error: { code: -32601, message: `Method not found: ${String(method)}` },
-          }),
-        );
-        return;
-      }
-
-      try {
-        const result = await handleRpcMethod(conn, method, params);
-        ws.send(JSON.stringify({ jsonrpc: '2.0', id, result: result ?? null }));
-      } catch (err: unknown) {
-        if (err instanceof OrchestraError) {
+        if (!method || !RPC_METHODS.includes(method)) {
           ws.send(
             JSON.stringify({
               jsonrpc: '2.0',
               id,
-              error: {
-                code: err.code,
-                message: err.message,
-                ...(err.data !== undefined ? { data: err.data } : {}),
-              },
+              error: { code: -32601, message: `Method not found: ${String(method)}` },
             }),
           );
-        } else {
-          ws.send(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id,
-              error: {
-                code: -32603,
-                message: (err as Error).message || 'Internal error',
-              },
-            }),
-          );
+          return;
         }
+
+        try {
+          const result = await handleRpcMethod(conn, method, params);
+          ws.send(JSON.stringify({ jsonrpc: '2.0', id, result: result ?? null }));
+        } catch (err: unknown) {
+          if (err instanceof OrchestraError) {
+            ws.send(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id,
+                error: {
+                  code: err.code,
+                  message: err.message,
+                  ...(err.data !== undefined ? { data: err.data } : {}),
+                },
+              }),
+            );
+          } else {
+            ws.send(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id,
+                error: {
+                  code: -32603,
+                  message: (err as Error).message || 'Internal error',
+                },
+              }),
+            );
+          }
+        }
+      } catch (fatalErr) {
+        logger.error('rpc: fatal error processing message', { error: String(fatalErr) });
       }
     });
 
     ws.on('close', () => {
+      if (authTimer) {
+        clearTimeout(authTimer);
+        authTimer = undefined;
+      }
       connections.delete(conn);
       resetIdleCheck();
     });
@@ -432,6 +480,9 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
         const taskId = String(params['taskId']);
         const baseVersion =
           typeof params['baseVersion'] === 'number' ? params['baseVersion'] : undefined;
+        if (baseVersion === undefined) {
+          throw new OrchestraError(ErrorCodes.InvalidParams, 'plan.update requires numeric baseVersion');
+        }
         const body = params['body'] as PlanV1;
         const planRecord = await taskService.savePlan(taskId, body, 'user', baseVersion);
         return { version: planRecord.version };
@@ -551,7 +602,11 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
 
       case 'file.readAtRef': {
         if (!workspace) throw new OrchestraError(ErrorCodes.InvalidState, 'WorkspaceManager not configured');
-        const content = await workspace.readFileAtRef(String(params['ref']), String(params['path']));
+        const ref = String(params['ref']);
+        if (ref.startsWith('-')) {
+          throw new OrchestraError(ErrorCodes.InvalidParams, 'Invalid git ref: cannot start with a dash');
+        }
+        const content = await workspace.readFileAtRef(ref, String(params['path']));
         return { content };
       }
 
