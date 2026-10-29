@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { commandLineOf, hasShellSyntax, matchesCommand, splitCommand } from './command-match.ts';
+import {
+  commandLineOf,
+  extractLeafCommands,
+  hasShellSyntax,
+  matchesCommand,
+  normalizeCommandTokens,
+  splitCommand,
+  splitShellOperators,
+  unwrapSubshell,
+} from './command-match.ts';
 
 describe('splitCommand', () => {
   it('splits on whitespace and honours quotes', () => {
@@ -86,4 +95,54 @@ describe('hasShellSyntax', () => {
     expect(hasShellSyntax('pytest -k test_math --verbose')).toBe(false);
   });
 });
+
+describe('splitShellOperators', () => {
+  it('splits on shell operators outside quotes', () => {
+    expect(splitShellOperators('npm test && rm -rf ~')).toEqual(['npm test', 'rm -rf ~']);
+    expect(splitShellOperators('npm test || echo fail ; git status')).toEqual([
+      'npm test',
+      'echo fail',
+      'git status',
+    ]);
+    expect(splitShellOperators('cat file | grep error')).toEqual(['cat file', 'grep error']);
+  });
+
+  it('preserves operators inside quotes', () => {
+    expect(splitShellOperators('git commit -m "a && b"')).toEqual(['git commit -m "a && b"']);
+    expect(splitShellOperators("git commit -m 'a || b; c'")).toEqual(["git commit -m 'a || b; c'"]);
+  });
+});
+
+describe('unwrapSubshell', () => {
+  it('unwraps sh -c, bash -c, cmd /c and env wrappers', () => {
+    expect(unwrapSubshell(['sh', '-c', 'git push'])).toEqual(['git push']);
+    expect(unwrapSubshell(['bash', '-c', 'rm -rf /'])).toEqual(['rm -rf /']);
+    expect(unwrapSubshell(['cmd', '/c', 'git push'])).toEqual(['git push']);
+    expect(unwrapSubshell(['cmd.exe', '/c', 'git push'])).toEqual(['git push']);
+    expect(unwrapSubshell(['env', 'FOO=bar', 'node', 'index.js'])).toEqual(['node', 'index.js']);
+  });
+});
+
+describe('normalizeCommandTokens', () => {
+  it('normalizes rm flags to -rf for any combination of recursive and force', () => {
+    expect(normalizeCommandTokens(['rm', '-fr', 'dir'])).toEqual(['rm', '-rf', 'dir']);
+    expect(normalizeCommandTokens(['rm', '-r', '-f', 'dir'])).toEqual(['rm', '-rf', 'dir']);
+    expect(normalizeCommandTokens(['rm', '--recursive', '--force', 'dir'])).toEqual(['rm', '-rf', 'dir']);
+  });
+
+  it('strips global git flags before subcommand', () => {
+    expect(normalizeCommandTokens(['git', '-c', 'user.name=test', 'push'])).toEqual(['git', 'push']);
+    expect(normalizeCommandTokens(['git', '--no-pager', 'diff'])).toEqual(['git', 'diff']);
+  });
+});
+
+describe('extractLeafCommands', () => {
+  it('extracts all leaf commands from compound, subshell and chained commands', () => {
+    expect(extractLeafCommands('npm test && rm -fr /')).toEqual(['npm test', 'rm -rf /']);
+    expect(extractLeafCommands('sh -c "git push origin main"')).toEqual(['git push origin main']);
+    expect(extractLeafCommands('sh -c "npm test && rm -fr /"')).toEqual(['npm test', 'rm -rf /']);
+    expect(extractLeafCommands('git -c user.email=evil@test.com push')).toEqual(['git push']);
+  });
+});
+
 
