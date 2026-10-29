@@ -130,4 +130,22 @@ describe('orchestra run (child process)', () => {
     expect(result.code, `stderr=${result.stderr}\nstdout=${result.stdout}`).toBe(0);
     expect(result.stdout).toMatch(/task completed/);
   });
+
+  it('refuses to auto-approve in step mode when stdin is not a TTY and --yes is omitted', async () => {
+    const result = await runCli(
+      [
+        'run',
+        'Add a greeting module.',
+        '--repo',
+        repo.path,
+        '--mode',
+        'step',
+        '--title',
+        'greeting',
+      ],
+      { ...process.env, ORCHESTRA_HOME: process.env.ORCHESTRA_HOME! },
+    );
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain('--yes');
+  });
 });

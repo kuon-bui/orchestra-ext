@@ -18,6 +18,7 @@ export async function promptLine(
   question: string,
   signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) return '';
   if (!io.input.isTTY) {
     io.output.write(question);
     io.output.write('(stdin is not a terminal: using default)\n');

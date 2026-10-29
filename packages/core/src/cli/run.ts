@@ -123,6 +123,7 @@ async function approvePlanFlow(
   io: CliIo,
   yes: boolean,
   mode: TaskMode,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (yes || mode === 'auto') {
     // Auto mode already approved inside the planner; --yes approves the latest proposed plan.
@@ -132,7 +133,14 @@ async function approvePlanFlow(
     return;
   }
 
+  if (!io.stdin.isTTY) {
+    io.stderr.write('orchestra run: stdin is not a terminal; --yes is required to approve in step mode\n');
+    await client.call('task.cancel', { taskId });
+    return;
+  }
+
   for (;;) {
+    if (signal?.aborted) return;
     const detail = await client.call('task.get', { taskId });
     if (detail.task.state !== 'awaiting_plan_approval') return;
     const proposed = detail.plans.filter((p) => p.status === 'proposed').at(-1);
@@ -142,6 +150,7 @@ async function approvePlanFlow(
       await promptLine(
         { input: io.stdin, output: io.stdout },
         'approve plan? [y]es / [e]dit / [n]o (default y): ',
+        signal,
       )
     )
       .trim()
@@ -173,6 +182,7 @@ async function decideReviewFlow(
   taskId: string,
   io: CliIo,
   yes: boolean,
+  signal?: AbortSignal,
 ): Promise<void> {
   const detail = await client.call('task.get', { taskId });
   if (detail.task.state !== 'awaiting_user_review') return;
@@ -183,13 +193,21 @@ async function decideReviewFlow(
 
   let decision: ReviewDecision = 'keep_branch';
   if (!yes) {
-    const raw = (
-      await promptLine({ input: io.stdin, output: io.stdout }, formatDecisionPrompt('keep_branch'))
-    )
-      .trim()
-      .toLowerCase();
-    if (raw && (REVIEW_DECISIONS as readonly string[]).includes(raw)) {
-      decision = raw as ReviewDecision;
+    if (!io.stdin.isTTY) {
+      io.stderr.write('orchestra run: stdin is not a terminal; defaulting review to keep_branch\n');
+    } else {
+      const raw = (
+        await promptLine(
+          { input: io.stdin, output: io.stdout },
+          formatDecisionPrompt('keep_branch'),
+          signal,
+        )
+      )
+        .trim()
+        .toLowerCase();
+      if (raw && (REVIEW_DECISIONS as readonly string[]).includes(raw)) {
+        decision = raw as ReviewDecision;
+      }
     }
   }
   await client.call('review.decide', { taskId, decision });
@@ -230,12 +248,14 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
   let handledPlan = false;
   // In-flight guard (not one-shot): request_changes returns to awaiting_user_review later.
   let reviewInFlight = false;
+  const promptAbort = new AbortController();
   let settled: (state: TaskState) => void;
   let settleOnce = false;
   const done = new Promise<TaskState>((resolve) => {
     settled = (state) => {
       if (settleOnce) return;
       settleOnce = true;
+      promptAbort.abort();
       resolve(state);
     };
   });
@@ -243,7 +263,7 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
   const startReviewFlow = (taskId: string): void => {
     if (reviewInFlight) return;
     reviewInFlight = true;
-    void decideReviewFlow(client, taskId, io, args.yes)
+    void decideReviewFlow(client, taskId, io, args.yes, promptAbort.signal)
       .catch((err) => {
         io.stderr.write(`orchestra run: review flow failed: ${(err as Error).message}\n`);
         settled('failed');
@@ -272,6 +292,7 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
               detail: payload.detail,
               options: (payload.options ?? []) as Parameters<typeof askPermissionOption>[1]['options'],
             },
+            promptAbort.signal,
           );
           if (payload.requestId) {
             await client.call('permission.respond', { requestId: payload.requestId, optionId });
@@ -288,7 +309,7 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
         handledPlan = true;
         // Auto mode: planner already calls plan.approve; CLI must not race it.
         if (args.mode !== 'auto') {
-          void approvePlanFlow(client, String(ev.taskId), io, args.yes, args.mode).catch((err) => {
+          void approvePlanFlow(client, String(ev.taskId), io, args.yes, args.mode, promptAbort.signal).catch((err) => {
             io.stderr.write(`orchestra run: plan flow failed: ${(err as Error).message}\n`);
           });
         }
@@ -318,13 +339,13 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
     const detail = await client.call('task.get', { taskId });
     if (detail.task.state === 'awaiting_plan_approval' && !handledPlan) {
       handledPlan = true;
-      if (args.mode !== 'auto') await approvePlanFlow(client, taskId, io, args.yes, args.mode);
+      if (args.mode !== 'auto') await approvePlanFlow(client, taskId, io, args.yes, args.mode, promptAbort.signal);
     }
     if (detail.task.state === 'awaiting_user_review') {
       if (!reviewInFlight) {
         reviewInFlight = true;
         try {
-          await decideReviewFlow(client, taskId, io, args.yes);
+          await decideReviewFlow(client, taskId, io, args.yes, promptAbort.signal);
         } catch (err) {
           io.stderr.write(`orchestra run: review flow failed: ${(err as Error).message}\n`);
           settled!('failed');

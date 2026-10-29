@@ -1,7 +1,7 @@
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import type { PermissionOption } from '@orchestra/protocol';
-import { askPermissionOption } from './prompt.ts';
+import { askPermissionOption, promptLine } from './prompt.ts';
 
 const options: PermissionOption[] = [
   { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
@@ -15,6 +15,18 @@ function ttyIo() {
   output.on('data', (c: Buffer | string) => chunks.push(String(c)));
   return { input, output, text: () => chunks.join('') };
 }
+
+describe('promptLine', () => {
+  it('returns empty string immediately if signal is already aborted', async () => {
+    const io = ttyIo();
+    const controller = new AbortController();
+    controller.abort();
+
+    const res = await promptLine(io, 'question?', controller.signal);
+    expect(res).toBe('');
+    expect(io.text()).toBe('');
+  });
+});
 
 describe('askPermissionOption stdin queue', () => {
   it('serializes parallel asks so answers map 1:1', async () => {
