@@ -207,4 +207,64 @@ describe('task controls', () => {
     expect(store.tasks.get(task.id)?.state).toBe('cancelled');
     expect(store.runs.get(runId)?.state).toBe('cancelled');
   });
+
+  it('rejects skipSubtask if parent task is completed or cancelled', async () => {
+    const { task, subtaskId } = await setupRunningTask();
+    store.tasks.update(task.id, { state: 'completed' });
+
+    await expect(engine.skipSubtask(subtaskId, 'not needed')).rejects.toThrow(
+      /cannot skip subtask of finished task/,
+    );
+  });
+
+  it('rejects skipSubtask if subtask is currently in_progress or merged', async () => {
+    const { subtaskId } = await setupRunningTask();
+    store.subtasks.update(subtaskId, { state: 'in_progress' });
+
+    await expect(engine.skipSubtask(subtaskId, 'not needed')).rejects.toThrow(
+      /cannot skip subtask in state in_progress/,
+    );
+  });
+
+  it('rejects retrySubtask and reassignSubtask if parent task is finished', async () => {
+    const { task, subtaskId } = await setupRunningTask();
+    store.tasks.update(task.id, { state: 'failed' });
+
+    await expect(engine.retrySubtask(subtaskId)).rejects.toThrow(
+      /cannot modify subtask of finished task/,
+    );
+    await expect(engine.reassignSubtask(subtaskId, 'agent-x')).rejects.toThrow(
+      /cannot modify subtask of finished task/,
+    );
+  });
+
+  it('cancels active runs on budget_exceeded pause but not on manual pause', async () => {
+    const { task } = await setupRunningTask();
+    const runId = newId();
+    store.runs.insert({
+      id: runId,
+      taskId: task.id,
+      kind: 'implement',
+      agentId: 'mock',
+      state: 'running',
+      startedAt: Date.now(),
+    });
+
+    // Manual pause: does NOT cancel running runs
+    await engine.taskService.transitionTask(task.id, 'paused', 'user pause');
+    await engine.settled();
+    expect(store.runs.get(runId)?.state).toBe('running');
+
+    // Resume
+    await engine.taskService.transitionTask(task.id, 'running', 'user resume');
+    await engine.settled();
+
+    // Budget exceeded pause: cancels active runs immediately
+    await engine.taskService.transitionTask(task.id, 'paused', 'budget_exceeded: usd', {
+      metric: 'usd',
+      limit: 10,
+    });
+    await engine.settled();
+    expect(store.runs.get(runId)?.state).toBe('cancelled');
+  });
 });

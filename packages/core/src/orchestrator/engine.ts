@@ -488,7 +488,11 @@ export class Engine {
     }
   }
 
-  private onTaskStateChanged(taskId: string, { from, to }: StateChange): void {
+  private onTaskStateChanged(
+    taskId: string,
+    payload: StateChange & Record<string, unknown>,
+  ): void {
+    const { from, to, reason, metric } = payload;
     const key = `${taskId}|${from}`;
     this.stopSignals.get(key)?.abort();
     this.stopSignals.delete(key);
@@ -506,6 +510,14 @@ export class Engine {
           });
         })(),
       );
+      return;
+    }
+    if (to === 'paused') {
+      const isBudgetPause =
+        metric !== undefined || (typeof reason === 'string' && reason.startsWith('budget_exceeded'));
+      if (isBudgetPause) {
+        this.track(this.cancelActiveRuns(taskId));
+      }
       return;
     }
     if (from !== 'paused') return;
@@ -547,6 +559,9 @@ export class Engine {
     const { taskId } = subtask;
     const task = this.store.tasks.get(taskId);
     if (!task) throw new OrchestraError(ErrorCodes.NotFound, `task ${taskId} not found`);
+    if (TERMINAL_TASK_STATES.includes(task.state)) {
+      throw new OrchestraError(ErrorCodes.InvalidState, 'cannot modify subtask of finished task');
+    }
 
     const worktree = this.options.workspace.worktreePath(taskId, subtask.key);
     if (existsSync(worktree)) {
@@ -583,6 +598,10 @@ export class Engine {
     if (!subtask) throw new OrchestraError(ErrorCodes.NotFound, `subtask ${subtaskId} not found`);
     const { taskId } = subtask;
     const task = this.store.tasks.get(taskId);
+    if (!task) throw new OrchestraError(ErrorCodes.NotFound, `task ${taskId} not found`);
+    if (TERMINAL_TASK_STATES.includes(task.state)) {
+      throw new OrchestraError(ErrorCodes.InvalidState, 'cannot modify subtask of finished task');
+    }
 
     if (subtask.state === 'blocked') {
       const worktree = this.options.workspace.worktreePath(taskId, subtask.key);
@@ -615,7 +634,16 @@ export class Engine {
   async skipSubtask(subtaskId: string, reason: string): Promise<void> {
     const subtask = this.store.subtasks.get(subtaskId);
     if (!subtask) throw new OrchestraError(ErrorCodes.NotFound, `subtask ${subtaskId} not found`);
+    const task = this.store.tasks.get(subtask.taskId);
+    if (!task || TERMINAL_TASK_STATES.includes(task.state)) {
+      throw new OrchestraError(ErrorCodes.InvalidState, 'cannot skip subtask of finished task');
+    }
+    if (subtask.state === 'in_progress' || subtask.state === 'in_review' || subtask.state === 'merged') {
+      throw new OrchestraError(ErrorCodes.InvalidState, `cannot skip subtask in state ${subtask.state}`);
+    }
     await this.taskService.transitionSubtask(subtaskId, 'skipped', reason);
+    this.tick(task.id);
+    this.integrate(task.id);
   }
 
   async decideReview(input: {
