@@ -28,6 +28,55 @@ export function coreLockPath(repoPath: string): string {
   return path.join(repoPath, '.orchestra', 'core.lock');
 }
 
+export function coreLockClaimPath(repoPath: string): string {
+  return `${coreLockPath(repoPath)}.claim`;
+}
+
+interface LockClaim {
+  pid: number;
+  at: number;
+}
+
+function tryAcquireClaim(claimFile: string): boolean {
+  const claimData: LockClaim = { pid: process.pid, at: Date.now() };
+  try {
+    writeFileSync(claimFile, JSON.stringify(claimData) + '\n', { flag: 'wx', mode: 0o600 });
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+      throw err;
+    }
+  }
+
+  // Claim file exists. Check if it is orphaned (PID dead or older than 10s).
+  try {
+    const raw = readFileSync(claimFile, 'utf8');
+    const existingClaim = JSON.parse(raw) as LockClaim;
+    const isStale =
+      typeof existingClaim?.pid !== 'number' ||
+      !isAlive(existingClaim.pid) ||
+      (typeof existingClaim.at === 'number' && Date.now() - existingClaim.at > 10_000);
+    if (isStale) {
+      try {
+        rmSync(claimFile, { force: true });
+      } catch {
+        // ignore
+      }
+      writeFileSync(claimFile, JSON.stringify(claimData) + '\n', { flag: 'wx', mode: 0o600 });
+      return true;
+    }
+  } catch {
+    try {
+      rmSync(claimFile, { force: true });
+      writeFileSync(claimFile, JSON.stringify(claimData) + '\n', { flag: 'wx', mode: 0o600 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function readCoreLock(repoPath: string): CoreLockData | undefined {
   const file = coreLockPath(repoPath);
   if (!existsSync(file)) return undefined;
@@ -162,41 +211,58 @@ export async function acquireCoreLock(
     }
   }
 
-  // File exists: inspect
-  const existing = readCoreLock(repoPath);
-  if (existing) {
-    const alive = isAlive(existing.pid);
-    if (alive) {
-      if (existing.port === 0) {
-        // A core with this PID is currently starting up: wait briefly for it to bind its port.
-        let startingLock = existing;
-        const startWait = Date.now();
-        while (startingLock.port === 0 && Date.now() - startWait < 5000 && isAlive(startingLock.pid)) {
-          await new Promise((r) => setTimeout(r, 100));
-          const refreshed = readCoreLock(repoPath);
-          if (refreshed) startingLock = refreshed;
-        }
-        if (isAlive(startingLock.pid)) {
-          const prober = options.probe ?? probeCoreServer;
-          const responsive = startingLock.port > 0 ? await prober(startingLock).catch(() => false) : true;
-          if (responsive) {
-            throw new CoreAlreadyRunningError(startingLock);
+  // File exists: acquire claim mutex before inspecting or replacing stale lock
+  const claimFile = coreLockClaimPath(repoPath);
+  if (!tryAcquireClaim(claimFile)) {
+    const current = readCoreLock(repoPath);
+    if (current) {
+      throw new CoreAlreadyRunningError(current);
+    }
+    throw new Error('core lock acquisition contended: another process is taking over');
+  }
+
+  try {
+    const existing = readCoreLock(repoPath);
+    if (existing) {
+      const alive = isAlive(existing.pid);
+      if (alive) {
+        if (existing.port === 0) {
+          // A core with this PID is currently starting up: wait briefly for it to bind its port.
+          let startingLock = existing;
+          const startWait = Date.now();
+          while (startingLock.port === 0 && Date.now() - startWait < 5000 && isAlive(startingLock.pid)) {
+            await new Promise((r) => setTimeout(r, 100));
+            const refreshed = readCoreLock(repoPath);
+            if (refreshed) startingLock = refreshed;
           }
-        }
-      } else {
-        const prober = options.probe ?? probeCoreServer;
-        const responsive = await prober(existing).catch(() => false);
-        if (responsive) {
-          throw new CoreAlreadyRunningError(existing);
+          if (isAlive(startingLock.pid)) {
+            const prober = options.probe ?? probeCoreServer;
+            const responsive = startingLock.port > 0 ? await prober(startingLock).catch(() => false) : true;
+            if (responsive) {
+              throw new CoreAlreadyRunningError(startingLock);
+            }
+          }
+        } else {
+          const prober = options.probe ?? probeCoreServer;
+          const responsive = await prober(existing).catch(() => false);
+          if (responsive) {
+            throw new CoreAlreadyRunningError(existing);
+          }
         }
       }
     }
-  }
 
-  // Stale lock: replace atomically via temporary file and rename
-  atomicWriteLock(lockFile, fullData);
-  assertOwnsCoreLock(repoPath, fullData.token);
-  return fullData;
+    // Stale lock: replace atomically via temporary file and rename
+    atomicWriteLock(lockFile, fullData);
+    assertOwnsCoreLock(repoPath, fullData.token);
+    return fullData;
+  } finally {
+    try {
+      rmSync(claimFile, { force: true });
+    } catch {
+      // ignore
+    }
+  }
 }
 
 /** After write/rename: confirm we still own the lock (lost race → throw). */

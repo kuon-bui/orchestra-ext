@@ -210,4 +210,106 @@ describe('core.lock', () => {
     expect(updated.port).toBe(54321);
     expect(readCoreLock(repo.path)?.port).toBe(54321);
   });
+
+  it('serializes stale core lock takeover so only one of two concurrent cores succeeds', async () => {
+    const file = coreLockPath(repo.path);
+    mkdirSync(path.dirname(file), { recursive: true });
+    // Write stale lock with dead/unresponsive server
+    writeFileSync(
+      file,
+      JSON.stringify({
+        port: 5555,
+        token: 'stale-token',
+        pid: process.pid,
+        coreVersion: '0.1.0',
+        protocolVersion: PROTOCOL_VERSION,
+        startedAt: Date.now() - 100000,
+      }),
+      { mode: 0o600 },
+    );
+
+    const slowProbe = async () => {
+      await new Promise((r) => setTimeout(r, 60));
+      return false;
+    };
+
+    const coreA = acquireCoreLock(
+      repo.path,
+      {
+        port: 1111,
+        token: 'token-A',
+        pid: process.pid,
+        coreVersion: '0.1.0',
+        protocolVersion: PROTOCOL_VERSION,
+      },
+      { probe: slowProbe },
+    );
+
+    const coreB = acquireCoreLock(
+      repo.path,
+      {
+        port: 2222,
+        token: 'token-B',
+        pid: process.pid,
+        coreVersion: '0.1.0',
+        protocolVersion: PROTOCOL_VERSION,
+      },
+      { probe: slowProbe },
+    );
+
+    const results = await Promise.allSettled([coreA, coreB]);
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+
+    const winnerToken = (fulfilled[0] as PromiseFulfilledResult<CoreLockData>).value.token;
+    expect(readCoreLock(repo.path)?.token).toBe(winnerToken);
+  });
+
+  it('cleans up orphaned claim file from dead process or expired timestamp', async () => {
+    const file = coreLockPath(repo.path);
+    const claimFile = `${file}.claim`;
+    mkdirSync(path.dirname(file), { recursive: true });
+
+    // Write stale lock
+    writeFileSync(
+      file,
+      JSON.stringify({
+        port: 5555,
+        token: 'stale-token',
+        pid: 9999999,
+        coreVersion: '0.1.0',
+        protocolVersion: PROTOCOL_VERSION,
+        startedAt: Date.now() - 100000,
+      }),
+      { mode: 0o600 },
+    );
+
+    // Write orphaned claim file with dead pid
+    writeFileSync(
+      claimFile,
+      JSON.stringify({
+        pid: 9999999,
+        at: Date.now() - 5000,
+      }),
+      { mode: 0o600 },
+    );
+
+    const lock = await acquireCoreLock(
+      repo.path,
+      {
+        port: 1111,
+        token: 'winner-tok',
+        pid: process.pid,
+        coreVersion: '0.1.0',
+        protocolVersion: PROTOCOL_VERSION,
+      },
+      { probe: async () => false },
+    );
+
+    expect(lock.token).toBe('winner-tok');
+    expect(existsSync(claimFile)).toBe(false);
+  });
 });
