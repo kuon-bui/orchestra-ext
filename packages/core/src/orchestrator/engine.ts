@@ -531,6 +531,10 @@ export class Engine {
     await this.taskService.transitionTask(taskId, 'cancelled', 'user cancel');
   }
 
+  resumeTask(taskId: string): void {
+    this.resume(taskId);
+  }
+
   async retrySubtask(subtaskId: string, agentId?: string): Promise<{ runId: string }> {
     const subtask = this.store.subtasks.get(subtaskId);
     if (!subtask) throw new OrchestraError(ErrorCodes.NotFound, `subtask ${subtaskId} not found`);

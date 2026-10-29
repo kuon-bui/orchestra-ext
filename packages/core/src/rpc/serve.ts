@@ -123,9 +123,11 @@ export async function runServe(argv: string[], io: CliIo): Promise<number> {
     workspace,
     repoPath,
     logger,
+    publisher,
     startPlanning: (taskId) => engine.startTask(taskId),
     startIntegration: (taskId) => engine.integrate(taskId),
     tickTask: (taskId) => engine.scheduler.tick(taskId),
+    resumeTask: (taskId) => engine.resumeTask(taskId),
   });
   await purgeOldTasks({
     store,

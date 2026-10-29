@@ -1,6 +1,7 @@
 import { existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { TaskState } from '@orchestra/protocol';
+import type { EventPublisher } from '../store/event-publisher.ts';
 import type { Store } from '../store/index.ts';
 import { isAlive, killTree } from '../util/process-tree.ts';
 import { repoDataDir } from '../util/paths.ts';
@@ -14,9 +15,11 @@ export type RecoveryOptions = {
   workspace: WorkspaceManager;
   repoPath: string;
   logger: Logger;
+  publisher?: EventPublisher;
   startPlanning?: (taskId: string) => Promise<void> | void;
   startIntegration?: (taskId: string) => Promise<void> | void;
   tickTask?: (taskId: string) => Promise<void> | void;
+  resumeTask?: (taskId: string) => Promise<void> | void;
 };
 
 export type PurgeOptions = {
@@ -27,7 +30,7 @@ export type PurgeOptions = {
 };
 
 export async function recover(options: RecoveryOptions): Promise<void> {
-  const { store, workspace, logger, startPlanning, startIntegration, tickTask } = options;
+  const { store, workspace, logger, publisher, startPlanning, startIntegration, tickTask, resumeTask } = options;
 
   // 1. Recover active runs across all tasks
   const allActiveRuns = store.db.sqlite
@@ -39,6 +42,15 @@ export async function recover(options: RecoveryOptions): Promise<void> {
     store.runs.update(r.id, {
       state: 'failed',
       stopReason: 'core_restart',
+    });
+    publisher?.transact((append) => {
+      append({
+        taskId: r.task_id,
+        runId: r.id,
+        type: 'run.ended',
+        ts: Date.now(),
+        payload: { state: 'failed', stopReason: 'core_restart' },
+      });
     });
 
     if (r.pid !== null && isAlive(r.pid)) {
@@ -100,7 +112,11 @@ export async function recover(options: RecoveryOptions): Promise<void> {
   // 4. Tasks in running
   const runningTasks = store.tasks.list({ state: 'running' });
   for (const task of runningTasks) {
-    await tickTask?.(task.id);
+    if (resumeTask) {
+      await resumeTask(task.id);
+    } else if (tickTask) {
+      await tickTask(task.id);
+    }
   }
 }
 

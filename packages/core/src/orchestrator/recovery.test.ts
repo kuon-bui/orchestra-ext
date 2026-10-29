@@ -1,11 +1,14 @@
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { CoreEvent } from '@orchestra/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTempRepo } from '../../test/helpers/temp-repo.ts';
 import type { TempRepo } from '../../test/helpers/temp-repo.ts';
 import { openStore } from '../store/index.ts';
 import type { Store } from '../store/index.ts';
+import { createEventPublisher } from '../store/event-publisher.ts';
+import { createEventBus } from '../util/event-bus.ts';
 import { createTranscriptWriter } from '../store/transcript.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { repoDataDir } from '../util/paths.ts';
@@ -203,5 +206,80 @@ describe('recovery', () => {
 
     // Recent task retained
     expect(store.tasks.get(taskIdRecent)).toBeDefined();
+  });
+
+  it('publishes run.ended event when failing orphaned runs on recovery', async () => {
+    const taskId = '01JA0000000000000000000091';
+    const runId = '01JA0000000000000000000092';
+    const baseCommit = await workspace.headCommit();
+
+    store.tasks.insert({
+      id: taskId,
+      title: 'T1',
+      description: 'D1',
+      state: 'running',
+      mode: 'auto',
+      baseCommit,
+      integrationBranch: `orchestra/${taskId}`,
+      createdAt: 1000,
+      updatedAt: 1000,
+    });
+    store.runs.insert({
+      id: runId,
+      taskId,
+      kind: 'implement',
+      agentId: 'claude',
+      state: 'running',
+      startedAt: 1000,
+    });
+
+    const events: CoreEvent[] = [];
+    const bus = createEventBus();
+    bus.on('*', (e) => events.push(e));
+    const publisher = createEventPublisher(store, bus);
+
+    await recover({
+      store,
+      workspace,
+      repoPath: repo.path,
+      logger: createTestLogger(),
+      publisher,
+    });
+
+    expect(events.some((e) => e.type === 'run.ended' && e.runId === runId)).toBe(true);
+    const endEvent = events.find((e) => e.type === 'run.ended' && e.runId === runId);
+    expect(endEvent?.payload).toMatchObject({
+      state: 'failed',
+      stopReason: 'core_restart',
+    });
+  });
+
+  it('resumes running task using resumeTask callback on recovery', async () => {
+    const taskId = '01JA0000000000000000000081';
+    const baseCommit = await workspace.headCommit();
+    store.tasks.insert({
+      id: taskId,
+      title: 'T1',
+      description: 'D1',
+      state: 'running',
+      mode: 'auto',
+      baseCommit,
+      integrationBranch: `orchestra/${taskId}`,
+      createdAt: 1000,
+      updatedAt: 1000,
+    });
+
+    let resumedTaskId: string | undefined;
+    await recover({
+      store,
+      workspace,
+      repoPath: repo.path,
+      logger: createTestLogger(),
+      resumeTask: (id) => {
+        resumedTaskId = id;
+      },
+    });
+
+    expect(resumedTaskId).toBe(taskId);
   });
 });
