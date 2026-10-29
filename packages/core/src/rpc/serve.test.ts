@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -105,5 +106,45 @@ describe('orchestra serve CLI', () => {
     // First server completes when idle timeout expires
     const exit1 = await serve1;
     expect(exit1).toBe(0);
+  });
+
+  it('publishes bound port in core lock when explicit --port is provided', async () => {
+    const freePort = await new Promise<number>((resolve, reject) => {
+      const srv = net.createServer();
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        if (typeof addr === 'object' && addr !== null) {
+          const p = addr.port;
+          srv.close((err) => (err ? reject(err) : resolve(p)));
+        } else {
+          srv.close(() => reject(new Error('no address')));
+        }
+      });
+    });
+
+    const { io, stdout } = capture();
+    const servePromise = runCli(
+      ['serve', '--repo', repo.path, '--port', String(freePort), '--idle-timeout-sec', '0.2'],
+      io,
+    );
+
+    const deadline = Date.now() + 5000;
+    while (!stdout().includes('listening') && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(stdout()).toContain(`listening on ws://127.0.0.1:${freePort}/rpc`);
+
+    const lock = readCoreLock(repo.path);
+    expect(lock).not.toBeNull();
+    expect(lock?.port).toBe(freePort);
+
+    // Verify client can connect to the explicitly specified port
+    const client = await connectOrSpawn(repo.path, { spawnAllowed: false });
+    const listRes = await client.call('task.list', {});
+    expect(listRes).toHaveProperty('items');
+    await client.close();
+
+    const code = await servePromise;
+    expect(code).toBe(0);
   });
 });

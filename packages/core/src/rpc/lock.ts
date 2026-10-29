@@ -222,11 +222,21 @@ function atomicWriteLock(lockFile: string, data: CoreLockData): void {
   }
 }
 
-export function updateCoreLock(repoPath: string, update: Partial<CoreLockData>): CoreLockData {
+export function updateCoreLock(
+  repoPath: string,
+  update: Partial<CoreLockData>,
+  owner?: { pid?: number; token?: string },
+): CoreLockData {
   const lockFile = coreLockPath(repoPath);
   const existing = readCoreLock(repoPath);
   if (!existing) {
     throw new Error(`Cannot update core lock: ${lockFile} does not exist`);
+  }
+  if (owner?.pid !== undefined && existing.pid !== owner.pid) {
+    throw new Error(`Cannot update core lock: lock owned by pid ${existing.pid}, not ${owner.pid}`);
+  }
+  if (owner?.token !== undefined && existing.token !== owner.token) {
+    throw new Error('lost core lock: on-disk token mismatch');
   }
   const merged: CoreLockData = {
     ...existing,

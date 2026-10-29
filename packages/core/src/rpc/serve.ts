@@ -180,9 +180,7 @@ export async function runServe(argv: string[], io: CliIo): Promise<number> {
     return 1;
   }
 
-  if (server.port !== port) {
-    updateCoreLock(repoPath, { port: server.port });
-  }
+  updateCoreLock(repoPath, { port: server.port }, { pid: process.pid, token });
 
   io.stdout.write(`Orchestra core listening on ws://127.0.0.1:${server.port}/rpc\n`);
 
