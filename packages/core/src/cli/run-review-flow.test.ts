@@ -135,4 +135,98 @@ describe('runRun review flow', () => {
     const code = await runRun(['desc', '--yes', '--repo', process.cwd()], makeIo());
     expect(code).toBe(1);
   });
+
+  it('prompts for feedback when request_changes is selected and sends feedback in review.decide', async () => {
+    let capturedParams: unknown;
+    const client = mockClient({
+      createState: 'awaiting_user_review',
+      onDecide: () => {},
+    });
+    const origCall = client.call.bind(client);
+    client.call = async (method: string, params: unknown) => {
+      if (method === 'review.decide') {
+        capturedParams = params;
+      }
+      return origCall(method, params);
+    };
+    connectOrSpawn.mockResolvedValue(client);
+
+    const io = makeIo();
+    (io.stdin as { isTTY?: boolean }).isTTY = true;
+    const stderrChunks: string[] = [];
+    io.stderr.on('data', (d) => stderrChunks.push(String(d)));
+
+    const runPromise = runRun(['desc', '--repo', process.cwd()], io);
+
+    // Provide 'request_changes' followed by feedback line
+    const stdin = io.stdin as PassThrough;
+    await new Promise((r) => setTimeout(r, 20));
+    stdin.write('request_changes\n');
+    await new Promise((r) => setTimeout(r, 20));
+    stdin.write('please improve types\n');
+
+    await vi.waitFor(() => expect(capturedParams).toBeDefined());
+    expect(capturedParams).toMatchObject({
+      taskId: 'task-1',
+      decision: 'request_changes',
+      feedback: 'please improve types',
+    });
+
+    client.emit({
+      type: 'task.state_changed',
+      taskId: 'task-1',
+      seq: 2,
+      ts: Date.now(),
+      payload: { to: 'completed', from: 'running' },
+    } as CoreEvent);
+
+    await runPromise;
+  });
+
+  it('re-prompts when invalid decision option is entered', async () => {
+    let capturedParams: unknown;
+    const client = mockClient({
+      createState: 'awaiting_user_review',
+      onDecide: () => {},
+    });
+    const origCall = client.call.bind(client);
+    client.call = async (method: string, params: unknown) => {
+      if (method === 'review.decide') {
+        capturedParams = params;
+      }
+      return origCall(method, params);
+    };
+    connectOrSpawn.mockResolvedValue(client);
+
+    const io = makeIo();
+    (io.stdin as { isTTY?: boolean }).isTTY = true;
+    const stderrChunks: string[] = [];
+    io.stderr.on('data', (d) => stderrChunks.push(String(d)));
+
+    const runPromise = runRun(['desc', '--repo', process.cwd()], io);
+
+    // Provide invalid choice first, then valid keep_branch
+    const stdin = io.stdin as PassThrough;
+    await new Promise((r) => setTimeout(r, 20));
+    stdin.write('typo_choice\n');
+    await new Promise((r) => setTimeout(r, 20));
+    stdin.write('keep_branch\n');
+
+    await vi.waitFor(() => expect(capturedParams).toBeDefined());
+    expect(capturedParams).toMatchObject({
+      taskId: 'task-1',
+      decision: 'keep_branch',
+    });
+    expect(stderrChunks.join('')).toContain("invalid choice 'typo_choice'");
+
+    client.emit({
+      type: 'task.state_changed',
+      taskId: 'task-1',
+      seq: 2,
+      ts: Date.now(),
+      payload: { to: 'completed', from: 'awaiting_user_review' },
+    } as CoreEvent);
+
+    await runPromise;
+  });
 });

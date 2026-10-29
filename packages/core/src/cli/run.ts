@@ -107,7 +107,7 @@ async function editPlanJson(planBody: unknown): Promise<unknown | undefined> {
   try {
     writeFileSync(file, `${JSON.stringify(planBody, null, 2)}\n`, 'utf8');
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(editor, [file], { stdio: 'inherit', shell: process.platform === 'win32' });
+      const child = spawn(`${editor} "${file}"`, { stdio: 'inherit', shell: true });
       child.on('error', reject);
       child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`editor exited ${code}`))));
     });
@@ -165,11 +165,15 @@ async function approvePlanFlow(
         io.stderr.write('orchestra run: no $EDITOR/$VISUAL set; cannot edit plan\n');
         continue;
       }
-      await client.call('plan.update', {
-        taskId,
-        baseVersion: proposed.version,
-        body: edited as typeof proposed.body,
-      });
+      try {
+        await client.call('plan.update', {
+          taskId,
+          baseVersion: proposed.version,
+          body: edited as typeof proposed.body,
+        });
+      } catch (err) {
+        io.stderr.write(`orchestra run: failed to update plan: ${(err as Error).message}\n`);
+      }
       continue;
     }
     await client.call('plan.approve', { taskId, version: proposed.version });
@@ -196,21 +200,46 @@ async function decideReviewFlow(
     if (!io.stdin.isTTY) {
       io.stderr.write('orchestra run: stdin is not a terminal; defaulting review to keep_branch\n');
     } else {
-      const raw = (
-        await promptLine(
-          { input: io.stdin, output: io.stdout },
-          formatDecisionPrompt('keep_branch'),
-          signal,
+      for (;;) {
+        if (signal?.aborted) return;
+        const raw = (
+          await promptLine(
+            { input: io.stdin, output: io.stdout },
+            formatDecisionPrompt('keep_branch'),
+            signal,
+          )
         )
-      )
-        .trim()
-        .toLowerCase();
-      if (raw && (REVIEW_DECISIONS as readonly string[]).includes(raw)) {
-        decision = raw as ReviewDecision;
+          .trim()
+          .toLowerCase();
+        if (!raw) {
+          decision = 'keep_branch';
+          break;
+        }
+        if ((REVIEW_DECISIONS as readonly string[]).includes(raw)) {
+          decision = raw as ReviewDecision;
+          break;
+        }
+        io.stderr.write(
+          `orchestra run: invalid choice '${raw}'. Options: ${REVIEW_DECISIONS.join(', ')}\n`,
+        );
       }
     }
   }
-  await client.call('review.decide', { taskId, decision });
+  let feedback: string | undefined;
+  if (decision === 'request_changes') {
+    if (yes) {
+      feedback = '';
+    } else if (io.stdin.isTTY) {
+      feedback = (
+        await promptLine(
+          { input: io.stdin, output: io.stdout },
+          'changes requested: what should be changed? ',
+          signal,
+        )
+      ).trim();
+    }
+  }
+  await client.call('review.decide', { taskId, decision, feedback });
 }
 
 export async function runRun(argv: string[], io: CliIo): Promise<number> {
