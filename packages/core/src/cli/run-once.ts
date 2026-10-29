@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import type { SessionMode } from '@orchestra/protocol';
 import { AgentRegistry, builtinAgents } from '../agents/registry.ts';
 import type { AgentConfig } from '../agents/registry.ts';
+import { ConfigService } from '../config/index.ts';
 import { RunManager } from '../orchestrator/run-manager.ts';
 import { createPermissionBroker } from '../policy/permission-broker.ts';
 import { createEventPublisher } from '../store/event-publisher.ts';
@@ -165,9 +166,11 @@ export async function runOnce(argv: string[], io: CliIo): Promise<number> {
   let taskId: string | undefined;
   const clock = systemClock;
   let exitCode = 1;
+  let configService: ConfigService | undefined;
   try {
     const logger = createLogger();
     const workspace = new WorkspaceManager({ repoPath, dataDir: repoDataDir(repoPath) });
+    configService = new ConfigService({ repoPath });
 
     const baseCommit = await workspace.headCommit();
     const now = clock.now();
@@ -206,6 +209,7 @@ export async function runOnce(argv: string[], io: CliIo): Promise<number> {
         clock,
         asker: createTerminalAsker({ input: io.stdin, output: io.stdout }),
         logger,
+        getRules: () => configService?.get().config.permissions ?? {},
       }),
       transcripts: (runId) => (transcript = createTranscriptWriter(repoPath, runId)),
       bus,
@@ -248,6 +252,7 @@ export async function runOnce(argv: string[], io: CliIo): Promise<number> {
       // The summary below matters more than the bookkeeping of a throwaway task.
     }
   } finally {
+    configService?.close();
     store.close();
   }
   say(JSON.stringify(summary));

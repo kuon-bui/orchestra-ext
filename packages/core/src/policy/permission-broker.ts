@@ -200,6 +200,8 @@ export type BrokerOptions = Partial<PolicyRules> & {
   asker?: Asker;
   logger: Logger;
   askTimeoutSec?: number;
+  /** Dynamically resolves rules (e.g. from ConfigService) on each check. */
+  getRules?: () => Partial<PolicyRules>;
 };
 
 export type RunPermissionContext = {
@@ -311,11 +313,14 @@ function classifyToolCall(detail: unknown): Classified {
 
 export function createPermissionBroker(options: BrokerOptions): PermissionBroker {
   const { store, publisher, clock, asker, logger } = options;
-  const rules: Partial<PolicyRules> = {
-    denyCommands: options.denyCommands,
-    allowCommands: options.allowCommands,
-    network: options.network,
-    defaultMode: options.defaultMode,
+  const resolveRules = (): Partial<PolicyRules> => {
+    const dynamic = options.getRules ? options.getRules() : undefined;
+    return {
+      denyCommands: dynamic?.denyCommands ?? options.denyCommands,
+      allowCommands: dynamic?.allowCommands ?? options.allowCommands,
+      network: dynamic?.network ?? options.network,
+      defaultMode: dynamic?.defaultMode ?? options.defaultMode,
+    };
   };
 
   const taskAllowAlways = new Map<string, Set<string>>();
@@ -470,6 +475,7 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
     req: Parameters<SessionHooks['onTerminal']>[0],
     signal: AbortSignal,
   ): Promise<PolicyVerdict> {
+    const rules = resolveRules();
     const command = commandLineOf(req.command, req.args);
     const runMode = ctx.permissionMode ?? permissionModeOf(ctx.mode, rules.defaultMode);
     const { verdict, reason } = explain(
@@ -489,6 +495,7 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
 
   function fsHook(ctx: RunPermissionContext, tool: 'fs_read' | 'fs_write'): (p: string) => PolicyVerdict {
     return (file) => {
+      const rules = resolveRules();
       const runMode = ctx.permissionMode ?? permissionModeOf(ctx.mode, rules.defaultMode);
       const { verdict, reason } = explain(
         { runMode, tool, paths: [file], worktree: ctx.worktree },
@@ -507,6 +514,7 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
     req: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionDecision> {
+    const rules = resolveRules();
     const classified = classifyToolCall(req.detail);
     const runMode = ctx.permissionMode ?? permissionModeOf(ctx.mode, rules.defaultMode);
     const { verdict, reason } = explain(
@@ -537,6 +545,7 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
   }
 
   function explainVerify(input: VerifyDecisionInput): VerifyDecision {
+    const rules = resolveRules();
     const deny = [...(rules.denyCommands ?? DEFAULT_DENY_COMMANDS), ...(input.denyCommands ?? [])];
     const leafCommands = extractLeafCommands(input.command);
     const targets = leafCommands.length > 0 ? leafCommands : [input.command];

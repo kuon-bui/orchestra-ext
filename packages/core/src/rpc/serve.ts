@@ -85,6 +85,7 @@ export async function runServe(argv: string[], io: CliIo): Promise<number> {
     publisher,
     clock: systemClock,
     logger,
+    getRules: () => configService.get().config.permissions ?? {},
   });
 
   const engine = new Engine({

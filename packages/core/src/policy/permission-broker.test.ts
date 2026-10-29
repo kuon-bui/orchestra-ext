@@ -874,4 +874,36 @@ describe('decideVerify', () => {
       }),
     ).toEqual({ verdict: 'allow', reason: 'approved_plan' });
   });
+
+  it('reads rules dynamically via getRules', () => {
+    let dynamicDeny = ['git push *'];
+    const bus = createEventBus();
+    const created = createPermissionBroker({
+      store: fx.store,
+      publisher: createEventPublisher(fx.store, bus),
+      clock: systemClock,
+      logger: createTestLogger(),
+      getRules: () => ({ denyCommands: dynamicDeny }),
+    });
+
+    // Before updating rules, custom command is allowed
+    expect(
+      created.decideVerify({
+        taskId: fx.taskId,
+        command: 'npm run test:custom',
+        source: 'config',
+      }),
+    ).toEqual({ verdict: 'allow', reason: 'approved_config' });
+
+    // Update dynamic rules
+    dynamicDeny = ['git push *', 'npm run test:custom*'];
+    expect(
+      created.decideVerify({
+        taskId: fx.taskId,
+        command: 'npm run test:custom',
+        source: 'config',
+      }),
+    ).toEqual({ verdict: 'deny', reason: 'deny_list' });
+  });
 });
+
