@@ -1,3 +1,5 @@
+> **LƯU Ý QUAN TRỌNG (2026-10-29):** Tài liệu này đã **lỗi thời từ mục 1–3** do Task 18 → 23 đã hoàn thành và commit tại HEAD `6576f5f`. Vui lòng xem tài liệu bàn giao mới nhất và đầy đủ tại [`docs/handover-p1b.md`](./handover-p1b.md).
+
 # Handover — Orchestra, giữa P1 (2026-10-28)
 
 Tài liệu cho agent tiếp nhận làm nốt P1 (Task 18 → Task 25, dừng ở cổng G1). Đọc hết file này trước khi mở code. File này **bổ sung** `docs/handover.md` (viết sau P0, vẫn đúng về môi trường, quy trình và nợ kỹ thuật P0); không thay thế nó.
