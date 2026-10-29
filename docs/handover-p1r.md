@@ -6,26 +6,29 @@ Tài liệu này nối tiếp `docs/handover-p1b.md` (dừng ở HEAD `6576f5f`,
 
 ## 1. Trạng thái hiện tại
 
-- **HEAD commit (sau R5 Task 2 + R6 Important):** `7088857` (`fix(recovery): verify process before kill; block on dirty worktree`).
-- **Working tree:** sạch sau commit docs này (handover + plan R6).
+- **HEAD commit (sau R7 review fixes):** `bdfb9bd` (`fix(policy,rpc): address review findings for control keywords, quote nesting, and claim race`).
+- **Working tree:** sạch sau commit cập nhật handover.
 - **Đã xong kể từ bản nháp handover trước:**
   - R5 Task 2 — ca 10 G1 e2e qua CLI (`0e98ee4`); harness `defaultMode: 'ask'`, guard mock-only, poll branch cleanup.
   - R6 Important — fail-closed permissions (`390017c`); lock port 0 + token verify (`c4caeff`); deny nested/newline/`$()` (`9b0b4df`); recovery I4/I5 (`7088857`).
-- **Kiểm tra gần nhất (subset R6 + policy/rpc/config/recovery):** 8 files / **171 passed**.
+  - R7 Sửa lỗi review R6 — typecheck (`0949229`), bảo mật config permissions (`6995d74`), công bố port lock (`ba8f924`), claim mutex stale lock (`9c45d5a`), recovery PID start-time & fail-closed (`bfa255f`), đóng deny bypass & safety net (`861bdbe`), sửa review R7 (`bdfb9bd`).
+- **Kiểm tra gần nhất:** `pnpm typecheck` **SẠCH**; `pnpm lint` **SẠCH**; unit core `packages/core` 59 files / **917 passed**, 3 skipped.
 - **Cảnh báo e2e:** không chạy full `pnpm test` / ca 10 nếu bỏ mock guard — agent thật tốn API.
+- **Lưu ý đọc §3.1–§3.6:** đó là kết quả rà soát **trước** R5 Task 2/R6/R7. Các mục Important ở đó đã được R5/R6/R7 xử lý hoàn tất (xem bảng tiến độ); §3.6 mô tả ca 10 khi còn chưa commit, đã sửa ở `0e98ee4`. Mục Minor vẫn còn hiệu lực.
 
 ### Bảng tiến độ P1.R
 
 | Đợt | Nội dung | Commits | Trạng thái |
 | :--- | :--- | :--- | :--- |
-| **R1** | Bảo mật lệnh (C1, C2) | `8783eb8`, `65a498a`, `a83fda1` | Xong; R6 đóng bypass còn lại |
-| **R2** | Core lock & RPC (C0, C3, C4, I9) | `38fd349`, `66ff089`, `0b16dd5` | Xong; R6 siết port 0 + token |
-| **R3** | Engine & Recovery (I1–I8) | `c847dd9`… + `7088857` (I4/I5) | I4/I5 Important đã làm trong R6 |
+| **R1** | Bảo mật lệnh (C1, C2) | `8783eb8`, `65a498a`, `a83fda1` | Xong; R6 & R7 đóng bypass còn lại |
+| **R2** | Core lock & RPC (C0, C3, C4, I9) | `38fd349`, `66ff089`, `0b16dd5` | Xong; R6 & R7 siết lock claim + token |
+| **R3** | Engine & Recovery (I1–I8) | `c847dd9`… + `7088857`, `bfa255f` | Xong; I4/I5 hoàn thiện trong R6 & R7 |
 | **R4** | CLI prompt & resiliency (I10) | `577490a`, `a33114f`, `e13e8b1` | Xong |
 | **R5** | E2E hardening (I11) | `5a9d5ce` + `0e98ee4` (Task 2 G1) | Task 1+2 xong |
-| **R6** | Important hardening | `390017c`, `c4caeff`, `9b0b4df`, `7088857` | 4/4 Important xong |
+| **R6** | Important hardening | `390017c`, `c4caeff`, `9b0b4df`, `7088857` | Đã commit; các phát hiện review đã giải quyết ở R7 |
+| **R7** | Sửa lỗi review R6 (§3.7) | `0949229`…`bdfb9bd` | **Đã hoàn thành 6/6 task + review fixes** |
 
-Plan chi tiết từng đợt: `docs/superpowers/plans/2026-10-29-p1r-r{1..5}-*.md`.
+Plan chi tiết từng đợt: `docs/superpowers/plans/2026-10-29-p1r-r{1..7}-*.md`.
 
 ---
 
@@ -118,11 +121,28 @@ Các vấn đề khác cần sửa trước khi commit:
 4. Còn log debug `process.stderr.write('[OUT] ...')`/`'[ERR] ...'` — gỡ trước khi commit (chỉ in khi fail qua message của `expect`).
 5. `import()` động trong thân test không khớp phong cách file — chuyển lên import đầu file.
 
+### 3.7. Review R6 (`390017c..7088857`) — giao cho R7
+
+Rà soát ngày 2026-10-29 tại HEAD `1f56004`. Toàn bộ đã được giải quyết triệt để trong đợt **R7** (`0949229`…`bdfb9bd`).
+
+| Mã | Mức | Vấn đề | Vị trí | Trạng thái R7 |
+| :--- | :--- | :--- | :--- | :--- |
+| R6-1 | **Critical** | `pnpm typecheck` đỏ: `setSubtaskReady/Blocked` trả `Promise<SubtaskRecord>` không gán được cho `Promise<void>`; fake `WorkspaceManager` cast thiếu `unknown`. R6 được commit khi chưa chạy typecheck. | `rpc/serve.ts:131-132`, `orchestrator/recovery.test.ts:438` | **Đã sửa** (`0949229`, Task 1) |
+| R6-2 | **Critical (bảo mật)** | Repo permissions sai kiểu → `repoConfig.permissions = DEFAULT_CONFIG.permissions` rồi `deepMerge` **đè permissions của home**. Đã tái hiện: home `read_only` / `network: deny` / deny thêm `npm publish *` + repo `defaultMode: "allow"` → effective `ask` / `network: ask` / allow `npm run *` / mất `npm publish *`. Repo không tin cậy có thể cố ý viết sai để nới quyền (vi phạm spec §12). Phụ: bước 4 đẩy lỗi ngoài permissions hai lần. | `config/load.ts:104-125, 142-165` | **Đã sửa** (`6995d74`, Task 2) |
+| R6-3 | **Important (hồi quy)** | Lock luôn ghi `port: 0` khi acquire, nhưng `runServe` chỉ `updateCoreLock` khi `server.port !== port` → với `serve --port N` lock kẹt `port: 0` mãi; client không kết nối được, core thứ hai bị coi là "đang chạy". Chưa có test cho `--port N`. | `rpc/serve.ts:180-182` | **Đã sửa** (`ba8f924`, Task 3) |
+| R6-4 | Important | Thay lock stale vẫn không loại trừ lẫn nhau: `assertOwnsCoreLock` đọc lại ngay sau `rename`, nên A rename→A đọc OK→B rename→B đọc OK → hai core cùng chạy recovery. Test R6 chỉ giả lập "token trên đĩa khác", không giả lập hai tiến trình đan xen. | `rpc/lock.ts:165-199` | **Đã sửa** (`9c45d5a` & `bdfb9bd`, Task 4 + review fix) |
+| R6-5 | Important | `isOrchestraRunProcess` dùng `wmic` (đã bị gỡ ở Windows 11 24H2+, **máy dev hiện tại không có**) và `/proc` (không có trên macOS) → trả `false` → recovery **không bao giờ kill** agent mồ côi trên hai nền tảng này. Không kiểm tra thời điểm tạo tiến trình (mối lo gốc của I4 là PID tái sử dụng); marker `'orchestra'` quá rộng; agent do user cấu hình không bao giờ khớp. | `util/process-tree.ts:14-49` | **Đã sửa** (`bfa255f`, Task 5) |
+| R6-6 | Important | PID sống nhưng không xác minh được → chỉ log rồi vẫn clean worktree + `ready` → run mới chạy chung worktree với tiến trình cũ còn sống. Phải fail-closed: không clean, `blocked`. | `orchestrator/recovery.ts:82-126` | **Đã sửa** (`bfa255f`, Task 5) |
+| R6-7 | Important | Deny list còn bypass (đã tái hiện, đều ra `ask` thay vì `deny`): `echo "$(git push)"`, backtick trong nháy kép, `sudo -u root git push`, `nice -n 10 …`, `exec -a x …`, `timeout 10 …`, `<(…)`, `(git push)`, `{ git push; }`, `if …; then git push; fi`. Không có ca nào bị auto-allow. | `policy/command-match.ts` (`extractSubstitutions`, `unwrapSubshell`) | **Đã sửa** (`861bdbe` & `bdfb9bd`, Task 6 + review fix) |
+| R6-8 | Minor | Handover §1/§3 ghi R6 "4/4 xong" và liệt kê lại các Important đã sửa như còn mở; §3.6 mô tả ca 10 đã lỗi thời. Đã ghi chú tạm ở §1; R7 cập nhật lại khi xong. | `docs/handover-p1r.md` | **Đã cập nhật xong** |
+
+Các điểm R6 đã làm đúng (không cần sửa): newline tách lệnh; đệ quy sau `env`/`sudo` nhiều token; `bash -xc`/`-o pipefail -c`, `pwsh -Command`, `cmd /c`, `xargs`; chuyển subtask qua `TaskService` có event `subtask.state_changed` (`in_progress → ready|blocked` hợp lệ theo `SUBTASK_TRANSITIONS`); harness e2e `defaultMode: 'ask'` + guard agent mock.
+
 ---
 
 ## 4. Việc tiếp theo (theo thứ tự)
 
-1. **R5 Task 2 + R6 Important: đã xong** trên `main` (`0e98ee4`…`7088857`). Plan: `docs/superpowers/plans/2026-10-29-p1r-r6-important-hardening.md`.
+1. **R5 Task 2 + R6 Important + R7 Review Fixes: đã hoàn tất** trên `main` (`0e98ee4`…`bdfb9bd`). Toàn bộ 6 task R7 và 2 vòng test đỏ-xanh đã được thực hiện.
 2. **Các mục Minor** (§3): gom nợ kỹ thuật, làm khi chạm file liên quan (mã chết broker, `updateCoreLock` RMW, `clientKind` enum, `reassignSubtask` precondition, log debug e2e, v.v.).
 3. **Tiếp lộ trình** `handover-p1b.md` từ Task 24 / cổng G1 (sau khi xác nhận Minor không chặn G1).
 4. **Ngoài lề phục vụ:** kiểm tra core orphan từ unit test `serve` (idle timeout khi chưa có client) nếu còn thấy tiến trình `main.ts serve` sót trong Temp.
