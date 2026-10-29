@@ -40,6 +40,8 @@ export type HarnessOptions = {
   /** Extra orchestration/limits overrides. */
   limits?: Record<string, unknown>;
   orchestration?: Record<string, unknown>;
+  /** Extra git overrides (merged onto harness defaults). */
+  git?: Record<string, unknown>;
   verify?: string[];
   /** Per-agent ORCHESTRA_MOCK_STATE_FILE basenames (crash/retry). */
   statefulAgents?: string[];
@@ -112,12 +114,17 @@ export function writeCoreConfig(repoPath: string, home: string, opts: HarnessOpt
           ...(opts.limits ?? {}),
         },
         permissions: {
-          defaultMode: 'allow',
+          defaultMode: 'ask',
           allowCommands: ['node *', 'node --test', 'npm test', 'npm run *'],
           denyCommands: ['git push *', 'rm -rf *', 'curl *', 'wget *'],
           network: 'deny',
         },
-        git: { branchPrefix: 'orchestra/', keepBranches: true, defaultOnApprove: 'keep_branch' },
+        git: {
+          branchPrefix: 'orchestra/',
+          keepBranches: true,
+          defaultOnApprove: 'keep_branch',
+          ...(opts.git ?? {}),
+        },
       },
       null,
       2,
@@ -231,7 +238,19 @@ export async function startCoreHarness(opts: HarnessOptions): Promise<CoreHarnes
       },
     };
 
-    harness.client.onEvent((ev) => harness.events.push(ev));
+    harness.client.onEvent((ev) => {
+      harness.events.push(ev);
+      if (ev.type === 'run.started') {
+        const agentId = String((ev.payload as { agentId?: string } | undefined)?.agentId ?? '');
+        if (agentId && !agentId.startsWith('mock-')) {
+          throw new Error(
+            `e2e harness refuse real agent '${agentId}' (run.started); only mock-* allowed`,
+          );
+        }
+      }
+    });
+    // Catch every task's live events (CLI-driven cases included).
+    await harness.client.subscribeEvents(undefined, 0);
     return harness;
   }
 

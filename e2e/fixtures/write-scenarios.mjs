@@ -189,6 +189,56 @@ const implementNote = {
   ],
 };
 
+const implementOther = {
+  prompts: [
+    [
+      { writeFile: { path: 'src/other.txt', content: 'other\n', via: 'direct' } },
+      { usage: { inputTokens: 100, outputTokens: 40, costUsd: 0.01 } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Wrote other.',
+          changedFiles: ['src/other.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
+const planReviewFix2 = {
+  prompts: [
+    [
+      {
+        result: {
+          summary: 'Two parallel notes with footers.',
+          subtasks: [
+            {
+              key: 'S1',
+              title: 'Add note',
+              description: 'Write src/note.txt.',
+              paths: ['src/note.txt'],
+              acceptance: ['src/note.txt exists'],
+              dependsOn: [],
+              size: 'S',
+            },
+            {
+              key: 'S2',
+              title: 'Add other note',
+              description: 'Write src/other.txt.',
+              paths: ['src/other.txt'],
+              acceptance: ['src/other.txt exists'],
+              dependsOn: [],
+              size: 'S',
+            },
+          ],
+          verify: ['node --test'],
+        },
+      },
+    ],
+  ],
+};
+
 const implementNoteExpensive = {
   prompts: [
     [
@@ -396,6 +446,22 @@ const fixAfterReview = {
   ],
 };
 
+const fixOtherAfterReview = {
+  prompts: [
+    [
+      { writeFile: { path: 'src/other.txt', content: 'other\nfooter\n', via: 'direct' } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Added footer to other.',
+          changedFiles: ['src/other.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
 function write(caseName, agent, files) {
   const dir = path.join(root, caseName, agent);
   mkdirSync(dir, { recursive: true });
@@ -420,16 +486,20 @@ write('happy', 'mock-codex', {
 write('happy', 'mock-reviewer', { 'review.json': reviewApprove });
 
 write('review-fix', 'mock-claude', {
-  'plan.json': plan1(),
+  'plan.json': planReviewFix2,
   'implement-S1.json': implementNote,
+  'implement-S2.json': implementOther,
   'implement.json': implementNote,
   'fix-S1.json': fixAfterReview,
+  'fix-S2.json': fixOtherAfterReview,
   'fix.json': fixAfterReview,
 });
 write('review-fix', 'mock-codex', {
   'implement-S1.json': implementNote,
+  'implement-S2.json': implementOther,
   'implement.json': implementNote,
   'fix-S1.json': fixAfterReview,
+  'fix-S2.json': fixOtherAfterReview,
   'fix.json': fixAfterReview,
 });
 // resolveScenarioFile prefers kind-rN over kind; emit round files as source of truth.

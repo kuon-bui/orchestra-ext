@@ -1,0 +1,23 @@
+{
+  "prompts": [
+    [
+      {
+        "writeFile": {
+          "path": "src/other.txt",
+          "content": "other\nfooter\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Added footer to other.",
+          "changedFiles": [
+            "src/other.txt"
+          ],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

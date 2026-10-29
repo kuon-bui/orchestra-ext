@@ -3,7 +3,7 @@
     [
       {
         "result": {
-          "summary": "One subtask.",
+          "summary": "Two parallel notes with footers.",
           "subtasks": [
             {
               "key": "S1",
@@ -14,6 +14,19 @@
               ],
               "acceptance": [
                 "src/note.txt exists"
+              ],
+              "dependsOn": [],
+              "size": "S"
+            },
+            {
+              "key": "S2",
+              "title": "Add other note",
+              "description": "Write src/other.txt.",
+              "paths": [
+                "src/other.txt"
+              ],
+              "acceptance": [
+                "src/other.txt exists"
               ],
               "dependsOn": [],
               "size": "S"

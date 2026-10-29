@@ -1,6 +1,8 @@
-import { existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { startCoreHarness } from '../helpers/core-harness.ts';
+import { MAIN, startCoreHarness } from '../helpers/core-harness.ts';
 import type { CoreHarness } from '../helpers/core-harness.ts';
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
@@ -240,6 +242,113 @@ describe('e2e/core', () => {
       detail = await h.waitForTaskState(taskId, ['completed', 'failed', 'cancelled']);
     }
     expect(detail.task.state).toBe('completed');
+  });
+
+  it('10 G1 full lifecycle via CLI orchestra run: 2 parallel agents, review-fix, verify, keep_branch', async () => {
+    h = await startCoreHarness({
+      scenarioCase: 'review-fix',
+      verify: ['node --test'],
+      implementers: ['mock-claude', 'mock-codex'],
+      orchestration: { maxParallelRuns: 2 },
+      git: { keepBranches: false },
+    });
+
+    const mainHead = h.repo.git(['rev-parse', 'HEAD']);
+
+    // Strip real agent bins from PATH so a config fallback cannot spend API quota.
+    const pathKey = process.platform === 'win32' ? 'Path' : 'PATH';
+    const scrubbedPath = (process.env[pathKey] ?? '')
+      .split(path.delimiter)
+      .filter((p) => !/claude|codex/i.test(p))
+      .join(path.delimiter);
+
+    const child = spawn(
+      process.execPath,
+      [MAIN, 'run', 'Add note with footer', '--repo', h.repo.path, '--mode', 'auto', '--yes'],
+      {
+        env: { ...process.env, ORCHESTRA_HOME: h.home, [pathKey]: scrubbedPath },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      },
+    );
+
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout.on('data', (c: Buffer) => out.push(c));
+    child.stderr.on('data', (c: Buffer) => err.push(c));
+
+    const exitCode = await new Promise<number | null>((resolve) => child.on('close', resolve));
+    const stdout = Buffer.concat(out).toString('utf8');
+    const stderr = Buffer.concat(err).toString('utf8');
+
+    expect(exitCode, `stderr: ${stderr}\nstdout: ${stdout}`).toBe(0);
+    expect(stdout).toMatch(/task completed/);
+
+    const taskIdMatch = stdout.match(/^task ([A-Z0-9]+)$/m);
+    expect(taskIdMatch, `no task id in stdout:\n${stdout}`).toBeTruthy();
+    const taskId = taskIdMatch![1]!;
+
+    const detail = await h.client.call('task.get', { taskId });
+    expect(detail.task.state).toBe('completed');
+    expect(detail.subtasks.map((s) => s.key).sort()).toEqual(['S1', 'S2']);
+    expect(detail.subtasks.every((s) => s.state === 'merged')).toBe(true);
+
+    const agentsUsed = new Set(detail.runs.map((r) => r.agentId));
+    expect(agentsUsed.has('mock-claude')).toBe(true);
+    expect(agentsUsed.has('mock-codex')).toBe(true);
+    expect(agentsUsed.has('mock-reviewer')).toBe(true);
+    for (const id of agentsUsed) {
+      expect(id.startsWith('mock-'), `non-mock agent used: ${id}`).toBe(true);
+    }
+
+    expect(detail.reviews.some((r) => r.verdict === 'request_changes')).toBe(true);
+    expect(detail.reviews.some((r) => r.verdict === 'approve')).toBe(true);
+
+    expect(
+      h.events.some(
+        (e) =>
+          e.type === 'integration.result' &&
+          (e.payload as { scope?: string }).scope === 'command',
+      ),
+    ).toBe(true);
+
+    expect(h.repo.git(['rev-parse', 'HEAD'])).toBe(mainHead);
+    const dirty = h.repo
+      .git(['status', '--porcelain'])
+      .split(/\r?\n/)
+      .filter((l) => l && !l.includes('.orchestra'));
+    expect(dirty).toEqual([]);
+
+    const expectedBranches = ['main', `orchestra/${taskId}`].sort();
+    const deadline = Date.now() + 10_000;
+    let branches: string[] = [];
+    while (Date.now() < deadline) {
+      branches = h.repo
+        .git(['for-each-ref', '--format=%(refname:short)', 'refs/heads/'])
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .sort();
+      if (branches.join('\0') === expectedBranches.join('\0')) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(branches).toEqual(expectedBranches);
+
+    const intBranch = detail.task.integrationBranch;
+    expect(intBranch).toBe(`orchestra/${taskId}`);
+    expect(h.repo.git(['show', `${intBranch}:src/note.txt`])).toContain('footer');
+    expect(h.repo.git(['show', `${intBranch}:src/other.txt`])).toContain('footer');
+
+    const wtDir = path.join(h.repo.path, '.orchestra', 'worktrees');
+    if (existsSync(wtDir)) {
+      const wtDeadline = Date.now() + 10_000;
+      let entries: string[] = ['pending'];
+      while (Date.now() < wtDeadline) {
+        entries = readdirSync(wtDir);
+        if (entries.length === 0) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(entries).toEqual([]);
+    }
   });
 });
 
