@@ -101,14 +101,27 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
           sources.push(repoConfigPath);
           repoConfig = structuredClone(parsed) as Record<string, unknown>;
 
-          // Apply tightening rules to repo permissions
+          // Fail-closed before tighten: tighten coerces bad types into schema-valid junk
+          // (e.g. denyCommands string → char array) and rewrites invalid defaultMode silently.
           if (repoConfig['permissions']) {
-            const tightened = tightenPermissions(
-              merged['permissions'] as ConfigV1['permissions'],
-              repoConfig['permissions'] as ConfigV1['permissions'],
-            );
-            warnings.push(...tightened.warnings);
-            repoConfig['permissions'] = tightened.permissions;
+            const rawPerms = repoConfig['permissions'];
+            const probe = validateConfig({
+              ...DEFAULT_CONFIG,
+              permissions: rawPerms as ConfigV1['permissions'],
+            });
+            if (!probe.ok && probe.errors.some((e) => e.includes('/permissions'))) {
+              warnings.push(
+                `permissions invalid (${probe.errors.filter((e) => e.includes('/permissions')).join('; ')}); using DEFAULT_CONFIG.permissions`,
+              );
+              repoConfig['permissions'] = structuredClone(DEFAULT_CONFIG.permissions);
+            } else {
+              const tightened = tightenPermissions(
+                merged['permissions'] as ConfigV1['permissions'],
+                rawPerms as ConfigV1['permissions'],
+              );
+              warnings.push(...tightened.warnings);
+              repoConfig['permissions'] = tightened.permissions;
+            }
           }
 
           merged = deepMerge(merged, repoConfig);
@@ -126,10 +139,29 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
     merged = deepMerge(merged, options.overrides as Record<string, unknown>);
   }
 
-  // 4. Validate merged config with validateConfig
-  const validation = validateConfig(merged);
+  // 4. Validate; fail-closed permissions so a bad repo permissions block does not wipe agents/roles.
+  let validation = validateConfig(merged);
   if (!validation.ok) {
-    errors.push(...validation.errors);
+    const permErrors = validation.errors.filter((e) => e.includes('/permissions'));
+    const otherErrors = validation.errors.filter((e) => !e.includes('/permissions'));
+    if (permErrors.length > 0) {
+      merged = {
+        ...merged,
+        permissions: structuredClone(DEFAULT_CONFIG.permissions),
+      };
+      warnings.push(
+        `permissions invalid (${permErrors.join('; ')}); using DEFAULT_CONFIG.permissions`,
+      );
+      validation = validateConfig(merged);
+      if (!validation.ok) {
+        errors.push(...validation.errors.filter((e) => !e.includes('/permissions')));
+        errors.push(...otherErrors);
+      } else {
+        errors.push(...otherErrors);
+      }
+    } else {
+      errors.push(...validation.errors);
+    }
   }
 
   // 5. Trust check on repo agents

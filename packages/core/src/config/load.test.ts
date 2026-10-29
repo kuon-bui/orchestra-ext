@@ -197,6 +197,43 @@ describe('loadConfig', () => {
     expect(loadConfig(repoDir, { homeDir }).untrustedVerify).toBe(false);
   });
 
+  it('fail-closes invalid permissions to DEFAULT_CONFIG.permissions and keeps repo agents', () => {
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({
+        version: 1,
+        agents: {
+          'mock-claude': {
+            transport: 'acp',
+            command: 'node',
+            args: ['mock.js'],
+            roles: ['planner', 'implementer'],
+            maxConcurrent: 2,
+          },
+        },
+        roles: {
+          planner: 'mock-claude',
+          implementers: ['mock-claude'],
+          reviewers: ['mock-claude'],
+        },
+        permissions: {
+          defaultMode: 'allow',
+          denyCommands: 'git push',
+          allowCommands: ['node *'],
+          network: 'deny',
+        },
+      }),
+    );
+
+    const res = loadConfig(repoDir, { homeDir });
+    expect(res.config.roles?.planner).toBe('mock-claude');
+    expect(res.config.agents?.['mock-claude']).toBeDefined();
+    expect(res.config.permissions).toEqual(DEFAULT_CONFIG.permissions);
+    expect(res.warnings.some((w) => /permissions/i.test(w))).toBe(true);
+    expect(res.errors).toHaveLength(0);
+    expect(validateConfig(res.config).ok).toBe(true);
+  });
+
   it('flags schema violation when repo permissions has unrecognized property (e.g. allowCommand typo)', () => {
     const repoConfig = {
       permissions: {
@@ -209,8 +246,9 @@ describe('loadConfig', () => {
     );
 
     const res = loadConfig(repoDir, { homeDir });
-    expect(res.errors.length).toBeGreaterThan(0);
-    expect(res.errors.some((e) => e.includes('allowCommand') || e.includes('additional properties'))).toBe(true);
+    expect(res.config.permissions).toEqual(DEFAULT_CONFIG.permissions);
+    expect(res.warnings.some((w) => /allowCommand|permissions/i.test(w))).toBe(true);
+    expect(res.errors).toHaveLength(0);
   });
 
   it('builds registry agent configs with untrusted: true for untrusted agents without mutating config', () => {
