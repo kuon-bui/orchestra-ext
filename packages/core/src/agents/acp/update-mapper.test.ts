@@ -1,5 +1,10 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { mapStopReason, UpdateMapper } from './update-mapper.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const text = (t: string) => ({ type: 'text', text: t });
 
@@ -118,5 +123,137 @@ describe('mapStopReason', () => {
     [undefined, 'error'],
   ])('%s → %s', (input, expected) => {
     expect(mapStopReason(input)).toBe(expected);
+  });
+});
+
+describe('real transcript fixtures', () => {
+  const readFixture = (relPath: string) => {
+    const fullPath = path.resolve(__dirname, '../../../../../e2e/fixtures/transcripts', relPath);
+    return readFileSync(fullPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+  };
+
+  it('maps codex implement transcript into complete tool, diff, usage, and message events', () => {
+    const lines = readFixture('codex/implement.jsonl');
+    const mapper = new UpdateMapper();
+    mapper.startTurn();
+
+    const allEvents = lines.flatMap((line) => mapper.map(line) ?? []);
+    expect(allEvents).toEqual([
+      {
+        kind: 'tool_call',
+        id: 'call_1',
+        title: 'terminal/run node test',
+        status: 'pending',
+        paths: ['test/calc.test.ts'],
+      },
+      {
+        kind: 'tool_call',
+        id: 'call_1',
+        title: 'terminal/run node test',
+        status: 'running',
+        paths: ['test/calc.test.ts'],
+      },
+      {
+        kind: 'tool_call',
+        id: 'call_1',
+        title: 'terminal/run node test',
+        status: 'done',
+        paths: ['test/calc.test.ts'],
+      },
+      {
+        kind: 'file_edit',
+        path: 'src/calc.ts',
+      },
+      {
+        kind: 'usage',
+        costUsd: 0.042,
+        inputTokens: 850,
+        outputTokens: 250,
+      },
+      {
+        kind: 'message',
+        channel: 'answer',
+        text: 'Implemented add function with tests passing.',
+      },
+    ]);
+    expect(mapper.finalText).toBe('Implemented add function with tests passing.');
+  });
+
+  it('maps claude plan transcript into thought, plan, usage, and message events', () => {
+    const lines = readFixture('claude/plan.jsonl');
+    const mapper = new UpdateMapper();
+    mapper.startTurn();
+
+    const allEvents = lines.flatMap((line) => mapper.map(line) ?? []);
+    expect(allEvents).toEqual([
+      {
+        kind: 'message',
+        channel: 'thought',
+        text: 'Analyzing requirements for authentication module...',
+      },
+      {
+        kind: 'plan',
+        entries: [
+          { content: 'S1: Create User model', status: 'in_progress' },
+          { content: 'S2: Implement JWT token generator', status: 'pending' },
+        ],
+      },
+      {
+        kind: 'message',
+        channel: 'answer',
+        text: 'Plan ready with 2 subtasks:\n- S1: Create User model\n- S2: Implement JWT token generator',
+      },
+      {
+        kind: 'usage',
+        costUsd: 0.15,
+        inputTokens: 1500,
+        outputTokens: 500,
+      },
+    ]);
+    expect(mapper.finalText).toContain('Plan ready with 2 subtasks:');
+  });
+
+  it('maps claude review transcript into thought, tool_call, message, and usage events', () => {
+    const lines = readFixture('claude/review.jsonl');
+    const mapper = new UpdateMapper();
+    mapper.startTurn();
+
+    const allEvents = lines.flatMap((line) => mapper.map(line) ?? []);
+    expect(allEvents).toEqual([
+      {
+        kind: 'message',
+        channel: 'thought',
+        text: 'Reviewing implementation for S1...',
+      },
+      {
+        kind: 'tool_call',
+        id: 'call_rev_1',
+        title: 'read_file src/calc.ts',
+        status: 'pending',
+        paths: ['src/calc.ts'],
+      },
+      {
+        kind: 'tool_call',
+        id: 'call_rev_1',
+        title: 'read_file src/calc.ts',
+        status: 'done',
+        paths: ['src/calc.ts'],
+      },
+      {
+        kind: 'message',
+        channel: 'answer',
+        text: 'Code looks clean, type safe, and well tested. Approved.',
+      },
+      {
+        kind: 'usage',
+        costUsd: 0.05,
+        inputTokens: 600,
+        outputTokens: 200,
+      },
+    ]);
+    expect(mapper.finalText).toBe('Code looks clean, type safe, and well tested. Approved.');
   });
 });

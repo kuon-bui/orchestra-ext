@@ -1,0 +1,5 @@
+{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"terminal/run node test","status":"pending","locations":[{"path":"test/calc.test.ts"}]}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"in_progress"}
+{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","content":[{"type":"diff","path":"src/calc.ts","oldText":"export const add = () => 0;","newText":"export const add = (a: number, b: number) => a + b;"},{"type":"content","content":{"type":"text","text":"Tests pass (1/1)"}}]}
+{"sessionUpdate":"usage_update","used":1200,"size":50000,"cost":{"amount":0.042,"currency":"USD"},"_meta":{"inputTokens":850,"outputTokens":250}}
+{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Implemented add function with tests passing."}}

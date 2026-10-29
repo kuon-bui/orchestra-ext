@@ -1,0 +1,4 @@
+{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Analyzing requirements for authentication module..."}}
+{"sessionUpdate":"plan","entries":[{"content":"S1: Create User model","priority":"high","status":"in_progress"},{"content":"S2: Implement JWT token generator","priority":"medium","status":"pending"}]}
+{"sessionUpdate":"agent_message_chunk","messageId":"m_plan","content":{"type":"text","text":"Plan ready with 2 subtasks:\n- S1: Create User model\n- S2: Implement JWT token generator"}}
+{"sessionUpdate":"usage_update","used":2000,"size":80000,"cost":{"amount":0.15,"currency":"USD"},"_meta":{"inputTokens":1500,"outputTokens":500}}
