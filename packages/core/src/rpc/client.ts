@@ -173,8 +173,16 @@ export async function connectOrSpawn(
   const spawnAllowed = options.spawnAllowed ?? true;
 
   // 1. Try reading lock and connecting directly
-  const lock = readCoreLock(repoPath);
-  if (lock) {
+  let lock = readCoreLock(repoPath);
+  if (lock && lock.port === 0) {
+    const pollStart = Date.now();
+    while (Date.now() - pollStart < 3000) {
+      await sleep(50);
+      lock = readCoreLock(repoPath);
+      if (lock && lock.port > 0) break;
+    }
+  }
+  if (lock && lock.port > 0) {
     try {
       return await tryConnect(lock.port, lock.token, repoPath, clientName, clientVersion);
     } catch {

@@ -150,11 +150,13 @@ describe('RpcClient', () => {
 
     let c1: RpcClient | undefined;
     let c2: RpcClient | undefined;
+    let serverPid: number | undefined;
     try {
       [c1, c2] = await Promise.all([
         connectOrSpawn(repo.path, spawnOpts),
         connectOrSpawn(repo.path, spawnOpts),
       ]);
+      serverPid = readCoreLock(repo.path)?.pid;
       const list1 = await c1.call('task.list', {});
       const list2 = await c2.call('task.list', {});
       expect(list1).toHaveProperty('items');
@@ -163,10 +165,11 @@ describe('RpcClient', () => {
       const lock = readCoreLock(repo.path);
       if (c1) await c1.close();
       if (c2) await c2.close();
-      if (lock) {
-        await killTree(lock.pid);
+      const pid = serverPid ?? lock?.pid;
+      if (pid) {
+        await killTree(pid);
       }
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 600));
     }
   }, 30000);
 });

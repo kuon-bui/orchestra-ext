@@ -14,7 +14,7 @@ import { createEventBus } from '../util/event-bus.ts';
 import { createLogger } from '../util/log.ts';
 import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
-import { CoreAlreadyRunningError, acquireCoreLock, releaseCoreLock } from './lock.ts';
+import { CoreAlreadyRunningError, acquireCoreLock, releaseCoreLock, updateCoreLock } from './lock.ts';
 import { purgeOldTasks, recover } from '../orchestrator/recovery.ts';
 import { createRpcServer } from './server.ts';
 
@@ -72,6 +72,26 @@ export async function runServe(argv: string[], io: CliIo): Promise<number> {
   const repoPath = path.resolve(values.repo);
   const port = values.port ? Number.parseInt(values.port, 10) : 0;
   const idleTimeoutSec = values['idle-timeout-sec'] ? Number.parseFloat(values['idle-timeout-sec']) : 600;
+  const token = randomBytes(32).toString('hex');
+
+  try {
+    await acquireCoreLock(repoPath, {
+      port,
+      token,
+      pid: process.pid,
+      coreVersion: CORE_VERSION,
+      protocolVersion: PROTOCOL_VERSION,
+    });
+  } catch (err) {
+    if (err instanceof CoreAlreadyRunningError) {
+      io.stderr.write(
+        `Another Orchestra core is already running on port ${err.lock.port} (PID ${err.lock.pid})\n`,
+      );
+      return 3;
+    }
+    io.stderr.write(`orchestra serve: failed to acquire lock: ${(err as Error).message}\n`);
+    return 1;
+  }
 
   const dataDir = repoDataDir(repoPath);
   const logger = createLogger({ dir: path.join(dataDir, 'logs') });
@@ -115,7 +135,6 @@ export async function runServe(argv: string[], io: CliIo): Promise<number> {
 
   engine.start();
 
-  const token = randomBytes(32).toString('hex');
   let shutdownTrigger: (() => void) | undefined;
   const shutdownPromise = new Promise<void>((resolve) => {
     shutdownTrigger = resolve;
@@ -149,34 +168,12 @@ export async function runServe(argv: string[], io: CliIo): Promise<number> {
     engine.dispose();
     configService.close();
     store.close();
+    releaseCoreLock(repoPath, { pid: process.pid, token });
     return 1;
   }
 
-  try {
-    await acquireCoreLock(repoPath, {
-      port: server.port,
-      token,
-      pid: process.pid,
-      coreVersion: CORE_VERSION,
-      protocolVersion: PROTOCOL_VERSION,
-    });
-  } catch (err) {
-    if (err instanceof CoreAlreadyRunningError) {
-      io.stderr.write(
-        `Another Orchestra core is already running on port ${err.lock.port} (PID ${err.lock.pid})\n`,
-      );
-      await server.close();
-      engine.dispose();
-      configService.close();
-      store.close();
-      return 3;
-    }
-    io.stderr.write(`orchestra serve: failed to acquire lock: ${(err as Error).message}\n`);
-    await server.close();
-    engine.dispose();
-    configService.close();
-    store.close();
-    return 1;
+  if (server.port !== port) {
+    updateCoreLock(repoPath, { port: server.port });
   }
 
   io.stdout.write(`Orchestra core listening on ws://127.0.0.1:${server.port}/rpc\n`);
@@ -198,7 +195,7 @@ export async function runServe(argv: string[], io: CliIo): Promise<number> {
     engine.dispose();
     configService.close();
     store.close();
-    releaseCoreLock(repoPath);
+    releaseCoreLock(repoPath, { pid: process.pid, token });
   }
 
   return 0;

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 import { PROTOCOL_VERSION } from '@orchestra/protocol';
@@ -165,31 +165,86 @@ export async function acquireCoreLock(
   if (existing) {
     const alive = isAlive(existing.pid);
     if (alive) {
-      const prober = options.probe ?? probeCoreServer;
-      const responsive = await prober(existing).catch(() => false);
-      if (responsive) {
-        throw new CoreAlreadyRunningError(existing);
+      if (existing.port === 0) {
+        // A core with this PID is currently starting up: wait briefly for it to bind its port.
+        let startingLock = existing;
+        const startWait = Date.now();
+        while (startingLock.port === 0 && Date.now() - startWait < 5000 && isAlive(startingLock.pid)) {
+          await new Promise((r) => setTimeout(r, 100));
+          const refreshed = readCoreLock(repoPath);
+          if (refreshed) startingLock = refreshed;
+        }
+        if (isAlive(startingLock.pid)) {
+          const prober = options.probe ?? probeCoreServer;
+          const responsive = startingLock.port > 0 ? await prober(startingLock).catch(() => false) : true;
+          if (responsive) {
+            throw new CoreAlreadyRunningError(startingLock);
+          }
+        }
+      } else {
+        const prober = options.probe ?? probeCoreServer;
+        const responsive = await prober(existing).catch(() => false);
+        if (responsive) {
+          throw new CoreAlreadyRunningError(existing);
+        }
       }
     }
   }
 
-  // Stale lock: replace
-  try {
-    unlinkSync(lockFile);
-  } catch {
-    // Ignore unlink error
-  }
-  writeFileSync(lockFile, json, { mode: 0o600 });
+  // Stale lock: replace atomically via temporary file and rename
+  atomicWriteLock(lockFile, fullData);
   return fullData;
 }
 
-export function releaseCoreLock(repoPath: string): void {
+function atomicWriteLock(lockFile: string, data: CoreLockData): void {
+  const tmpFile = `${lockFile}.tmp.${process.pid}.${Date.now()}`;
+  writeFileSync(tmpFile, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+  try {
+    renameSync(tmpFile, lockFile);
+  } catch (err) {
+    try {
+      rmSync(tmpFile, { force: true });
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+export function updateCoreLock(repoPath: string, update: Partial<CoreLockData>): CoreLockData {
+  const lockFile = coreLockPath(repoPath);
+  const existing = readCoreLock(repoPath);
+  if (!existing) {
+    throw new Error(`Cannot update core lock: ${lockFile} does not exist`);
+  }
+  const merged: CoreLockData = {
+    ...existing,
+    ...update,
+  };
+  atomicWriteLock(lockFile, merged);
+  return merged;
+}
+
+export function releaseCoreLock(
+  repoPath: string,
+  owner?: { pid?: number; token?: string },
+): boolean {
   const file = coreLockPath(repoPath);
   try {
-    if (existsSync(file)) {
-      rmSync(file, { force: true });
+    if (!existsSync(file)) return false;
+    if (owner !== undefined) {
+      const existing = readCoreLock(repoPath);
+      if (
+        !existing ||
+        (owner.pid !== undefined && existing.pid !== owner.pid) ||
+        (owner.token !== undefined && existing.token !== owner.token)
+      ) {
+        return false;
+      }
     }
+    rmSync(file, { force: true });
+    return true;
   } catch {
-    // Best-effort
+    return false;
   }
 }

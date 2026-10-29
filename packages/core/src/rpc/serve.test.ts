@@ -60,12 +60,13 @@ describe('orchestra serve CLI', () => {
 
     // Give it a moment to write lock
     let lock: ReturnType<typeof readCoreLock>;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 40; i++) {
       lock = readCoreLock(repo.path);
-      if (lock) break;
+      if (lock && lock.port > 0) break;
       await new Promise((r) => setTimeout(r, 50));
     }
     expect(lock).toBeDefined();
+    expect(lock!.port).toBeGreaterThan(0);
     expect(existsSync(coreLockPath(repo.path))).toBe(true);
 
     // Connect via RPC client
@@ -79,5 +80,30 @@ describe('orchestra serve CLI', () => {
     expect(exitCode).toBe(0);
     expect(stdout()).toContain('Orchestra core listening on');
     expect(existsSync(coreLockPath(repo.path))).toBe(false);
+  });
+
+  it('fails immediately when another core is already running on the repo', async () => {
+    const { io: io1 } = capture();
+    const serve1 = runCli(['serve', '--repo', repo.path, '--idle-timeout-sec', '0.5'], io1);
+
+    // Wait for first core to be listening
+    let lock: ReturnType<typeof readCoreLock>;
+    for (let i = 0; i < 40; i++) {
+      lock = readCoreLock(repo.path);
+      if (lock && lock.port > 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(lock).toBeDefined();
+    expect(lock!.port).toBeGreaterThan(0);
+
+    // Now attempt to run a second core on the same repo
+    const { io: io2, stderr: err2 } = capture();
+    const code2 = await runCli(['serve', '--repo', repo.path], io2);
+    expect(code2).toBe(3);
+    expect(err2()).toContain('Another Orchestra core is already running');
+
+    // First server completes when idle timeout expires
+    const exit1 = await serve1;
+    expect(exit1).toBe(0);
   });
 });

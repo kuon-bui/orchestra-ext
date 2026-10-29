@@ -10,6 +10,7 @@ import {
   coreLockPath,
   readCoreLock,
   releaseCoreLock,
+  updateCoreLock,
 } from './lock.ts';
 import type { CoreLockData } from './lock.ts';
 
@@ -140,5 +141,44 @@ describe('core.lock', () => {
 
     releaseCoreLock(repo.path);
     expect(existsSync(coreLockPath(repo.path))).toBe(false);
+  });
+
+  it('does not remove lock file on release if owner pid/token does not match', async () => {
+    await acquireCoreLock(repo.path, {
+      port: 12345,
+      token: 'my-token',
+      pid: process.pid,
+      coreVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+    });
+
+    // Release with wrong PID
+    const releasedWrongPid = releaseCoreLock(repo.path, { pid: process.pid + 9999, token: 'my-token' });
+    expect(releasedWrongPid).toBe(false);
+    expect(existsSync(coreLockPath(repo.path))).toBe(true);
+
+    // Release with wrong token
+    const releasedWrongToken = releaseCoreLock(repo.path, { pid: process.pid, token: 'wrong-token' });
+    expect(releasedWrongToken).toBe(false);
+    expect(existsSync(coreLockPath(repo.path))).toBe(true);
+
+    // Release with correct owner
+    const released = releaseCoreLock(repo.path, { pid: process.pid, token: 'my-token' });
+    expect(released).toBe(true);
+    expect(existsSync(coreLockPath(repo.path))).toBe(false);
+  });
+
+  it('updates lock data atomically', async () => {
+    await acquireCoreLock(repo.path, {
+      port: 0,
+      token: 'init-tok',
+      pid: process.pid,
+      coreVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+    });
+
+    const updated = updateCoreLock(repo.path, { port: 54321 });
+    expect(updated.port).toBe(54321);
+    expect(readCoreLock(repo.path)?.port).toBe(54321);
   });
 });
