@@ -99,6 +99,22 @@ describe('decide', () => {
     });
   });
 
+  it.each([
+    'env X=1 sh -c "git push"',
+    'npm test\ngit push',
+    'echo $(git push)',
+    'bash -xc "git push"',
+    'sudo git push origin main',
+  ])('denies nested bypass %#: %s', (command) => {
+    expect(
+      explain(input({ tool: 'terminal', command }), {
+        defaultMode: 'ask',
+        denyCommands: ['git push *'],
+        allowCommands: [],
+      }),
+    ).toEqual({ verdict: 'deny', reason: 'deny_list' });
+  });
+
   it('denies rm with reversed flags rm -fr or separated flags rm -r -f', () => {
     expect(explain(input({ tool: 'terminal', command: 'rm -fr /' }))).toEqual({
       verdict: 'deny',

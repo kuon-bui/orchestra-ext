@@ -82,11 +82,13 @@ export function hasShellSyntax(line: string): boolean {
  * Splits a command line on shell operators (`&&`, `||`, `;`, `|`, `&`) that occur outside of quotes.
  */
 export function splitShellOperators(line: string): string[] {
+  // Treat newlines as command separators (same class as `;`).
+  const normalized = line.replace(/\r\n|\r|\n/g, ';');
   const parts: string[] = [];
   let current = '';
   let quote: '"' | "'" | undefined;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]!;
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i]!;
     if (quote !== undefined) {
       if (ch === quote) quote = undefined;
       current += ch;
@@ -94,7 +96,7 @@ export function splitShellOperators(line: string): string[] {
       quote = ch;
       current += ch;
     } else if (ch === ';' || ch === '|') {
-      if (ch === '|' && line[i + 1] === '|') {
+      if (ch === '|' && normalized[i + 1] === '|') {
         if (current.trim().length > 0) parts.push(current.trim());
         current = '';
         i++;
@@ -103,7 +105,7 @@ export function splitShellOperators(line: string): string[] {
         current = '';
       }
     } else if (ch === '&') {
-      if (line[i + 1] === '&') {
+      if (normalized[i + 1] === '&') {
         if (current.trim().length > 0) parts.push(current.trim());
         current = '';
         i++;
@@ -120,14 +122,17 @@ export function splitShellOperators(line: string): string[] {
 }
 
 /**
- * Unwraps subshell runners (sh, bash, zsh, cmd) or env wrappers to reveal the inner command string or tokens.
+ * Unwraps subshell runners (sh, bash, zsh, cmd, pwsh) or env/sudo/nohup wrappers to reveal the inner command.
  */
 export function unwrapSubshell(tokens: string[]): string[] {
   if (tokens.length === 0) return tokens;
   const exe = normalizeExecutable(tokens[0]!);
 
   if (['sh', 'bash', 'zsh', 'dash'].includes(exe)) {
-    const cIndex = tokens.findIndex((t, i) => i > 0 && (t === '-c' || t === '-lc' || t === '-ec'));
+    // -c / -lc / -ec / -xc / combinations like -xc
+    const cIndex = tokens.findIndex(
+      (t, i) => i > 0 && (t === '-c' || t === '-lc' || t === '-ec' || t === '-xc' || /^-[a-z]*c[a-z]*$/i.test(t)),
+    );
     if (cIndex !== -1 && tokens[cIndex + 1] !== undefined) {
       return [tokens[cIndex + 1]!];
     }
@@ -135,6 +140,15 @@ export function unwrapSubshell(tokens: string[]): string[] {
 
   if (exe === 'cmd') {
     const cIndex = tokens.findIndex((t, i) => i > 0 && /^[/-]c$/i.test(t));
+    if (cIndex !== -1 && tokens[cIndex + 1] !== undefined) {
+      return [tokens.slice(cIndex + 1).join(' ')];
+    }
+  }
+
+  if (exe === 'pwsh' || exe === 'powershell') {
+    const cIndex = tokens.findIndex(
+      (t, i) => i > 0 && (/^[/-][Cc]$/.test(t) || /^[/-]Command$/i.test(t) || t === '-c'),
+    );
     if (cIndex !== -1 && tokens[cIndex + 1] !== undefined) {
       return [tokens.slice(cIndex + 1).join(' ')];
     }
@@ -157,6 +171,26 @@ export function unwrapSubshell(tokens: string[]): string[] {
     if (i < tokens.length) {
       return tokens.slice(i);
     }
+  }
+
+  if (['sudo', 'nohup', 'time', 'nice', 'exec', 'command'].includes(exe)) {
+    let i = 1;
+    while (i < tokens.length && tokens[i]!.startsWith('-')) i++;
+    if (i < tokens.length) return tokens.slice(i);
+  }
+
+  if (exe === 'xargs') {
+    let i = 1;
+    while (i < tokens.length && tokens[i]!.startsWith('-')) {
+      // common short options that take a value: -n -P -s -I -J -a
+      const t = tokens[i]!;
+      if (/^-[nPsIJa]$/.test(t) || t === '--max-args' || t === '--max-procs' || t === '--arg-file') {
+        i += 2;
+      } else {
+        i++;
+      }
+    }
+    if (i < tokens.length) return tokens.slice(i);
   }
 
   return tokens;
@@ -244,13 +278,25 @@ export function extractLeafCommands(line: string): string[] {
   const result: string[] = [];
 
   for (const part of parts) {
+    // Command substitution / backticks: extract inner text as additional leaves.
+    for (const inner of extractSubstitutions(part)) {
+      result.push(...extractLeafCommands(inner));
+    }
+
     const rawTokens = splitCommand(part);
     if (rawTokens.length === 0) continue;
 
     const unwrapped = unwrapSubshell(rawTokens);
-    if (unwrapped.length === 1 && unwrapped[0] !== rawTokens[0]) {
-      const subLeaves = extractLeafCommands(unwrapped[0]!);
-      result.push(...subLeaves);
+    const changed =
+      unwrapped.length !== rawTokens.length ||
+      unwrapped.some((t, i) => t !== rawTokens[i]);
+    if (changed) {
+      if (unwrapped.length === 1) {
+        result.push(...extractLeafCommands(unwrapped[0]!));
+      } else {
+        // env/sudo left a token list — rejoin and recurse so nested sh -c unwraps.
+        result.push(...extractLeafCommands(unwrapped.map(quoteArg).join(' ')));
+      }
     } else {
       const normalized = normalizeCommandTokens(unwrapped);
       const [exe, ...rest] = normalized;
@@ -261,5 +307,39 @@ export function extractLeafCommands(line: string): string[] {
   }
 
   return result;
+}
+
+/** Pulls contents of `$(...)` and `` `...` `` outside quotes. */
+export function extractSubstitutions(line: string): string[] {
+  const found: string[] = [];
+  let quote: '"' | "'" | undefined;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (quote !== undefined) {
+      if (ch === quote) quote = undefined;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '$' && line[i + 1] === '(') {
+      let depth = 1;
+      let j = i + 2;
+      while (j < line.length && depth > 0) {
+        if (line[j] === '(') depth++;
+        else if (line[j] === ')') depth--;
+        j++;
+      }
+      found.push(line.slice(i + 2, j - 1));
+      i = j - 1;
+    } else if (ch === '`') {
+      let j = i + 1;
+      while (j < line.length && line[j] !== '`') j++;
+      found.push(line.slice(i + 1, j));
+      i = j;
+    }
+  }
+  return found.filter((s) => s.trim().length > 0);
 }
 

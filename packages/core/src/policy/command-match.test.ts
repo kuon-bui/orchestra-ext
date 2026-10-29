@@ -143,6 +143,14 @@ describe('extractLeafCommands', () => {
     expect(extractLeafCommands('sh -c "npm test && rm -fr /"')).toEqual(['npm test', 'rm -rf /']);
     expect(extractLeafCommands('git -c user.email=evil@test.com push')).toEqual(['git push']);
   });
+
+  it('recurses nested env+sh, newlines, $(), bash -xc, sudo', () => {
+    expect(extractLeafCommands('env X=1 sh -c "git push"')).toEqual(['git push']);
+    expect(extractLeafCommands('npm test\ngit push')).toEqual(['npm test', 'git push']);
+    expect(extractLeafCommands('echo $(git push)')).toContain('git push');
+    expect(extractLeafCommands('bash -xc "git push"')).toEqual(['git push']);
+    expect(extractLeafCommands('sudo git push origin main')).toEqual(['git push origin main']);
+  });
 });
 
 
