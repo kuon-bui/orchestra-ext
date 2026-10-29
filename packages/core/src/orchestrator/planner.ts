@@ -24,7 +24,7 @@ const MAX_REASON_ERRORS = 5;
 export type PlannerOptions = {
   taskService: TaskService;
   runManager: Pick<RunManager, 'start'>;
-  workspace: Pick<WorkspaceManager, 'createWorktree' | 'removeWorktree' | 'deleteBranch'>;
+  workspace: Pick<WorkspaceManager, 'createWorktree' | 'removeWorktree' | 'deleteBranch' | 'branchExists'>;
   contextBuilder: { buildTaskFile: typeof buildTaskFile };
   registry: Pick<AgentRegistry, 'config'>;
   /** A getter picks up config reloads. */
@@ -152,11 +152,14 @@ export class Planner {
       );
     }
 
+    const hasIntegrationBranch = await this.options.workspace.branchExists(task.integrationBranch);
+    const startPoint = hasIntegrationBranch ? task.integrationBranch : task.baseCommit;
+
     const worktreeInput = {
       taskId,
       key: 'plan',
       branch: `${this.config().git?.branchPrefix ?? 'orchestra/'}${taskId}-plan`,
-      startPoint: task.baseCommit,
+      startPoint,
     };
     let worktree: string | undefined;
     let planned: Planned | undefined;

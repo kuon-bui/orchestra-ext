@@ -365,4 +365,29 @@ describe('Planner', () => {
     expect(service.getTask(task.id).plans).toEqual([]);
     planArtifactsGone(task);
   });
+
+  it('creates amend worktree starting from integrationBranch when it exists', async () => {
+    const { planner } = harness('plan-ok');
+    const task = await newTask({ mode: 'auto' });
+    // Run initial plan to approved state
+    await planner.plan(task.id);
+    expect(service.getTask(task.id).task.state).toBe('running');
+
+    // Create a commit on integrationBranch to simulate merged subtask
+    repo.git(['checkout', task.integrationBranch]);
+    repo.write('new-feature.txt', 'implemented');
+    repo.git(['add', '-A']);
+    repo.git(['commit', '-m', 'merged subtask']);
+    repo.git(['checkout', 'main']);
+
+    const createWorktreeSpy = vi.spyOn(workspace, 'createWorktree');
+
+    await planner.amend(task.id, 'please add more subtasks');
+
+    expect(createWorktreeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        startPoint: task.integrationBranch,
+      }),
+    );
+  });
 });

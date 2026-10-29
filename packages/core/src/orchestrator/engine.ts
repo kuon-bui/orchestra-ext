@@ -693,10 +693,20 @@ export class Engine {
           taskId,
           'running',
           `changes requested${feedback ? `: ${feedback}` : ''}`,
+          { feedback },
         );
         this.track(
           this.planner
             .amend(taskId, feedback ?? '')
+            .then(() => {
+              const current = this.taskService.getTask(taskId);
+              const allDone = current.subtasks.every(
+                (s) => s.state === 'merged' || s.state === 'skipped',
+              );
+              if (allDone) {
+                this.integrate(taskId);
+              }
+            })
             .catch(async (error: unknown) => {
               this.logger.error('engine: plan amendment failed', { taskId, error: String(error) });
               await this.failTask(taskId, `plan_amend_failed: ${messageOf(error)}`);
