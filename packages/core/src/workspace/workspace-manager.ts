@@ -225,16 +225,24 @@ export class WorkspaceManager {
     }
   }
 
-  async cleanWorktreeToCommit(worktree: string, commit: string, stashRef?: string): Promise<void> {
+  async cleanWorktreeToCommit(
+    worktree: string,
+    commit: string,
+    stashRef?: string,
+    branch?: string,
+  ): Promise<void> {
     if (stashRef) {
-      try {
-        await this.saveUncommitted(worktree, stashRef, 'stash dirty worktree before retry/reassign');
-      } catch {
-        // ignore
-      }
+      await this.saveUncommitted(worktree, stashRef, 'stash dirty worktree before retry/reassign');
+    }
+    if (branch) {
+      await this.git.run(['checkout', '-f', branch], { cwd: worktree });
     }
     await this.git.run(['reset', '--hard', commit], { cwd: worktree });
     await this.git.run(['clean', '-ffd'], { cwd: worktree });
+  }
+
+  async abortMerge(): Promise<void> {
+    await this.git.run(['merge', '--abort'], { allowFail: true });
   }
 
   async mergeIntegrationBranch(

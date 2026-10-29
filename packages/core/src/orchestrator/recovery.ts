@@ -68,6 +68,7 @@ export async function recover(options: RecoveryOptions): Promise<void> {
               worktree,
               'HEAD',
               `refs/orchestra/stash/${r.id}`,
+              subtask.branch,
             );
           } catch (e) {
             logger.warn('recovery: failed to clean subtask worktree', {

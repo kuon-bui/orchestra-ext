@@ -761,3 +761,29 @@ describe('mergeBase', () => {
     expect(await wm.mergeBase('main', 'HEAD', { cwd: dir })).toBe(fork);
   });
 });
+
+describe('cleanWorktreeToCommit', () => {
+  it('fails closed when saveUncommitted throws an error', async () => {
+    const dir = await worktree('k1');
+    vi.spyOn(wm, 'saveUncommitted').mockRejectedValueOnce(new Error('stash failed'));
+
+    await expect(
+      wm.cleanWorktreeToCommit(dir, 'main', 'refs/orchestra/stash/test'),
+    ).rejects.toThrow('stash failed');
+  });
+
+  it('checks out target branch when specified', async () => {
+    const dir = await worktree('k1');
+    repo.git(['checkout', '-q', '--detach'], dir);
+    expect(repo.git(['branch', '--show-current'], dir)).toBe('');
+
+    await wm.cleanWorktreeToCommit(dir, 'main', undefined, 'orchestra/T1-k1');
+    expect(repo.git(['branch', '--show-current'], dir)).toBe('orchestra/T1-k1');
+  });
+});
+
+describe('abortMerge', () => {
+  it('calls git merge --abort without throwing even if no merge is in progress', async () => {
+    await expect(wm.abortMerge()).resolves.toBeUndefined();
+  });
+});

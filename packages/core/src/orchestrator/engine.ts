@@ -16,6 +16,7 @@ import type { Clock } from '../util/clock.ts';
 import type { EventBus, EventListener } from '../util/event-bus.ts';
 import { newId } from '../util/ids.ts';
 import type { Logger } from '../util/log.ts';
+import { createKeyedMutex } from '../util/mutex.ts';
 import type { StatusSnapshot, WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { createBudgetTracker } from '../policy/budget-tracker.ts';
 import type { BudgetTracker } from '../policy/budget-tracker.ts';
@@ -181,6 +182,7 @@ export class Engine {
   private readonly conflictRounds = new Map<string, number>();
   private readonly excluded = new Map<string, Set<string>>();
   private readonly timeoutReassigned = new Set<string>();
+  private readonly decideMutex = createKeyedMutex();
 
   constructor(options: EngineOptions) {
     this.options = options;
@@ -570,6 +572,7 @@ export class Engine {
         worktree,
         commit,
         `refs/orchestra/stash/retry-${subtaskId}-${Date.now()}`,
+        subtask.branch,
       );
     }
 
@@ -611,6 +614,7 @@ export class Engine {
           worktree,
           commit,
           `refs/orchestra/stash/reassign-${subtaskId}-${Date.now()}`,
+          subtask.branch,
         );
       }
       this.excluded.delete(subtaskId);
@@ -653,69 +657,76 @@ export class Engine {
     targetBranch?: string;
   }): Promise<void> {
     const { taskId, decision, feedback, targetBranch } = input;
-    const task = this.store.tasks.get(taskId);
-    if (!task) throw new OrchestraError(ErrorCodes.NotFound, `task ${taskId} not found`);
-    if (task.state !== 'awaiting_user_review') {
-      throw new OrchestraError(
-        ErrorCodes.InvalidState,
-        `task ${taskId} is ${task.state}, not awaiting_user_review`,
-      );
-    }
+    return this.decideMutex.run(taskId, async () => {
+      const task = this.store.tasks.get(taskId);
+      if (!task) throw new OrchestraError(ErrorCodes.NotFound, `task ${taskId} not found`);
+      if (task.state !== 'awaiting_user_review') {
+        throw new OrchestraError(
+          ErrorCodes.InvalidState,
+          `task ${taskId} is ${task.state}, not awaiting_user_review`,
+        );
+      }
 
-    switch (decision) {
-      case 'keep_branch': {
-        await this.taskService.transitionTask(taskId, 'completed', 'review approved (keep_branch)');
-        break;
-      }
-      case 'merge': {
-        const snapshot = await this.options.workspace.statusSnapshot();
-        if (snapshot.status !== '') {
-          throw new OrchestraError(
-            ErrorCodes.InvalidState,
-            'Main repository working tree is dirty; commit or stash changes before merging',
-          );
+      switch (decision) {
+        case 'keep_branch': {
+          await this.taskService.transitionTask(taskId, 'completed', 'review approved (keep_branch)');
+          break;
         }
-        const target = targetBranch ?? (await this.options.workspace.currentBranch());
-        await this.options.workspace.mergeIntegrationBranch(
-          task.integrationBranch,
-          target,
-          `[orchestra] merge task ${task.id}: ${task.title}`,
-        );
-        await this.taskService.transitionTask(taskId, 'completed', `merged into ${target}`);
-        break;
+        case 'merge': {
+          const snapshot = await this.options.workspace.statusSnapshot();
+          if (snapshot.status !== '') {
+            throw new OrchestraError(
+              ErrorCodes.InvalidState,
+              'Main repository working tree is dirty; commit or stash changes before merging',
+            );
+          }
+          const target = targetBranch ?? (await this.options.workspace.currentBranch());
+          try {
+            await this.options.workspace.mergeIntegrationBranch(
+              task.integrationBranch,
+              target,
+              `[orchestra] merge task ${task.id}: ${task.title}`,
+            );
+          } catch (mergeErr) {
+            await this.options.workspace.abortMerge();
+            throw mergeErr;
+          }
+          await this.taskService.transitionTask(taskId, 'completed', `merged into ${target}`);
+          break;
+        }
+        case 'reject': {
+          await this.taskService.transitionTask(taskId, 'cancelled', 'review rejected');
+          break;
+        }
+        case 'request_changes': {
+          await this.taskService.transitionTask(
+            taskId,
+            'running',
+            `changes requested${feedback ? `: ${feedback}` : ''}`,
+            { feedback },
+          );
+          this.track(
+            this.planner
+              .amend(taskId, feedback ?? '')
+              .then(() => {
+                const current = this.taskService.getTask(taskId);
+                const allDone = current.subtasks.every(
+                  (s) => s.state === 'merged' || s.state === 'skipped',
+                );
+                if (allDone) {
+                  this.integrate(taskId);
+                }
+              })
+              .catch(async (error: unknown) => {
+                this.logger.error('engine: plan amendment failed', { taskId, error: String(error) });
+                await this.failTask(taskId, `plan_amend_failed: ${messageOf(error)}`);
+              })
+              .finally(() => this.tick(taskId)),
+          );
+          break;
+        }
       }
-      case 'reject': {
-        await this.taskService.transitionTask(taskId, 'cancelled', 'review rejected');
-        break;
-      }
-      case 'request_changes': {
-        await this.taskService.transitionTask(
-          taskId,
-          'running',
-          `changes requested${feedback ? `: ${feedback}` : ''}`,
-          { feedback },
-        );
-        this.track(
-          this.planner
-            .amend(taskId, feedback ?? '')
-            .then(() => {
-              const current = this.taskService.getTask(taskId);
-              const allDone = current.subtasks.every(
-                (s) => s.state === 'merged' || s.state === 'skipped',
-              );
-              if (allDone) {
-                this.integrate(taskId);
-              }
-            })
-            .catch(async (error: unknown) => {
-              this.logger.error('engine: plan amendment failed', { taskId, error: String(error) });
-              await this.failTask(taskId, `plan_amend_failed: ${messageOf(error)}`);
-            })
-            .finally(() => this.tick(taskId)),
-        );
-        break;
-      }
-    }
+    });
   }
 
   /**
