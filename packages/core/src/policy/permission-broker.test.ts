@@ -73,6 +73,66 @@ describe('decide', () => {
     expect(explain(input({ tool: 'terminal', command }))).toEqual({ verdict: 'deny', reason: 'deny_list' });
   });
 
+  it('denies compound commands if any leaf command is in deny list', () => {
+    expect(explain(input({ tool: 'terminal', command: 'npm test && rm -rf ~' }))).toEqual({
+      verdict: 'deny',
+      reason: 'deny_list',
+    });
+    expect(explain(input({ tool: 'terminal', command: 'echo ok ; git push origin main' }))).toEqual({
+      verdict: 'deny',
+      reason: 'deny_list',
+    });
+  });
+
+  it('denies wrapped subshells calling denied commands', () => {
+    expect(explain(input({ tool: 'terminal', command: 'sh -c "git push origin main"' }))).toEqual({
+      verdict: 'deny',
+      reason: 'deny_list',
+    });
+    expect(explain(input({ tool: 'terminal', command: 'bash -c "rm -rf /"' }))).toEqual({
+      verdict: 'deny',
+      reason: 'deny_list',
+    });
+    expect(explain(input({ tool: 'terminal', command: 'cmd /c "git push"' }))).toEqual({
+      verdict: 'deny',
+      reason: 'deny_list',
+    });
+  });
+
+  it('denies rm with reversed flags rm -fr or separated flags rm -r -f', () => {
+    expect(explain(input({ tool: 'terminal', command: 'rm -fr /' }))).toEqual({
+      verdict: 'deny',
+      reason: 'deny_list',
+    });
+    expect(explain(input({ tool: 'terminal', command: 'rm -r -f /' }))).toEqual({
+      verdict: 'deny',
+      reason: 'deny_list',
+    });
+  });
+
+  it('denies git push with global options before the subcommand', () => {
+    expect(explain(input({ tool: 'terminal', command: 'git -c user.email=x push' }))).toEqual({
+      verdict: 'deny',
+      reason: 'deny_list',
+    });
+    expect(explain(input({ tool: 'terminal', command: 'git --no-pager push origin' }))).toEqual({
+      verdict: 'deny',
+      reason: 'deny_list',
+    });
+  });
+
+  it('does not auto-allow compound shell commands even if parts match allowCommands', () => {
+    const rules = { allowCommands: ['npm run *', 'echo *'] };
+    expect(explain(input({ tool: 'terminal', command: 'npm run test && echo done' }), rules)).toEqual({
+      verdict: 'ask',
+      reason: 'needs_user',
+    });
+    expect(explain(input({ tool: 'terminal', command: 'npm run test || echo fail' }), rules)).toEqual({
+      verdict: 'ask',
+      reason: 'needs_user',
+    });
+  });
+
   it('asks about other commands in ask mode', () => {
     expect(explain(input({ tool: 'terminal', command: 'npm test' }))).toEqual({
       verdict: 'ask',
@@ -125,6 +185,10 @@ describe('decide', () => {
         'SHELL',
         'BASH_ENV',
         'ENV',
+        'HOME',
+        'home',
+        'USERPROFILE',
+        'userprofile',
       ]) {
         expect(terminal({ [key]: 'x' }), key).toBe('ask');
       }

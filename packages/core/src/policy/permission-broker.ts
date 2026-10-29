@@ -7,7 +7,13 @@ import type { Clock } from '../util/clock.ts';
 import { newId } from '../util/ids.ts';
 import type { Logger } from '../util/log.ts';
 import { ensureInside } from '../util/path-guard.ts';
-import { commandLineOf, hasShellSyntax, matchesCommand, normalizeCommandLine } from './command-match.ts';
+import {
+  commandLineOf,
+  extractLeafCommands,
+  hasShellSyntax,
+  matchesCommand,
+  normalizeCommandLine,
+} from './command-match.ts';
 
 /** `allow_listed` (spec §13) arrives with the config-driven modes. */
 export type PermissionMode = 'read_only' | 'ask' | 'allow_listed';
@@ -64,13 +70,15 @@ export const NETWORK_COMMAND_PATTERNS = [
 ];
 
 export function isNetworkCommand(commandLine: string): boolean {
-  return NETWORK_COMMAND_PATTERNS.some((p) => matchesCommand(p, commandLine));
+  const leaves = extractLeafCommands(commandLine);
+  const targets = leaves.length > 0 ? leaves : [commandLine];
+  return targets.some((target) => NETWORK_COMMAND_PATTERNS.some((p) => matchesCommand(p, target)));
 }
 
 // Variables that change which binary runs or how it behaves, so a command allowed by name is no
 // longer the command that was approved. Matched case-insensitively (Windows env names are).
 const SENSITIVE_ENV =
-  /^(?:PATH|PATHEXT|NODE_OPTIONS|NODE_PATH|COMSPEC|SHELL|BASH_ENV|ENV|GIT_.*|LD_.*|DYLD_.*|PYTHON.*|NPM_CONFIG_.*)$/i;
+  /^(?:HOME|USERPROFILE|PATH|PATHEXT|NODE_OPTIONS|NODE_PATH|COMSPEC|SHELL|BASH_ENV|ENV|GIT_.*|LD_.*|DYLD_.*|PYTHON.*|NPM_CONFIG_.*)$/i;
 
 export function hasSensitiveEnv(env: Record<string, string> | undefined): boolean {
   return env !== undefined && Object.keys(env).some((key) => SENSITIVE_ENV.test(key));
@@ -101,11 +109,13 @@ export function explain(
   const { runMode, tool, command, paths = [], worktree, env } = input;
   const deny = (reason: DecisionReason): Decision => ({ verdict: 'deny', reason });
 
-  if (
-    command !== undefined &&
-    (rules.denyCommands ?? DEFAULT_DENY_COMMANDS).some((p) => matchesCommand(p, command))
-  ) {
-    return deny('deny_list');
+  const denyPatterns = rules.denyCommands ?? DEFAULT_DENY_COMMANDS;
+  if (command !== undefined) {
+    const leafCommands = extractLeafCommands(command);
+    const targets = leafCommands.length > 0 ? leafCommands : [command];
+    if (targets.some((leaf) => denyPatterns.some((p) => matchesCommand(p, leaf)))) {
+      return deny('deny_list');
+    }
   }
   if (!allInside(worktree, paths)) return deny('outside_worktree');
 
@@ -135,9 +145,14 @@ export function explain(
       if (runMode === 'read_only') return deny('read_only');
       const normalized = command !== undefined ? normalizeCommandLine(command) : undefined;
       const isAlwaysAllowed = normalized !== undefined && taskAllowAlways?.has(normalized);
-      const listed =
-        isAlwaysAllowed ||
-        (command !== undefined && (rules.allowCommands ?? []).some((p) => matchesCommand(p, command)));
+
+      // Auto-allow via allowCommands requires simple commands without shell syntax.
+      const allowsShell = command !== undefined && !hasShellSyntax(command);
+      const isListedInAllowCommands =
+        allowsShell &&
+        (rules.allowCommands ?? []).some((p) => matchesCommand(p, command));
+
+      const listed = isAlwaysAllowed || isListedInAllowCommands;
 
       if (listed) {
         if (hasSensitiveEnv(env)) {
@@ -522,9 +537,13 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
   }
 
   function explainVerify(input: VerifyDecisionInput): VerifyDecision {
-    const command = normalizeCommandLine(input.command);
     const deny = [...(rules.denyCommands ?? DEFAULT_DENY_COMMANDS), ...(input.denyCommands ?? [])];
-    if (deny.some((p) => matchesCommand(p, command))) return { verdict: 'deny', reason: 'deny_list' };
+    const leafCommands = extractLeafCommands(input.command);
+    const targets = leafCommands.length > 0 ? leafCommands : [input.command];
+    if (targets.some((leaf) => deny.some((p) => matchesCommand(p, leaf)))) {
+      return { verdict: 'deny', reason: 'deny_list' };
+    }
+    const command = normalizeCommandLine(input.command);
     if (input.source === 'plan' && input.autoApprovedPlan) {
       // Shell syntax first: a pattern such as `npm run *` would otherwise also cover `npm run x && rm …`.
       const allow = [...(rules.allowCommands ?? []), ...(input.allowCommands ?? [])];
