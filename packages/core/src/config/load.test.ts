@@ -251,6 +251,72 @@ describe('loadConfig', () => {
     expect(res.errors).toHaveLength(0);
   });
 
+  it('invalid repo permissions are ignored, never loosening home permissions', () => {
+    const homePermissions = {
+      defaultMode: 'read_only' as const,
+      network: 'deny' as const,
+      allowCommands: [],
+      denyCommands: ['git push *', 'npm publish *'],
+    };
+    writeFileSync(
+      path.join(homeDir, 'config.json'),
+      JSON.stringify({ permissions: homePermissions }),
+    );
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({
+        permissions: { defaultMode: 'allow' },
+        roles: { planner: 'mock-claude' },
+      }),
+    );
+
+    const loaded = loadConfig(repoDir, { homeDir });
+    expect(loaded.config.permissions).toEqual(homePermissions);
+    expect(loaded.config.roles?.planner).toBe('mock-claude');
+    expect(loaded.warnings.some((w) => /permissions/.test(w))).toBe(true);
+  });
+
+  it('invalid home permissions fall back to defaults; valid repo still tightens', () => {
+    writeFileSync(
+      path.join(homeDir, 'config.json'),
+      JSON.stringify({
+        permissions: {
+          denyCommands: 'not-an-array',
+        },
+      }),
+    );
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({
+        permissions: {
+          defaultMode: 'read_only',
+        },
+      }),
+    );
+
+    const loaded = loadConfig(repoDir, { homeDir });
+    expect(loaded.config.permissions?.defaultMode).toBe('read_only');
+    expect(loaded.warnings.some((w) => /permissions/.test(w))).toBe(true);
+  });
+
+  it('non-permission errors are reported once', () => {
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({
+        limits: {
+          maxRunsPerTask: 'twenty',
+        },
+        permissions: {
+          defaultMode: 'invalid_mode',
+        },
+      }),
+    );
+
+    const loaded = loadConfig(repoDir, { homeDir });
+    const limitErrors = loaded.errors.filter((e) => e.includes('/limits'));
+    expect(limitErrors).toHaveLength(1);
+  });
+
   it('builds registry agent configs with untrusted: true for untrusted agents without mutating config', () => {
     const repoConfig = {
       agents: {

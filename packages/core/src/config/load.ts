@@ -80,7 +80,20 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
       const parsed = JSON.parse(raw);
       if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
         sources.push(homeConfigPath);
-        merged = deepMerge(merged, parsed as Record<string, unknown>);
+        const homeObj = parsed as Record<string, unknown>;
+        if (homeObj['permissions']) {
+          const probe = validateConfig({
+            ...DEFAULT_CONFIG,
+            permissions: homeObj['permissions'] as ConfigV1['permissions'],
+          });
+          if (!probe.ok && probe.errors.some((e) => e.includes('/permissions'))) {
+            warnings.push(
+              `home permissions invalid (${probe.errors.filter((e) => e.includes('/permissions')).join('; ')}); using DEFAULT_CONFIG.permissions`,
+            );
+            homeObj['permissions'] = structuredClone(DEFAULT_CONFIG.permissions);
+          }
+        }
+        merged = deepMerge(merged, homeObj);
       } else {
         errors.push(`${homeConfigPath}: expected top-level object`);
       }
@@ -111,9 +124,9 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
             });
             if (!probe.ok && probe.errors.some((e) => e.includes('/permissions'))) {
               warnings.push(
-                `permissions invalid (${probe.errors.filter((e) => e.includes('/permissions')).join('; ')}); using DEFAULT_CONFIG.permissions`,
+                `repo permissions invalid (${probe.errors.filter((e) => e.includes('/permissions')).join('; ')}); ignoring repo permissions`,
               );
-              repoConfig['permissions'] = structuredClone(DEFAULT_CONFIG.permissions);
+              delete repoConfig['permissions'];
             } else {
               const tightened = tightenPermissions(
                 merged['permissions'] as ConfigV1['permissions'],
@@ -143,7 +156,6 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
   let validation = validateConfig(merged);
   if (!validation.ok) {
     const permErrors = validation.errors.filter((e) => e.includes('/permissions'));
-    const otherErrors = validation.errors.filter((e) => !e.includes('/permissions'));
     if (permErrors.length > 0) {
       merged = {
         ...merged,
@@ -153,13 +165,8 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
         `permissions invalid (${permErrors.join('; ')}); using DEFAULT_CONFIG.permissions`,
       );
       validation = validateConfig(merged);
-      if (!validation.ok) {
-        errors.push(...validation.errors.filter((e) => !e.includes('/permissions')));
-        errors.push(...otherErrors);
-      } else {
-        errors.push(...otherErrors);
-      }
-    } else {
+    }
+    if (!validation.ok) {
       errors.push(...validation.errors);
     }
   }
