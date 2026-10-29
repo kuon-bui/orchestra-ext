@@ -13,7 +13,7 @@ import { systemClock } from '../util/clock.ts';
 import { TaskService } from '../orchestrator/task-service.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { repoDataDir } from '../util/paths.ts';
-import { acquireCoreLock, readCoreLock, releaseCoreLock } from './lock.ts';
+import { acquireCoreLock, readCoreLock, releaseCoreLock, updateCoreLock } from './lock.ts';
 import { killTree } from '../util/process-tree.ts';
 import { createRpcServer } from './server.ts';
 import type { RpcServer } from './server.ts';
@@ -71,12 +71,13 @@ describe('RpcClient', () => {
     });
 
     await acquireCoreLock(repo.path, {
-      port: server.port,
+      port: 0,
       token: TEST_TOKEN,
       pid: process.pid,
       coreVersion: '0.1.0',
       protocolVersion: PROTOCOL_VERSION,
     });
+    updateCoreLock(repo.path, { port: server.port });
 
     client = await connectOrSpawn(repo.path, {
       clientName: 'test-client',
@@ -109,12 +110,13 @@ describe('RpcClient', () => {
     });
 
     await acquireCoreLock(repo.path, {
-      port: server.port,
+      port: 0,
       token: TEST_TOKEN,
       pid: process.pid,
       coreVersion: '0.1.0',
       protocolVersion: PROTOCOL_VERSION,
     });
+    updateCoreLock(repo.path, { port: server.port });
 
     client = await connectOrSpawn(repo.path, { spawnAllowed: false });
 
@@ -195,12 +197,13 @@ describe('RpcClient', () => {
     });
 
     await acquireCoreLock(repo.path, {
-      port: server.port,
+      port: 0,
       token: TEST_TOKEN,
       pid: process.pid,
       coreVersion: '0.1.0',
       protocolVersion: PROTOCOL_VERSION,
     });
+    updateCoreLock(repo.path, { port: server.port });
 
     client = await connectOrSpawn(repo.path, { spawnAllowed: false });
     let closeFired = false;
@@ -215,3 +218,4 @@ describe('RpcClient', () => {
     unsub();
   });
 });
+

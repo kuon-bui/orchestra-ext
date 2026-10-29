@@ -7,6 +7,7 @@ import type { TempRepo } from '../../test/helpers/temp-repo.ts';
 import { PROTOCOL_VERSION } from '@orchestra/protocol';
 import {
   acquireCoreLock,
+  assertOwnsCoreLock,
   coreLockPath,
   readCoreLock,
   releaseCoreLock,
@@ -41,18 +42,25 @@ describe('core.lock', () => {
       coreVersion: '0.1.0',
       protocolVersion: PROTOCOL_VERSION,
     };
-
     const lock = await acquireCoreLock(repo.path, lockData);
-    expect(lock.port).toBe(54321);
+    expect(lock.port).toBe(0);
     expect(lock.token).toBe('test-token-123');
     expect(lock.pid).toBe(process.pid);
     expect(typeof lock.startedAt).toBe('number');
-
     const file = coreLockPath(repo.path);
     expect(existsSync(file)).toBe(true);
+    expect(readCoreLock(repo.path)?.port).toBe(0);
+  });
 
-    const read = readCoreLock(repo.path);
-    expect(read).toMatchObject(lockData);
+  it('acquireCoreLock always writes port 0 even when requested port is N', async () => {
+    await acquireCoreLock(repo.path, {
+      port: 4242,
+      token: 't1',
+      pid: process.pid,
+      coreVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    expect(readCoreLock(repo.path)?.port).toBe(0);
   });
 
   it('adds .orchestra/core.lock to .git/info/exclude', async () => {
@@ -94,8 +102,9 @@ describe('core.lock', () => {
       protocolVersion: PROTOCOL_VERSION,
     });
 
-    expect(newLock.port).toBe(1111);
-    expect(readCoreLock(repo.path)?.port).toBe(1111);
+    expect(newLock.port).toBe(0);
+    expect(readCoreLock(repo.path)?.port).toBe(0);
+    expect(readCoreLock(repo.path)?.token).toBe('new-tok');
   });
 
   it('replaces a stale lock when process PID is alive but probe indicates it does not respond', async () => {
@@ -125,8 +134,28 @@ describe('core.lock', () => {
       { probe: async () => false },
     );
 
-    expect(newLock.port).toBe(2222);
-    expect(readCoreLock(repo.path)?.port).toBe(2222);
+    expect(newLock.port).toBe(0);
+    expect(readCoreLock(repo.path)?.port).toBe(0);
+    expect(readCoreLock(repo.path)?.token).toBe('new-tok-2');
+  });
+
+  it('throws when on-disk lock token differs from claimed token', () => {
+    const file = coreLockPath(repo.path);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(
+      file,
+      JSON.stringify({
+        port: 0,
+        token: 'winner',
+        pid: process.pid,
+        coreVersion: '0.1.0',
+        protocolVersion: PROTOCOL_VERSION,
+        startedAt: Date.now(),
+      }),
+      { mode: 0o600 },
+    );
+    expect(() => assertOwnsCoreLock(repo.path, 'loser')).toThrow(/lost|token|race/i);
+    expect(() => assertOwnsCoreLock(repo.path, 'winner')).not.toThrow();
   });
 
   it('removes lock file on release', async () => {

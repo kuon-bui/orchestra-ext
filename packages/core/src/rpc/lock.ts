@@ -147,12 +147,14 @@ export async function acquireCoreLock(
 
   const fullData: CoreLockData = {
     ...data,
+    port: 0,
     startedAt: data.startedAt ?? Date.now(),
   };
   const json = JSON.stringify(fullData, null, 2) + '\n';
 
   try {
     writeFileSync(lockFile, json, { flag: 'wx', mode: 0o600 });
+    assertOwnsCoreLock(repoPath, fullData.token);
     return fullData;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
@@ -193,7 +195,16 @@ export async function acquireCoreLock(
 
   // Stale lock: replace atomically via temporary file and rename
   atomicWriteLock(lockFile, fullData);
+  assertOwnsCoreLock(repoPath, fullData.token);
   return fullData;
+}
+
+/** After write/rename: confirm we still own the lock (lost race → throw). */
+export function assertOwnsCoreLock(repoPath: string, token: string): void {
+  const onDisk = readCoreLock(repoPath);
+  if (!onDisk || onDisk.token !== token) {
+    throw new Error('lost core lock race: on-disk token mismatch');
+  }
 }
 
 function atomicWriteLock(lockFile: string, data: CoreLockData): void {
