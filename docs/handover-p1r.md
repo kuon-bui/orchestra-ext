@@ -142,10 +142,11 @@ Các điểm R6 đã làm đúng (không cần sửa): newline tách lệnh; đ�
 
 ## 4. Việc tiếp theo (theo thứ tự)
 
-1. **R5 Task 2 + R6 Important + R7 Review Fixes: đã hoàn tất** trên `main` (`0e98ee4`…`bdfb9bd`). Toàn bộ 6 task R7 và 2 vòng test đỏ-xanh đã được thực hiện.
-2. **Các mục Minor** (§3): gom nợ kỹ thuật, làm khi chạm file liên quan (mã chết broker, `updateCoreLock` RMW, `clientKind` enum, `reassignSubtask` precondition, log debug e2e, v.v.).
-3. **Tiếp lộ trình** `handover-p1b.md` từ Task 24 / cổng G1 (sau khi xác nhận Minor không chặn G1).
-4. **Ngoài lề phục vụ:** kiểm tra core orphan từ unit test `serve` (idle timeout khi chưa có client) nếu còn thấy tiến trình `main.ts serve` sót trong Temp.
+1. **R5 Task 2 + R6 Important + R7 Review Fixes: đã hoàn tất** trên `main` (`0e98ee4`…`bdfb9bd`).
+2. **Task 24 (Codex via ACP): đã hoàn tất** (`98f94e1`…`dc0671c`). Đã kiểm chứng health check, auth hints, transcript fixtures & UpdateMapper cho cả Codex và Claude; quyết định kiến trúc đã lưu trong `docs/decisions.md`.
+3. **Task 25 (orchestra-mcp):** Triển khai `packages/core/src/mcp/` subcommand `orchestra-core mcp` qua stdio và 11 công cụ tương tác theo spec §11.
+4. **Các mục Minor** (§3): gom nợ kỹ thuật, làm khi chạm file liên quan (mã chết broker, `updateCoreLock` RMW, `clientKind` enum, `reassignSubtask` precondition, log debug e2e, v.v.).
+5. **Tiếp lộ trình** `handover-p1b.md` hướng tới đóng gói SEA và cổng G1.
 
 ## 5. Quy tắc & lệnh
 

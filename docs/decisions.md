@@ -113,6 +113,12 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
 - (P1.11) Phục hồi sau khởi động lại (`orchestrator/recovery.ts`): đánh dấu các run ở trạng thái `queued/starting/running` thành `failed` lý do `core_restart`; diệt tiến trình con mồ côi theo PID nếu còn sống; subtask `in_progress` lưu thay đổi vào `refs/orchestra/stash/<runId>` rồi reset về HEAD và chuyển sang `ready`. Task ở `planning` dọn worktree plan rồi lập kế hoạch lại; `integrating` chạy lại verify; `running` gọi `scheduler.tick`. Dọn dẹp task cũ (`purgeOldTasks`) quá `retentionDays` xoá transcript, log và các dòng DB liên quan.
 - (P1.11) Điều khiển task và subtask: `task.cancel` huỷ các run đang chạy và chuyển task sang `cancelled`, dọn dẹp worktree; `subtask.retry` cho phép thử lại từ `blocked` hoặc `failed` về `ready` (dọn dẹp worktree về headCommit); `subtask.reassign` đổi agent và đưa subtask blocked về `ready`; `subtask.skip` chuyển subtask sang `skipped` và kích hoạt các subtask phụ thuộc. `failed` subtask được phép chuyển sang `ready` (retry) hoặc `skipped` (skip).
 - (P1.11) `review.decide`: chỉ nhận khi task ở `awaiting_user_review`. `keep_branch` chuyển task sang `completed` và giữ nhánh tích hợp; `merge` kiểm tra repo chính sạch trước khi gộp `--no-ff` nhánh tích hợp vào `targetBranch` và chuyển sang `completed`; `request_changes` chuyển task về `running` và chạy `planner.amend` bổ sung subtask mới vào plan v2; `reject` chuyển task sang `cancelled`. Khi task kết thúc (`completed/cancelled/failed`), xoá worktree và xoá các nhánh subtask/plan trừ khi `keepBranches: true`.
+- (P1.14) Đánh giá và ghim adapter Codex & Claude qua ACP:
+  - `@zed-industries/codex-acp@0.16.0` (bin `codex-acp`) tiếp tục được ghim làm adapter mặc định cho `codex` trong `packages/core/package.json`: đây là standalone binary nhẹ, khởi động tức thì, hoạt động ổn định trên cả Windows x64 (`codex-acp.CMD`/`codex-acp.exe`) và POSIX mà không đòi hỏi tải bộ cài nặng 200MB+ của `@openai/codex` CLI runtime (vốn gặp lỗi tải mạng trên một số môi trường win32-x64 khi dùng `@agentclientprotocol/codex-acp@2.3.0`).
+  - `@agentclientprotocol/claude-agent-acp@0.95.0` (bin `claude-agent-acp`) được ghim cho `claude`.
+  - `resolveBundledBin` phân giải chính xác script và wrapper trên Windows (ưu tiên file `.cmd` trong `packages/core/node_modules/.bin`).
+  - Health check và auth failure của cả hai adapter bảo toàn `hint` hướng dẫn cài đặt/đăng nhập của từng agent theo spec §5.
+
 
 
 
