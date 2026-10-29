@@ -441,7 +441,7 @@ describe('recovery', () => {
         cleanWorktreeToCommit: async () => {
           throw new Error('stash failed');
         },
-      } as WorkspaceManager,
+      } as unknown as WorkspaceManager,
       repoPath: repo.path,
       logger: createTestLogger(),
       publisher,

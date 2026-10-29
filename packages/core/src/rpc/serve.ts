@@ -128,10 +128,12 @@ export async function runServe(argv: string[], io: CliIo): Promise<number> {
     startIntegration: (taskId) => engine.integrate(taskId),
     tickTask: (taskId) => engine.scheduler.tick(taskId),
     resumeTask: (taskId) => engine.resumeTask(taskId),
-    setSubtaskReady: (subtaskId) =>
-      engine.taskService.transitionSubtask(subtaskId, 'ready', 'core_restart'),
-    setSubtaskBlocked: (subtaskId, reason) =>
-      engine.taskService.transitionSubtask(subtaskId, 'blocked', reason),
+    setSubtaskReady: async (subtaskId) => {
+      await engine.taskService.transitionSubtask(subtaskId, 'ready', 'core_restart');
+    },
+    setSubtaskBlocked: async (subtaskId, reason) => {
+      await engine.taskService.transitionSubtask(subtaskId, 'blocked', reason);
+    },
   });
   await purgeOldTasks({
     store,
