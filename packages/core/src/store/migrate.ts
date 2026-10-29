@@ -45,10 +45,11 @@ export function currentVersion(db: Db): number {
 
 /** Applies every migration above `PRAGMA user_version`, each in its own transaction. Returns the new version. */
 export function migrate(db: Db, dir?: string): number {
-  const applied = currentVersion(db);
-  for (const m of dir === undefined ? defaultMigrations() : readMigrations(dir)) {
-    if (m.version <= applied) continue;
+  const migrations = dir === undefined ? defaultMigrations() : readMigrations(dir);
+  for (const m of migrations) {
     db.transaction(() => {
+      const current = currentVersion(db);
+      if (m.version <= current) return;
       db.sqlite.exec(m.sql);
       // PRAGMA takes no bound parameters; the version is a number we parsed ourselves.
       db.sqlite.exec(`PRAGMA user_version = ${m.version}`);

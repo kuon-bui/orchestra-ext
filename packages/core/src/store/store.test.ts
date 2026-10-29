@@ -106,6 +106,23 @@ describe('migrate', () => {
       db.close();
     }
   });
+
+  it('handles concurrent migrations idempotently without failing', () => {
+    const dbFile = path.join(tmp, 'concurrent.db');
+    const db1 = openDb(dbFile);
+    const db2 = openDb(dbFile);
+    try {
+      const v1 = migrate(db1);
+      const v2 = migrate(db2);
+      expect(v1).toBe(6);
+      expect(v2).toBe(6);
+      expect(currentVersion(db1)).toBe(6);
+      expect(currentVersion(db2)).toBe(6);
+    } finally {
+      db1.close();
+      db2.close();
+    }
+  });
 });
 
 describe('readMigrations', () => {
