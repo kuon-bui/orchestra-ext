@@ -365,7 +365,19 @@ export function cleanShellGroupingAndKeywords(tokens: string[]): string[] {
   if (!cleaned[0]) cleaned.shift();
   if (cleaned.length > 0 && !cleaned[cleaned.length - 1]) cleaned.pop();
 
-  const SHELL_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'fi', 'done', 'esac', '!']);
+  const SHELL_KEYWORDS = new Set([
+    'if',
+    'while',
+    'until',
+    'then',
+    'do',
+    'else',
+    'elif',
+    'fi',
+    'done',
+    'esac',
+    '!',
+  ]);
   while (cleaned.length > 0 && SHELL_KEYWORDS.has(cleaned[0]!.toLowerCase())) {
     cleaned.shift();
   }
@@ -419,13 +431,18 @@ export function extractLeafCommands(line: string): string[] {
 export function extractSubstitutions(line: string): string[] {
   const found: string[] = [];
   let inSingleQuote = false;
+  let inDoubleQuote = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!;
     if (inSingleQuote) {
       if (ch === "'") inSingleQuote = false;
       continue;
     }
-    if (ch === "'") {
+    if (ch === '"') {
+      inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+    if (ch === "'" && !inDoubleQuote) {
       inSingleQuote = true;
       continue;
     }

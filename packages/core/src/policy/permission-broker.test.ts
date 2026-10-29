@@ -126,6 +126,11 @@ describe('decide', () => {
     '(git push)',
     '{ git push; }',
     'if true; then git push; fi',
+    'if git --no-pager push; then echo ok; fi',
+    'while git --no-pager push; do sleep 1; done',
+    'until git --no-pager push; do sleep 1; done',
+    'echo "it\'s $(git --no-pager push)"',
+    'echo "it\'s `git --no-pager push`"',
   ])('denies quoted substitution, wrapper-option, and grouping bypasses %#: %s', (command) => {
     expect(
       explain(input({ tool: 'terminal', command }), {

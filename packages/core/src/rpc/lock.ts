@@ -62,19 +62,34 @@ function tryAcquireClaim(claimFile: string): boolean {
       } catch {
         // ignore
       }
-      writeFileSync(claimFile, JSON.stringify(claimData) + '\n', { flag: 'wx', mode: 0o600 });
-      return true;
+      try {
+        writeFileSync(claimFile, JSON.stringify(claimData) + '\n', { flag: 'wx', mode: 0o600 });
+        return true;
+      } catch {
+        return false;
+      }
     }
-  } catch {
-    try {
-      rmSync(claimFile, { force: true });
-      writeFileSync(claimFile, JSON.stringify(claimData) + '\n', { flag: 'wx', mode: 0o600 });
-      return true;
-    } catch {
-      return false;
+    return false;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      try {
+        writeFileSync(claimFile, JSON.stringify(claimData) + '\n', { flag: 'wx', mode: 0o600 });
+        return true;
+      } catch {
+        return false;
+      }
     }
+    if (err instanceof SyntaxError) {
+      try {
+        rmSync(claimFile, { force: true });
+        writeFileSync(claimFile, JSON.stringify(claimData) + '\n', { flag: 'wx', mode: 0o600 });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
   }
-  return false;
 }
 
 export function readCoreLock(repoPath: string): CoreLockData | undefined {
@@ -215,7 +230,7 @@ export async function acquireCoreLock(
   const claimFile = coreLockClaimPath(repoPath);
   if (!tryAcquireClaim(claimFile)) {
     const current = readCoreLock(repoPath);
-    if (current) {
+    if (current && isAlive(current.pid)) {
       throw new CoreAlreadyRunningError(current);
     }
     throw new Error('core lock acquisition contended: another process is taking over');
