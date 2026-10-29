@@ -27,6 +27,7 @@ export type AcpAdapterOptions = {
   /** Bound on each startup request (initialize, authenticate, session/new|load). Default 60 s. */
   startupTimeoutMs?: number;
   platform?: NodeJS.Platform;
+  hint?: string;
 };
 
 const DEFAULTS: SessionTimeouts = {
@@ -82,7 +83,7 @@ export class AcpAdapter implements AgentAdapter {
         installed: false,
         authenticated: 'unknown',
         detail: (e as Error).message,
-        hint: `Install the ACP adapter for "${this.id}" or fix its command in the Orchestra config.`,
+        hint: this.options.hint ?? `Install the ACP adapter for "${this.id}" or fix its command in the Orchestra config.`,
       };
     }
     let session: AcpSession | undefined;
@@ -99,6 +100,7 @@ export class AcpAdapter implements AgentAdapter {
         authenticated: 'unknown',
         detail:
           e instanceof OrchestraError ? `${e.message} ${JSON.stringify(e.data ?? {})}` : (e as Error).message,
+        hint: this.options.hint,
       };
     } finally {
       await session?.close();
@@ -158,17 +160,34 @@ export class AcpAdapter implements AgentAdapter {
       if (!isAuthRequired(e)) throw this.asUnavailable(e);
     }
     const methodId = agentAuthMethod(init.authMethods);
-    if (methodId === undefined) throw unavailable('not_authenticated', { reason: 'no usable auth method' });
+    if (methodId === undefined) {
+      throw unavailable('not_authenticated', {
+        agentId: this.id,
+        hint: this.options.hint,
+        reason: 'no usable auth method',
+      });
+    }
     try {
       await session.authenticate(methodId);
     } catch (e) {
       if (e instanceof OrchestraError) throw e;
-      throw unavailable('not_authenticated', { methodId, message: (e as Error).message });
+      throw unavailable('not_authenticated', {
+        agentId: this.id,
+        hint: this.options.hint,
+        methodId,
+        message: (e as Error).message,
+      });
     }
     try {
       await session.newSession(opts.cwd, mcpServers);
     } catch (e) {
-      if (isAuthRequired(e)) throw unavailable('not_authenticated', { methodId });
+      if (isAuthRequired(e)) {
+        throw unavailable('not_authenticated', {
+          agentId: this.id,
+          hint: this.options.hint,
+          methodId,
+        });
+      }
       throw this.asUnavailable(e);
     }
   }

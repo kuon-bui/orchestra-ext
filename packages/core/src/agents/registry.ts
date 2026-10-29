@@ -369,6 +369,7 @@ export class AgentRegistry {
       args: config.args,
       env: config.env,
       startupTimeoutMs,
+      hint: config.hint,
     });
   }
 }

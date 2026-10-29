@@ -14,6 +14,7 @@ import type { RecordingHooks, TempDir } from '../../../test/helpers/mock-adapter
 import { isAlive } from '../../util/process-tree.ts';
 import { AgentCrashedError, AgentRequestError, RunTimeoutError } from '../errors.ts';
 import type { AgentSession } from '../types.ts';
+import { AcpAdapter } from './acp-adapter.ts';
 import type { AcpAdapterOptions } from './acp-adapter.ts';
 
 // Each test spawns real Node processes (the mock agent runs TypeScript directly).
@@ -423,5 +424,51 @@ describe('authentication', () => {
     });
     expect(hooks.pids).toHaveLength(1);
     expect(isAlive(hooks.pids[0]!)).toBe(false);
+  });
+
+  it('throws OrchestraError with hint and agentId when authentication fails', async () => {
+    const failure = mockAdapter('core:auth-fails', scratch.path, {
+      id: 'codex',
+      hint: 'Install Codex CLI and run `codex login`',
+    }).startSession({ cwd: worktree.path, mode: 'edit' }, recordingHooks());
+    await expect(failure).rejects.toMatchObject({
+      code: ErrorCodes.AgentUnavailable,
+      message: 'not_authenticated',
+      data: expect.objectContaining({
+        agentId: 'codex',
+        hint: 'Install Codex CLI and run `codex login`',
+      }),
+    });
+  });
+});
+
+describe('healthCheck', () => {
+  it('reports missing command with configured hint', async () => {
+    const adapter = new AcpAdapter({
+      id: 'codex',
+      command: 'non-existent-codex-acp',
+      hint: 'Install Codex CLI and run `codex login`',
+    });
+    const health = await adapter.healthCheck();
+    expect(health).toMatchObject({
+      ready: false,
+      installed: false,
+      hint: 'Install Codex CLI and run `codex login`',
+    });
+  });
+
+  it('reports broken agent with configured hint', async () => {
+    const adapter = new AcpAdapter({
+      id: 'broken',
+      command: process.execPath,
+      args: ['-e', 'process.exit(1)'],
+      hint: 'Install Codex CLI and run `codex login`',
+    });
+    const health = await adapter.healthCheck();
+    expect(health).toMatchObject({
+      ready: false,
+      installed: true,
+      hint: 'Install Codex CLI and run `codex login`',
+    });
   });
 });
