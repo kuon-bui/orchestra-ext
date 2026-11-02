@@ -4,6 +4,7 @@
     { "path": "packages/protocol" },
     { "path": "packages/core" },
     { "path": "packages/mock-agent" },
+    { "path": "packages/web-ui" },
     { "path": "e2e" }
   ]
 }
