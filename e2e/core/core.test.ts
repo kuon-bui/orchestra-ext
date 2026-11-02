@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { MAIN, startCoreHarness } from '../helpers/core-harness.ts';
 import type { CoreHarness } from '../helpers/core-harness.ts';
 
@@ -348,6 +350,120 @@ describe('e2e/core', () => {
         await new Promise((r) => setTimeout(r, 100));
       }
       expect(entries).toEqual([]);
+    }
+  });
+
+  it('11 G1 full lifecycle via orchestra-mcp: 2 parallel agents, review-fix, verify, keep_branch', async () => {
+    h = await startCoreHarness({
+      scenarioCase: 'review-fix',
+      verify: ['node --test'],
+      implementers: ['mock-claude', 'mock-codex'],
+      orchestration: { maxParallelRuns: 2 },
+      git: { keepBranches: false },
+    });
+
+    const mainHead = h.repo.git(['rev-parse', 'HEAD']);
+
+    const pathKey = process.platform === 'win32' ? 'Path' : 'PATH';
+    const scrubbedPath = (process.env[pathKey] ?? '')
+      .split(path.delimiter)
+      .filter((p) => !/claude|codex/i.test(p))
+      .join(path.delimiter);
+
+    const cleanEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) cleanEnv[k] = v;
+    }
+    cleanEnv['ORCHESTRA_HOME'] = h.home;
+    cleanEnv[pathKey] = scrubbedPath;
+
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [MAIN, 'mcp', '--repo', h.repo.path],
+      env: cleanEnv,
+      stderr: 'pipe',
+    });
+
+    const mcpClient = new Client({ name: 'test-mcp-g1-client', version: '1.0.0' }, { capabilities: {} });
+    await mcpClient.connect(transport);
+
+    try {
+      const tools = await mcpClient.listTools();
+      expect(tools.tools.length).toBe(11);
+
+      // 1. Create task
+      const createRes = await mcpClient.callTool({
+        name: 'orchestra_create_task',
+        arguments: {
+          title: 'Add note with footer via MCP',
+          description: 'Implement note with footer',
+          mode: 'auto',
+        },
+      });
+      expect(createRes.isError).toBeFalsy();
+      const createText = (createRes.content as { type: string; text: string }[])[0]?.text ?? '';
+      const taskIdMatch = createText.match(/task ([A-Z0-9]+)/i);
+      expect(taskIdMatch).toBeTruthy();
+      const taskId = taskIdMatch![1]!;
+
+      // 2. Wait for task to reach awaiting_user_review
+      await h.waitForTaskState(taskId, ['awaiting_user_review'], 60_000);
+
+      // 3. Status and result inspection
+      const statusRes = await mcpClient.callTool({
+        name: 'orchestra_get_status',
+        arguments: { taskId },
+      });
+      expect(statusRes.isError).toBeFalsy();
+      const statusText = (statusRes.content as { type: string; text: string }[])[0]?.text ?? '';
+      expect(statusText).toContain(taskId);
+
+      const resultRes = await mcpClient.callTool({
+        name: 'orchestra_get_result',
+        arguments: { taskId },
+      });
+      expect(resultRes.isError).toBeFalsy();
+
+      // 4. Decide keep_branch
+      const decideRes = await mcpClient.callTool({
+        name: 'orchestra_decide',
+        arguments: {
+          taskId,
+          decision: 'keep_branch',
+        },
+      });
+      expect(decideRes.isError).toBeFalsy();
+
+      // 5. Wait for task completed
+      const detail = await h.waitForTaskState(taskId, ['completed'], 20_000);
+      expect(detail.task.state).toBe('completed');
+      expect(detail.subtasks.map((s) => s.key).sort()).toEqual(['S1', 'S2']);
+      expect(detail.subtasks.every((s) => s.state === 'merged')).toBe(true);
+
+      const agentsUsed = new Set(detail.runs.map((r) => r.agentId));
+      expect(agentsUsed.has('mock-claude')).toBe(true);
+      expect(agentsUsed.has('mock-codex')).toBe(true);
+      expect(agentsUsed.has('mock-reviewer')).toBe(true);
+      for (const id of agentsUsed) {
+        expect(id.startsWith('mock-'), `non-mock agent used: ${id}`).toBe(true);
+      }
+
+      expect(detail.reviews.some((r) => r.verdict === 'request_changes')).toBe(true);
+      expect(detail.reviews.some((r) => r.verdict === 'approve')).toBe(true);
+
+      expect(h.repo.git(['rev-parse', 'HEAD'])).toBe(mainHead);
+      const dirty = h.repo
+        .git(['status', '--porcelain'])
+        .split(/\r?\n/)
+        .filter((l) => l && !l.includes('.orchestra'));
+      expect(dirty).toEqual([]);
+
+      const intBranch = detail.task.integrationBranch;
+      expect(intBranch).toBe(`orchestra/${taskId}`);
+      expect(h.repo.git(['show', `${intBranch}:src/note.txt`])).toContain('footer');
+      expect(h.repo.git(['show', `${intBranch}:src/other.txt`])).toContain('footer');
+    } finally {
+      await mcpClient.close();
     }
   });
 });
