@@ -1,0 +1,471 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
+import type {
+  DiffEntry,
+  PlanV1,
+  ReviewRecord,
+  TaskState,
+  UiView,
+} from '@orchestra/protocol';
+import { CORE_VERSION } from '../index.ts';
+import { connectOrSpawn } from '../rpc/client.ts';
+import type { RpcClient } from '../rpc/client.ts';
+import {
+  formatPlanSummary,
+  formatResultSummary,
+  formatReviewSummary,
+  formatStatusSummary,
+} from './formatters.ts';
+
+export type CreateOrchestraMcpServerOptions = {
+  repoPath: string;
+  client?: RpcClient;
+};
+
+export async function createOrchestraMcpServer(
+  options: CreateOrchestraMcpServerOptions,
+): Promise<McpServer> {
+  const { repoPath } = options;
+
+  let rpcClient = options.client;
+  async function getClient(): Promise<RpcClient> {
+    if (!rpcClient) {
+      rpcClient = await connectOrSpawn(repoPath, { clientName: 'mcp' });
+    }
+    return rpcClient;
+  }
+
+  const server = new McpServer(
+    { name: 'orchestra', version: CORE_VERSION },
+    { capabilities: { tools: {} } },
+  );
+
+  // 1. orchestra_create_task
+  server.registerTool(
+    'orchestra_create_task',
+    {
+      description:
+        'Giao một việc nhiều bước cho Orchestra để nhiều agent lập kế hoạch, thực thi và review chéo. Dùng khi việc cần nhiều file, nhiều bước hoặc cần review độc lập.',
+      inputSchema: {
+        title: z.string().max(120).describe('Tiêu đề ngắn gọn của task'),
+        description: z.string().describe('Mục tiêu, ràng buộc, tiêu chí hoàn thành'),
+        mode: z.enum(['step', 'auto']).default('step').describe('Chế độ chạy: step (chờ duyệt plan) hoặc auto'),
+        scope: z.array(z.string()).optional().describe('Thư mục được phép sửa'),
+        plannerAgent: z.string().optional().describe('Tên agent lập kế hoạch (tuỳ chọn)'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => {
+      try {
+        const client = await getClient();
+        const res = await client.call('task.create', {
+          title: args.title,
+          description: args.description,
+          mode: args.mode,
+          scope: args.scope,
+          plannerAgent: args.plannerAgent,
+        });
+        const text = `Created task ${res.taskId} (${args.title}) in mode "${args.mode ?? 'step'}".`;
+        return {
+          content: [{ type: 'text', text }],
+          structuredContent: { taskId: res.taskId, title: args.title, mode: args.mode },
+        };
+      } catch (err: unknown) {
+        return handleRpcError(err);
+      }
+    },
+  );
+
+  // 2. orchestra_list_tasks
+  server.registerTool(
+    'orchestra_list_tasks',
+    {
+      description: 'Liệt kê các task gần đây cùng trạng thái.',
+      inputSchema: {
+        state: z
+          .enum([
+            'planning',
+            'running',
+            'integrating',
+            'awaiting_user_review',
+            'completed',
+            'paused',
+            'cancelled',
+            'failed',
+          ])
+          .optional()
+          .describe('Lọc theo trạng thái task'),
+        limit: z.number().int().positive().optional().default(20).describe('Số lượng task tối đa cần lấy'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => {
+      try {
+        const client = await getClient();
+        const res = await client.call('task.list', {
+          state: args.state as TaskState | undefined,
+          limit: args.limit,
+        });
+
+        if (res.items.length === 0) {
+          return { content: [{ type: 'text', text: 'No tasks found.' }] };
+        }
+
+        const lines = res.items.map((t) => `${t.id} [${t.state}] ${t.title}`);
+        return {
+          content: [{ type: 'text', text: lines.join('\n') }],
+          structuredContent: { tasks: res.items },
+        };
+      } catch (err: unknown) {
+        return handleRpcError(err);
+      }
+    },
+  );
+
+  // 3. orchestra_get_status
+  server.registerTool(
+    'orchestra_get_status',
+    {
+      description: 'Xem trạng thái chi tiết của một task: tiến độ subtask, run đang chạy và chi phí.',
+      inputSchema: {
+        taskId: z.string().describe('ID của task cần kiểm tra'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => {
+      try {
+        const client = await getClient();
+        const detail = await client.call('task.get', { taskId: args.taskId });
+        const summary = formatStatusSummary(detail);
+        return {
+          content: [{ type: 'text', text: summary }],
+          structuredContent: {
+            task: detail.task,
+            subtasks: detail.subtasks,
+            runs: detail.runs,
+          },
+        };
+      } catch (err: unknown) {
+        return handleRpcError(err);
+      }
+    },
+  );
+
+  // 4. orchestra_get_plan
+  server.registerTool(
+    'orchestra_get_plan',
+    {
+      description: 'Lấy kế hoạch phân rã công việc (plan.v1) và số phiên bản hiện tại của task.',
+      inputSchema: {
+        taskId: z.string().describe('ID của task'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => {
+      try {
+        const client = await getClient();
+        const detail = await client.call('task.get', { taskId: args.taskId });
+        const latestPlan = detail.plans.length > 0 ? detail.plans[detail.plans.length - 1] : undefined;
+
+        if (!latestPlan) {
+          return {
+            content: [{ type: 'text', text: `No plan generated yet for task ${args.taskId}.` }],
+          };
+        }
+
+        const summary = formatPlanSummary(latestPlan.version, latestPlan.body);
+        return {
+          content: [{ type: 'text', text: summary }],
+          structuredContent: {
+            version: latestPlan.version,
+            plan: latestPlan.body,
+          },
+        };
+      } catch (err: unknown) {
+        return handleRpcError(err);
+      }
+    },
+  );
+
+  // 5. orchestra_submit_plan
+  server.registerTool(
+    'orchestra_submit_plan',
+    {
+      description:
+        'Gửi bản kế hoạch đã sửa (plan.v1) cho task, cần truyền kèm baseVersion để tránh ghi đè xung đột.',
+      inputSchema: {
+        taskId: z.string().describe('ID của task'),
+        baseVersion: z.number().int().min(1).describe('Phiên bản cơ sở của kế hoạch'),
+        plan: z
+          .object({
+            schemaVersion: z.literal(1),
+            goal: z.string(),
+            subtasks: z.array(
+              z.object({
+                key: z.string(),
+                title: z.string(),
+                fileScope: z.array(z.string()).optional(),
+                dependsOn: z.array(z.string()).optional(),
+                criteria: z.string(),
+                guidance: z.string().optional(),
+                assignedAgent: z.string().optional(),
+              }),
+            ),
+          })
+          .passthrough()
+          .describe('Nội dung kế hoạch plan.v1'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => {
+      try {
+        const client = await getClient();
+        const res = await client.call('plan.update', {
+          taskId: args.taskId,
+          baseVersion: args.baseVersion,
+          body: args.plan as unknown as PlanV1,
+        });
+        return {
+          content: [{ type: 'text', text: `Plan updated successfully. New version: ${res.version}.` }],
+          structuredContent: { version: res.version },
+        };
+      } catch (err: unknown) {
+        return handleRpcError(err);
+      }
+    },
+  );
+
+  // 6. orchestra_approve_plan
+  server.registerTool(
+    'orchestra_approve_plan',
+    {
+      description: 'Duyệt kế hoạch của task để chuyển sang giai đoạn thực thi subtask.',
+      inputSchema: {
+        taskId: z.string().describe('ID của task'),
+        version: z.number().int().min(1).describe('Phiên bản kế hoạch cần duyệt'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => {
+      try {
+        const client = await getClient();
+        await client.call('plan.approve', {
+          taskId: args.taskId,
+          version: args.version,
+        });
+        return {
+          content: [{ type: 'text', text: `Plan version ${args.version} for task ${args.taskId} approved.` }],
+        };
+      } catch (err: unknown) {
+        return handleRpcError(err);
+      }
+    },
+  );
+
+  // 7. orchestra_get_review
+  server.registerTool(
+    'orchestra_get_review',
+    {
+      description: 'Xem kết quả review (review.v1) mới nhất của một subtask.',
+      inputSchema: {
+        subtaskId: z.string().describe('ID của subtask'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => {
+      try {
+        const client = await getClient();
+        // Look up task containing subtask by querying tasks
+        // Or directly look up from all tasks
+        const { items } = await client.call('task.list', { limit: 100 });
+        let matchedReview: ReviewRecord | undefined;
+
+        for (const t of items) {
+          const detail = await client.call('task.get', { taskId: t.id });
+          const hasSubtask = detail.subtasks.some((s) => s.id === args.subtaskId || s.key === args.subtaskId);
+          if (hasSubtask) {
+            const reviewsForSubtask = detail.reviews.filter(
+              (r) => r.subtaskId === args.subtaskId,
+            );
+            if (reviewsForSubtask.length > 0) {
+              matchedReview = reviewsForSubtask[reviewsForSubtask.length - 1];
+            }
+            break;
+          }
+        }
+
+        const summary = formatReviewSummary(args.subtaskId, matchedReview);
+        return {
+          content: [{ type: 'text', text: summary }],
+          structuredContent: matchedReview ? { review: matchedReview } : undefined,
+        };
+      } catch (err: unknown) {
+        return handleRpcError(err);
+      }
+    },
+  );
+
+  // 8. orchestra_get_result
+  server.registerTool(
+    'orchestra_get_result',
+    {
+      description:
+        'Xem kết quả hoàn thành task: danh sách file thay đổi (diff), kết quả kiểm thử và trạng thái subtask.',
+      inputSchema: {
+        taskId: z.string().describe('ID của task'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => {
+      try {
+        const client = await getClient();
+        const detail = await client.call('task.get', { taskId: args.taskId });
+        let diffs: DiffEntry[] = [];
+        try {
+          diffs = await client.call('diff.list', { taskId: args.taskId });
+        } catch {
+          // Diff might not exist if integration branch hasn't been created yet
+        }
+
+        const summary = formatResultSummary(args.taskId, detail, diffs);
+        return {
+          content: [{ type: 'text', text: summary }],
+          structuredContent: {
+            taskState: detail.task.state,
+            diffs,
+            runs: detail.runs,
+            subtasks: detail.subtasks,
+          },
+        };
+      } catch (err: unknown) {
+        return handleRpcError(err);
+      }
+    },
+  );
+
+  // 9. orchestra_decide (accepts only keep_branch | request_changes | reject - NO merge!)
+  server.registerTool(
+    'orchestra_decide',
+    {
+      description:
+        "Quyết định sau khi xem xét kết quả task: giữ nhánh ('keep_branch'), yêu cầu sửa đổi ('request_changes'), hoặc từ chối ('reject'). Lựa chọn 'merge' không được hỗ trợ qua MCP.",
+      inputSchema: {
+        taskId: z.string().describe('ID của task'),
+        decision: z
+          .enum(['keep_branch', 'request_changes', 'reject'])
+          .describe("Lựa chọn quyết định: 'keep_branch', 'request_changes', hoặc 'reject'"),
+        feedback: z.string().optional().describe('Phản hồi bổ sung khi yêu cầu sửa đổi (request_changes)'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => {
+      try {
+        const client = await getClient();
+        await client.call('review.decide', {
+          taskId: args.taskId,
+          decision: args.decision,
+          feedback: args.feedback,
+        });
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Review decision "${args.decision}" applied for task ${args.taskId}.`,
+            },
+          ],
+        };
+      } catch (err: unknown) {
+        return handleRpcError(err);
+      }
+    },
+  );
+
+  // 10. orchestra_control
+  server.registerTool(
+    'orchestra_control',
+    {
+      description: 'Điều khiển tiến trình task: tạm dừng (pause), tiếp tục (resume), hoặc huỷ bỏ (cancel).',
+      inputSchema: {
+        taskId: z.string().describe('ID của task'),
+        action: z.enum(['pause', 'resume', 'cancel']).describe("Hành động: 'pause', 'resume', hoặc 'cancel'"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => {
+      try {
+        const client = await getClient();
+        if (args.action === 'pause') {
+          await client.call('task.pause', { taskId: args.taskId });
+        } else if (args.action === 'resume') {
+          await client.call('task.resume', { taskId: args.taskId });
+        } else if (args.action === 'cancel') {
+          await client.call('task.cancel', { taskId: args.taskId });
+        }
+        return {
+          content: [{ type: 'text', text: `Task ${args.taskId} ${args.action}d successfully.` }],
+        };
+      } catch (err: unknown) {
+        return handleRpcError(err);
+      }
+    },
+  );
+
+  // 11. orchestra_open_in_board
+  server.registerTool(
+    'orchestra_open_in_board',
+    {
+      description: 'Mở giao diện trực quan của task trên bảng IDE (VS Code hoặc IntelliJ).',
+      inputSchema: {
+        taskId: z.string().describe('ID của task'),
+        view: z.enum(['board', 'plan', 'timeline', 'diff']).optional().default('board').describe('Màn hình hiển thị'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => {
+      try {
+        const client = await getClient();
+        await client.call('ui.reveal', {
+          taskId: args.taskId,
+          view: args.view as UiView,
+        });
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Revealed view "${args.view ?? 'board'}" for task ${args.taskId} in IDE.`,
+            },
+          ],
+        };
+      } catch (err: unknown) {
+        if (err instanceof OrchestraError && err.code === ErrorCodes.NoIdeClient) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: 'Không có IDE client nào đang kết nối. Vui lòng mở IDE (VS Code hoặc IntelliJ có cài Orchestra extension) để xem bảng task trực quan.',
+              },
+            ],
+          };
+        }
+        return handleRpcError(err);
+      }
+    },
+  );
+
+  return server;
+}
+
+function handleRpcError(err: unknown): { isError: true; content: [{ type: 'text'; text: string }] } {
+  if (err instanceof OrchestraError) {
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `Orchestra error [${err.code}]: ${err.message}` }],
+    };
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return {
+    isError: true,
+    content: [{ type: 'text', text: `Error: ${message}` }],
+  };
+}

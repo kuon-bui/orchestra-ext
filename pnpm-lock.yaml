@@ -50,6 +50,9 @@ importers:
       '@agentclientprotocol/sdk':
         specifier: 2.0.2
         version: 2.0.2(zod@4.6.7)
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(zod@4.6.7)
       '@orchestra/protocol':
         specifier: workspace:*
         version: link:../protocol
