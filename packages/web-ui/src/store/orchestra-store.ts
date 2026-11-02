@@ -1,0 +1,275 @@
+import { createStore } from 'zustand/vanilla';
+import type {
+  CoreEvent,
+  DiffEntry,
+  PlanV1,
+  ReviewDecision,
+  SubtaskState,
+  TaskMode,
+  TaskState,
+  UiView,
+} from '@orchestra/protocol';
+import type { HostBridge } from '../bridge/types.ts';
+import type { WebUiRpcClient } from '../bridge/rpc-client.ts';
+import type { OrchestraState, ScreenType } from './types.ts';
+
+export type OrchestraStoreOptions = {
+  client: WebUiRpcClient;
+  bridge: HostBridge;
+};
+
+export type OrchestraStoreInstance = ReturnType<typeof createOrchestraStore>;
+
+export function createOrchestraStore(options: OrchestraStoreOptions) {
+  const { client, bridge } = options;
+
+  const store = createStore<OrchestraState>((set, get) => ({
+    tasks: [],
+    activeTaskId: null,
+    activeTask: null,
+    diffs: [],
+    agents: [],
+    pendingPermissionRequest: null,
+    lastSeq: 0,
+    language: 'en',
+    theme: 'dark',
+    currentScreen: 'board',
+    loading: false,
+    error: null,
+
+    setLanguage: (lang) => set({ language: lang }),
+    setTheme: (theme) => set({ theme }),
+    navigate: (screen) => set({ currentScreen: screen }),
+
+    fetchTasks: async () => {
+      set({ loading: true, error: null });
+      try {
+        const res = await client.call('task.list', { limit: 50 });
+        set({ tasks: res.items, loading: false });
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err), loading: false });
+      }
+    },
+
+    selectTask: async (taskId: string) => {
+      set({ activeTaskId: taskId, loading: true, error: null });
+      try {
+        const detail = await client.call('task.get', { taskId });
+        let diffs: DiffEntry[] = [];
+        try {
+          diffs = await client.call('diff.list', { taskId });
+        } catch {
+          // ignore if branch diff not ready
+        }
+        set({ activeTask: detail, diffs, loading: false });
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err), loading: false });
+      }
+    },
+
+    createTask: async (input: {
+      title: string;
+      description: string;
+      mode: TaskMode;
+      scope?: string[];
+      plannerAgent?: string;
+    }) => {
+      set({ loading: true, error: null });
+      try {
+        const res = await client.call('task.create', {
+          title: input.title,
+          description: input.description,
+          mode: input.mode,
+          scope: input.scope,
+          plannerAgent: input.plannerAgent,
+        });
+        await get().fetchTasks();
+        await get().selectTask(res.taskId);
+        set({ currentScreen: input.mode === 'step' ? 'plan' : 'activity', loading: false });
+        return res.taskId;
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err), loading: false });
+        throw err;
+      }
+    },
+
+    updatePlan: async (taskId: string, baseVersion: number, body: PlanV1) => {
+      set({ loading: true, error: null });
+      try {
+        const res = await client.call('plan.update', { taskId, baseVersion, body });
+        await get().selectTask(taskId);
+        set({ loading: false });
+        return res.version;
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err), loading: false });
+        throw err;
+      }
+    },
+
+    approvePlan: async (taskId: string, version: number) => {
+      set({ loading: true, error: null });
+      try {
+        await client.call('plan.approve', { taskId, version });
+        await get().selectTask(taskId);
+        set({ currentScreen: 'activity', loading: false });
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err), loading: false });
+        throw err;
+      }
+    },
+
+    decideReview: async (taskId: string, decision: ReviewDecision, feedback?: string) => {
+      set({ loading: true, error: null });
+      try {
+        await client.call('review.decide', { taskId, decision, feedback });
+        await get().selectTask(taskId);
+        set({ currentScreen: 'board', loading: false });
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err), loading: false });
+        throw err;
+      }
+    },
+
+    controlTask: async (taskId: string, action: 'pause' | 'resume' | 'cancel') => {
+      try {
+        if (action === 'pause') await client.call('task.pause', { taskId });
+        else if (action === 'resume') await client.call('task.resume', { taskId });
+        else if (action === 'cancel') await client.call('task.cancel', { taskId });
+        await get().selectTask(taskId);
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+        throw err;
+      }
+    },
+
+    respondPermission: async (requestId: string, optionId: string) => {
+      try {
+        await client.call('permission.respond', { requestId, optionId });
+        set({ pendingPermissionRequest: null });
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+        throw err;
+      }
+    },
+
+    fetchAgents: async () => {
+      try {
+        const agents = await client.call('agents.list', {});
+        set({ agents });
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+
+    openFile: async (filePath: string, line?: number) => {
+      await bridge.callIde('ide.openFile', { path: filePath, line });
+    },
+
+    openDiff: async (filePath: string, leftRef: string, rightRef: string, title?: string) => {
+      await bridge.callIde('ide.openDiff', { path: filePath, leftRef, rightRef, title });
+    },
+
+    handleEvent: async (event: CoreEvent) => {
+      const state = get();
+
+      // Sequence gap check
+      if (state.lastSeq > 0 && event.seq > state.lastSeq + 1) {
+        // Gap detected: resync task and list
+        void get().fetchTasks();
+        if (state.activeTaskId) {
+          void get().selectTask(state.activeTaskId);
+        }
+      }
+
+      set({ lastSeq: Math.max(state.lastSeq, event.seq) });
+
+      switch (event.type) {
+        case 'task.created': {
+          void get().fetchTasks();
+          break;
+        }
+
+        case 'task.state_changed': {
+          const payload = event.payload as { taskId: string; to: TaskState };
+          set((s) => ({
+            tasks: s.tasks.map((t) => (t.id === payload.taskId ? { ...t, state: payload.to } : t)),
+            activeTask:
+              s.activeTask && s.activeTask.task.id === payload.taskId
+                ? { ...s.activeTask, task: { ...s.activeTask.task, state: payload.to } }
+                : s.activeTask,
+          }));
+          break;
+        }
+
+        case 'subtask.state_changed': {
+          const payload = event.payload as {
+            taskId: string;
+            subtaskId: string;
+            to: SubtaskState;
+          };
+          if (state.activeTask && state.activeTask.task.id === payload.taskId) {
+            set((s) => ({
+              activeTask: s.activeTask
+                ? {
+                    ...s.activeTask,
+                    subtasks: s.activeTask.subtasks.map((sub) =>
+                      sub.id === payload.subtaskId ? { ...sub, state: payload.to } : sub,
+                    ),
+                  }
+                : null,
+            }));
+          }
+          break;
+        }
+
+        case 'permission.requested': {
+          const payload = event.payload as {
+            requestId: string;
+            tool: string;
+            command?: string;
+            path?: string;
+            options: Array<{ optionId: string; name: string; kind: 'allow' | 'deny'; duration: string }>;
+          };
+          set({
+            pendingPermissionRequest: {
+              ...payload,
+              expiresAt: Date.now() + 120_000,
+            },
+          });
+          break;
+        }
+
+        case 'permission.resolved': {
+          const payload = event.payload as { requestId: string };
+          if (state.pendingPermissionRequest?.requestId === payload.requestId) {
+            set({ pendingPermissionRequest: null });
+          }
+          break;
+        }
+
+        case 'ui.reveal_requested': {
+          const payload = event.payload as { taskId: string; view: UiView };
+          const screenMap: Record<UiView, ScreenType> = {
+            board: 'board',
+            plan: 'plan',
+            timeline: 'activity',
+            diff: 'result',
+          };
+          await get().selectTask(payload.taskId);
+          set({ currentScreen: screenMap[payload.view] ?? 'board' });
+          break;
+        }
+
+        default:
+          break;
+      }
+    },
+  }));
+
+  // Auto attach to event listener on client
+  client.onEvent((event) => {
+    void store.getState().handleEvent(event);
+  });
+
+  return store;
+}
