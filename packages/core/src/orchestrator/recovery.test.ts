@@ -244,14 +244,46 @@ describe('recovery', () => {
       repoPath: repo.path,
       logger: createTestLogger(),
       publisher,
+      clock: { now: () => 1234567890 },
     });
 
     expect(events.some((e) => e.type === 'run.ended' && e.runId === runId)).toBe(true);
     const endEvent = events.find((e) => e.type === 'run.ended' && e.runId === runId);
+    expect(endEvent?.ts).toBe(1234567890);
     expect(endEvent?.payload).toMatchObject({
       state: 'failed',
       stopReason: 'core_restart',
     });
+  });
+
+  it('deletes plan branch using custom branchPrefix during recovery', async () => {
+    const taskId = '01JA0000000000000000000099';
+    const baseCommit = await workspace.headCommit();
+    store.tasks.insert({
+      id: taskId,
+      title: 'T1',
+      description: 'D1',
+      state: 'planning',
+      mode: 'auto',
+      baseCommit,
+      integrationBranch: `myprefix/${taskId}`,
+      createdAt: 1000,
+      updatedAt: 1000,
+    });
+
+    const customBranch = `myprefix/${taskId}-plan`;
+    await workspace.createBranch(customBranch, baseCommit);
+    expect(await workspace.branchExists(customBranch)).toBe(true);
+
+    await recover({
+      store,
+      workspace,
+      repoPath: repo.path,
+      logger: createTestLogger(),
+      branchPrefix: 'myprefix/',
+    });
+
+    expect(await workspace.branchExists(customBranch)).toBe(false);
   });
 
   it('resumes running task using resumeTask callback on recovery', async () => {

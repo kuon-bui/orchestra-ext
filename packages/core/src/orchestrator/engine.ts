@@ -606,6 +606,18 @@ export class Engine {
       throw new OrchestraError(ErrorCodes.InvalidState, 'cannot modify subtask of finished task');
     }
 
+    if (
+      subtask.state === 'in_progress' ||
+      subtask.state === 'in_review' ||
+      subtask.state === 'merged' ||
+      subtask.state === 'skipped'
+    ) {
+      throw new OrchestraError(
+        ErrorCodes.InvalidState,
+        `cannot reassign subtask in state ${subtask.state}`,
+      );
+    }
+
     if (subtask.state === 'blocked') {
       const worktree = this.options.workspace.worktreePath(taskId, subtask.key);
       if (existsSync(worktree) && task) {
@@ -646,8 +658,10 @@ export class Engine {
       throw new OrchestraError(ErrorCodes.InvalidState, `cannot skip subtask in state ${subtask.state}`);
     }
     await this.taskService.transitionSubtask(subtaskId, 'skipped', reason);
-    this.tick(task.id);
-    this.integrate(task.id);
+    if (task.state !== 'paused') {
+      this.tick(task.id);
+      this.integrate(task.id);
+    }
   }
 
   async decideReview(input: {

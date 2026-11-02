@@ -1,6 +1,7 @@
 import { existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { TaskState } from '@orchestra/protocol';
+import type { Clock } from '../util/clock.ts';
 import type { EventPublisher } from '../store/event-publisher.ts';
 import type { Store } from '../store/index.ts';
 import {
@@ -36,6 +37,10 @@ export type RecoveryOptions = {
   setSubtaskReady?: (subtaskId: string) => Promise<void> | void;
   /** I5: transition in_progress → blocked when clean fails. */
   setSubtaskBlocked?: (subtaskId: string, reason: string) => Promise<void> | void;
+  /** Custom clock for deterministic timestamps in events. */
+  clock?: Pick<Clock, 'now'>;
+  /** Git branch prefix (defaults to 'orchestra/'). */
+  branchPrefix?: string;
   /** I4 injectables (tests). Defaults: util/process-tree. */
   isAlive?: (pid: number) => boolean;
   verifyRunProcess?: (run: RecoverableRun) => boolean;
@@ -62,6 +67,8 @@ export async function recover(options: RecoveryOptions): Promise<void> {
     resumeTask,
     setSubtaskReady,
     setSubtaskBlocked,
+    clock,
+    branchPrefix,
     isAlive = defaultIsAlive,
     killTree = defaultKillTree,
   } = options;
@@ -88,7 +95,7 @@ export async function recover(options: RecoveryOptions): Promise<void> {
         taskId: r.task_id,
         runId: r.id,
         type: 'run.ended',
-        ts: Date.now(),
+        ts: clock ? clock.now() : Date.now(),
         payload: { state: 'failed', stopReason: 'core_restart' },
       });
     });
@@ -165,7 +172,8 @@ export async function recover(options: RecoveryOptions): Promise<void> {
         // ignore
       }
     }
-    const branch = `orchestra/${task.id}-plan`;
+    const prefix = branchPrefix ?? 'orchestra/';
+    const branch = `${prefix}${task.id}-plan`;
     if (await workspace.branchExists(branch)) {
       try {
         await workspace.deleteBranch(branch);

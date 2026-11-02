@@ -134,6 +134,8 @@ export async function runServe(argv: string[], io: CliIo): Promise<number> {
     setSubtaskBlocked: async (subtaskId, reason) => {
       await engine.taskService.transitionSubtask(subtaskId, 'blocked', reason);
     },
+    clock: systemClock,
+    branchPrefix: config.git?.branchPrefix,
   });
   await purgeOldTasks({
     store,

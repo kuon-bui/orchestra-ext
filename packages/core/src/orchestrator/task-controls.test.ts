@@ -14,6 +14,7 @@ import { createPermissionBroker } from '../policy/permission-broker.ts';
 import { createEventPublisher } from '../store/event-publisher.ts';
 import { systemClock } from '../util/clock.ts';
 import { newId } from '../util/ids.ts';
+import { ErrorCodes } from '@orchestra/protocol';
 import type { CoreEvent } from '@orchestra/protocol';
 import { Engine } from './engine.ts';
 
@@ -158,6 +159,47 @@ describe('task controls', () => {
     const subtask = store.subtasks.get(subtaskId);
     expect(subtask?.assignedAgent).toBe('custom-agent');
     expect(subtask?.state).toBe('ready');
+  });
+
+  it('subtask.reassign rejects in_progress, in_review, merged, and skipped subtasks', async () => {
+    const { subtaskId } = await setupRunningTask();
+
+    for (const state of ['in_progress', 'in_review', 'merged', 'skipped'] as const) {
+      store.subtasks.update(subtaskId, { state });
+      await expect(engine.reassignSubtask(subtaskId, 'custom-agent')).rejects.toMatchObject({
+        code: ErrorCodes.InvalidState,
+      });
+    }
+  });
+
+  it('subtask.skip on a paused task transitions without ticking or integrating', async () => {
+    const { task, subtaskId } = await setupRunningTask();
+    store.tasks.update(task.id, { state: 'paused' });
+
+    let ticked = false;
+    let integrated = false;
+    const enginePrivate = engine as unknown as {
+      tick: (id: string) => void;
+      integrate: (id: string) => void;
+    };
+    const origTick = enginePrivate.tick.bind(engine);
+    const origIntegrate = enginePrivate.integrate.bind(engine);
+    enginePrivate.tick = () => {
+      ticked = true;
+    };
+    enginePrivate.integrate = () => {
+      integrated = true;
+    };
+
+    try {
+      await engine.skipSubtask(subtaskId, 'paused skip');
+      expect(store.subtasks.get(subtaskId)?.state).toBe('skipped');
+      expect(ticked).toBe(false);
+      expect(integrated).toBe(false);
+    } finally {
+      enginePrivate.tick = origTick;
+      enginePrivate.integrate = origIntegrate;
+    }
   });
 
   it('subtask.skip transitions subtask to skipped and readies dependents', async () => {
