@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
+import { ErrorCodes, OrchestraError, TASK_STATES } from '@orchestra/protocol';
 import type {
   DiffEntry,
   PlanV1,
@@ -32,6 +32,9 @@ export async function createOrchestraMcpServer(
   async function getClient(): Promise<RpcClient> {
     if (!rpcClient) {
       rpcClient = await connectOrSpawn(repoPath, { clientName: 'mcp' });
+      rpcClient.onClose(() => {
+        rpcClient = undefined;
+      });
     }
     return rpcClient;
   }
@@ -72,7 +75,7 @@ export async function createOrchestraMcpServer(
           structuredContent: { taskId: res.taskId, title: args.title, mode: args.mode },
         };
       } catch (err: unknown) {
-        return handleRpcError(err);
+        return handleRpcError(err, repoPath);
       }
     },
   );
@@ -84,16 +87,7 @@ export async function createOrchestraMcpServer(
       description: 'Liệt kê các task gần đây cùng trạng thái.',
       inputSchema: {
         state: z
-          .enum([
-            'planning',
-            'running',
-            'integrating',
-            'awaiting_user_review',
-            'completed',
-            'paused',
-            'cancelled',
-            'failed',
-          ])
+          .enum(TASK_STATES)
           .optional()
           .describe('Lọc theo trạng thái task'),
         limit: z.number().int().positive().optional().default(20).describe('Số lượng task tối đa cần lấy'),
@@ -118,7 +112,7 @@ export async function createOrchestraMcpServer(
           structuredContent: { tasks: res.items },
         };
       } catch (err: unknown) {
-        return handleRpcError(err);
+        return handleRpcError(err, repoPath);
       }
     },
   );
@@ -147,7 +141,7 @@ export async function createOrchestraMcpServer(
           },
         };
       } catch (err: unknown) {
-        return handleRpcError(err);
+        return handleRpcError(err, repoPath);
       }
     },
   );
@@ -183,7 +177,7 @@ export async function createOrchestraMcpServer(
           },
         };
       } catch (err: unknown) {
-        return handleRpcError(err);
+        return handleRpcError(err, repoPath);
       }
     },
   );
@@ -196,22 +190,34 @@ export async function createOrchestraMcpServer(
         'Gửi bản kế hoạch đã sửa (plan.v1) cho task, cần truyền kèm baseVersion để tránh ghi đè xung đột.',
       inputSchema: {
         taskId: z.string().describe('ID của task'),
-        baseVersion: z.number().int().min(1).describe('Phiên bản cơ sở của kế hoạch'),
+        baseVersion: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .default(0)
+          .describe('Phiên bản cơ sở của kế hoạch (mặc định 0 khi tạo mới)'),
         plan: z
           .object({
-            schemaVersion: z.literal(1),
-            goal: z.string(),
-            subtasks: z.array(
-              z.object({
-                key: z.string(),
-                title: z.string(),
-                fileScope: z.array(z.string()).optional(),
-                dependsOn: z.array(z.string()).optional(),
-                criteria: z.string(),
-                guidance: z.string().optional(),
-                assignedAgent: z.string().optional(),
-              }),
-            ),
+            summary: z.string().describe('Tóm tắt kế hoạch'),
+            assumptions: z.array(z.string()).optional().describe('Các giả định'),
+            subtasks: z
+              .array(
+                z.object({
+                  key: z.string().regex(/^S[0-9]+$/).describe('Mã subtask (S1, S2, ...)'),
+                  title: z.string().max(120).describe('Tiêu đề subtask'),
+                  description: z.string().describe('Mô tả chi tiết subtask'),
+                  paths: z.array(z.string()).describe('Danh sách file/thư mục được sửa'),
+                  acceptance: z.array(z.string()).min(1).describe('Tiêu chí nghiệm thu'),
+                  dependsOn: z.array(z.string()).describe('Các subtask phụ thuộc'),
+                  preferredAgent: z.string().optional().describe('Agent được ưu tiên giao việc'),
+                  size: z.enum(['S', 'M', 'L']).optional().describe('Độ lớn ước tính của subtask'),
+                }),
+              )
+              .min(1)
+              .max(12)
+              .describe('Danh sách subtask'),
+            verify: z.array(z.string()).optional().describe('Lệnh kiểm thử tích hợp'),
           })
           .passthrough()
           .describe('Nội dung kế hoạch plan.v1'),
@@ -231,7 +237,7 @@ export async function createOrchestraMcpServer(
           structuredContent: { version: res.version },
         };
       } catch (err: unknown) {
-        return handleRpcError(err);
+        return handleRpcError(err, repoPath);
       }
     },
   );
@@ -269,24 +275,27 @@ export async function createOrchestraMcpServer(
     {
       description: 'Xem kết quả review (review.v1) mới nhất của một subtask.',
       inputSchema: {
-        subtaskId: z.string().describe('ID của subtask'),
+        subtaskId: z.string().describe('ID hoặc key của subtask (ví dụ: S1 hoặc UUID)'),
+        taskId: z.string().optional().describe('ID của task chứa subtask (tuỳ chọn, giúp tìm kiếm nhanh hơn)'),
       },
       annotations: { readOnlyHint: true },
     },
     async (args) => {
       try {
         const client = await getClient();
-        // Look up task containing subtask by querying tasks
-        // Or directly look up from all tasks
-        const { items } = await client.call('task.list', { limit: 100 });
         let matchedReview: ReviewRecord | undefined;
+        const tasksToCheck: string[] = args.taskId
+          ? [args.taskId]
+          : (await client.call('task.list', { limit: 100 })).items.map((t) => t.id);
 
-        for (const t of items) {
-          const detail = await client.call('task.get', { taskId: t.id });
-          const hasSubtask = detail.subtasks.some((s) => s.id === args.subtaskId || s.key === args.subtaskId);
-          if (hasSubtask) {
+        for (const taskId of tasksToCheck) {
+          const detail = await client.call('task.get', { taskId });
+          const targetSubtask = detail.subtasks.find(
+            (s) => s.id === args.subtaskId || s.key === args.subtaskId,
+          );
+          if (targetSubtask) {
             const reviewsForSubtask = detail.reviews.filter(
-              (r) => r.subtaskId === args.subtaskId,
+              (r) => r.subtaskId === targetSubtask.id,
             );
             if (reviewsForSubtask.length > 0) {
               matchedReview = reviewsForSubtask[reviewsForSubtask.length - 1];
@@ -301,7 +310,7 @@ export async function createOrchestraMcpServer(
           structuredContent: matchedReview ? { review: matchedReview } : undefined,
         };
       } catch (err: unknown) {
-        return handleRpcError(err);
+        return handleRpcError(err, repoPath);
       }
     },
   );
@@ -339,7 +348,7 @@ export async function createOrchestraMcpServer(
           },
         };
       } catch (err: unknown) {
-        return handleRpcError(err);
+        return handleRpcError(err, repoPath);
       }
     },
   );
@@ -376,7 +385,7 @@ export async function createOrchestraMcpServer(
           ],
         };
       } catch (err: unknown) {
-        return handleRpcError(err);
+        return handleRpcError(err, repoPath);
       }
     },
   );
@@ -408,7 +417,7 @@ export async function createOrchestraMcpServer(
           content: [{ type: 'text', text: `Task ${args.taskId} ${actionPast} successfully.` }],
         };
       } catch (err: unknown) {
-        return handleRpcError(err);
+        return handleRpcError(err, repoPath);
       }
     },
   );
@@ -450,7 +459,7 @@ export async function createOrchestraMcpServer(
             ],
           };
         }
-        return handleRpcError(err);
+        return handleRpcError(err, repoPath);
       }
     },
   );
@@ -458,11 +467,31 @@ export async function createOrchestraMcpServer(
   return server;
 }
 
-function handleRpcError(err: unknown): { isError: true; content: [{ type: 'text'; text: string }] } {
+function handleRpcError(
+  err: unknown,
+  repoPath?: string,
+): { isError: true; content: [{ type: 'text'; text: string }] } {
   if (err instanceof OrchestraError) {
+    if (
+      err.code === ErrorCodes.NotFound &&
+      typeof err.message === 'string' &&
+      err.message.includes('No running Orchestra core found')
+    ) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: `Cannot connect to Orchestra core for repository "${repoPath ?? ''}". Verify path or start core: orchestra serve --repo "${repoPath ?? ''}"`,
+          },
+        ],
+      };
+    }
+    const details =
+      err.data !== undefined ? `\nDetails: ${JSON.stringify(err.data, null, 2)}` : '';
     return {
       isError: true,
-      content: [{ type: 'text', text: `Orchestra error [${err.code}]: ${err.message}` }],
+      content: [{ type: 'text', text: `Orchestra error [${err.code}]: ${err.message}${details}` }],
     };
   }
   const message = err instanceof Error ? err.message : String(err);

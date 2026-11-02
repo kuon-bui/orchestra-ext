@@ -257,6 +257,11 @@ describe('Orchestra MCP Server tools registration', () => {
           if (taskId === 'not-found') {
             throw new (await import('@orchestra/protocol')).OrchestraError(-32001, 'Task not found');
           }
+          if (taskId === 'error-data') {
+            throw new (await import('@orchestra/protocol')).OrchestraError(-32004, 'Plan invalid', {
+              errors: ['missing field'],
+            });
+          }
           if (taskId === 'empty-plan') {
             return { ...sampleDetail, plans: [] };
           }
@@ -304,10 +309,10 @@ describe('Orchestra MCP Server tools registration', () => {
     });
     expect((createRes.content as { type: string; text: string }[])[0]?.text).toContain('task-new-1');
 
-    // 2. orchestra_list_tasks
+    // 2. orchestra_list_tasks with awaiting_plan_approval
     const listRes = await client.callTool({
       name: 'orchestra_list_tasks',
-      arguments: { limit: 5 },
+      arguments: { state: 'awaiting_plan_approval', limit: 5 },
     });
     expect((listRes.content as { type: string; text: string }[])[0]?.text).toContain('task-123 [running] Add search');
 
@@ -325,16 +330,24 @@ describe('Orchestra MCP Server tools registration', () => {
     });
     expect((planRes.content as { type: string; text: string }[])[0]?.text).toContain('Plan version 1');
 
-    // 5. orchestra_submit_plan
+    // 5. orchestra_submit_plan (real PlanV1 with baseVersion: 0)
     const submitRes = await client.callTool({
       name: 'orchestra_submit_plan',
       arguments: {
         taskId: 'task-123',
-        baseVersion: 1,
+        baseVersion: 0,
         plan: {
-          schemaVersion: 1,
-          goal: 'Updated goal',
-          subtasks: [{ key: 'S1', title: 'Task 1', criteria: 'Done' }],
+          summary: 'Updated plan',
+          subtasks: [
+            {
+              key: 'S1',
+              title: 'Task 1',
+              description: 'Desc',
+              paths: ['src/**'],
+              acceptance: ['Test passes'],
+              dependsOn: [],
+            },
+          ],
         },
       },
     });
@@ -347,10 +360,10 @@ describe('Orchestra MCP Server tools registration', () => {
     });
     expect((approveRes.content as { type: string; text: string }[])[0]?.text).toContain('approved');
 
-    // 7. orchestra_get_review
+    // 7. orchestra_get_review by subtask key 'S1'
     const reviewRes = await client.callTool({
       name: 'orchestra_get_review',
-      arguments: { subtaskId: 'sub-1' },
+      arguments: { subtaskId: 'S1' },
     });
     expect((reviewRes.content as { type: string; text: string }[])[0]?.text).toContain('approve');
 
@@ -411,6 +424,22 @@ describe('Orchestra MCP Server tools registration', () => {
       arguments: { subtaskId: 'sub-unknown' },
     });
     expect((noReviewRes.content as { type: string; text: string }[])[0]?.text).toContain('No review found');
+
+    // 16. orchestra_decide with 'merge' is rejected by input schema
+    const mergeRes = await client.callTool({
+      name: 'orchestra_decide',
+      arguments: { taskId: 'task-123', decision: 'merge' },
+    });
+    expect(mergeRes.isError).toBe(true);
+
+    // 17. RPC error with data details
+    const errorDataRes = await client.callTool({
+      name: 'orchestra_get_status',
+      arguments: { taskId: 'error-data' },
+    });
+    expect(errorDataRes.isError).toBe(true);
+    expect((errorDataRes.content as { type: string; text: string }[])[0]?.text).toContain('Details:');
+    expect((errorDataRes.content as { type: string; text: string }[])[0]?.text).toContain('missing field');
 
     await client.close();
     await server.close();
