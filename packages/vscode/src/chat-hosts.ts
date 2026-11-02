@@ -1,0 +1,151 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export const ORCHESTRA_INSTRUCTIONS = `<!-- orchestra:begin -->
+## Orchestra
+Repo này dùng Orchestra để điều phối nhiều agent.
+- Việc lớn, nhiều bước hoặc cần review chéo: gọi orchestra_create_task thay vì tự làm.
+- Hỏi tiến độ: gọi orchestra_get_status, không đoán.
+- Không tự duyệt kế hoạch hay quyết định kết quả khi người dùng chưa nói rõ.
+- Muốn xem chi tiết: gọi orchestra_open_in_board.
+<!-- orchestra:end -->
+`;
+
+const INSTRUCTION_REGEX = /<!-- orchestra:begin -->[\s\S]*?<!-- orchestra:end -->\r?\n?/g;
+
+export type InstallCliShimOptions = {
+  shimDir?: string;
+  targetExecutable?: string;
+  targetArgs?: string[];
+};
+
+export function getDefaultShimPath(): string {
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    return path.join(localAppData, 'Orchestra', 'bin', 'orchestra.cmd');
+  }
+  return path.join(os.homedir(), '.orchestra', 'bin', 'orchestra');
+}
+
+export function installCliShim(options: InstallCliShimOptions = {}): string {
+  const isWindows = process.platform === 'win32';
+  const shimDir =
+    options.shimDir ??
+    (isWindows
+      ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Orchestra', 'bin')
+      : path.join(os.homedir(), '.orchestra', 'bin'));
+
+  mkdirSync(shimDir, { recursive: true });
+
+  const shimFile = path.join(shimDir, isWindows ? 'orchestra.cmd' : 'orchestra');
+  const exe = options.targetExecutable ?? process.execPath;
+  const args = options.targetArgs ? options.targetArgs.join(' ') : '';
+
+  if (isWindows) {
+    const script = `@echo off\r\n"${exe}" ${args} %*\r\n`;
+    writeFileSync(shimFile, script, { encoding: 'utf8' });
+  } else {
+    const script = `#!/bin/sh\nexec "${exe}" ${args} "$@"\n`;
+    writeFileSync(shimFile, script, { encoding: 'utf8', mode: 0o755 });
+    try {
+      chmodSync(shimFile, 0o755);
+    } catch {
+      // ignore on systems where chmod is not applicable
+    }
+  }
+
+  return shimFile;
+}
+
+export function injectOrchestraInstruction(filePath: string): void {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  let content = existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
+
+  if (INSTRUCTION_REGEX.test(content)) {
+    content = content.replace(INSTRUCTION_REGEX, ORCHESTRA_INSTRUCTIONS);
+  } else {
+    content = content.trimEnd();
+    content = content ? `${content}\n\n${ORCHESTRA_INSTRUCTIONS}` : ORCHESTRA_INSTRUCTIONS;
+  }
+
+  writeFileSync(filePath, content, 'utf8');
+}
+
+export function removeOrchestraInstruction(filePath: string): void {
+  if (!existsSync(filePath)) return;
+  const content = readFileSync(filePath, 'utf8');
+  const cleaned = content.replace(INSTRUCTION_REGEX, '').trimEnd();
+  writeFileSync(filePath, cleaned ? `${cleaned}\n` : '', 'utf8');
+}
+
+export type ConnectChatHostsOptions = {
+  workspaceRoot: string;
+  shimPath?: string;
+};
+
+export function connectChatHosts(options: ConnectChatHostsOptions): void {
+  const { workspaceRoot } = options;
+  const shim = options.shimPath ?? getDefaultShimPath();
+
+  // 1. .mcp.json in workspaceRoot
+  const mcpPath = path.join(workspaceRoot, '.mcp.json');
+  let mcpConfig: { mcpServers?: Record<string, { command: string; args: string[] }> } = {};
+  if (existsSync(mcpPath)) {
+    try {
+      mcpConfig = JSON.parse(readFileSync(mcpPath, 'utf8'));
+    } catch {
+      mcpConfig = {};
+    }
+  }
+  if (!mcpConfig.mcpServers) mcpConfig.mcpServers = {};
+  mcpConfig.mcpServers['orchestra'] = {
+    command: shim,
+    args: ['mcp'],
+  };
+  writeFileSync(mcpPath, JSON.stringify(mcpConfig, null, 2) + '\n', 'utf8');
+
+  // 2. Inject guidelines into standard doc files
+  const docs = [
+    path.join(workspaceRoot, 'CLAUDE.md'),
+    path.join(workspaceRoot, 'AGENTS.md'),
+    path.join(workspaceRoot, '.github', 'copilot-instructions.md'),
+  ];
+
+  for (const doc of docs) {
+    if (existsSync(doc)) {
+      injectOrchestraInstruction(doc);
+    }
+  }
+}
+
+export function disconnectChatHosts(options: { workspaceRoot: string }): void {
+  const { workspaceRoot } = options;
+
+  // 1. Remove from .mcp.json
+  const mcpPath = path.join(workspaceRoot, '.mcp.json');
+  if (existsSync(mcpPath)) {
+    try {
+      const mcpConfig = JSON.parse(readFileSync(mcpPath, 'utf8'));
+      if (mcpConfig.mcpServers && mcpConfig.mcpServers['orchestra']) {
+        delete mcpConfig.mcpServers['orchestra'];
+        writeFileSync(mcpPath, JSON.stringify(mcpConfig, null, 2) + '\n', 'utf8');
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 2. Remove instructions
+  const docs = [
+    path.join(workspaceRoot, 'CLAUDE.md'),
+    path.join(workspaceRoot, 'AGENTS.md'),
+    path.join(workspaceRoot, '.github', 'copilot-instructions.md'),
+  ];
+
+  for (const doc of docs) {
+    if (existsSync(doc)) {
+      removeOrchestraInstruction(doc);
+    }
+  }
+}
