@@ -147,8 +147,6 @@ export function explain(
       return runMode === 'read_only' ? deny('read_only') : { verdict: 'allow', reason: 'in_worktree' };
     case 'terminal': {
       if (runMode === 'read_only') return deny('read_only');
-      const normalized = command !== undefined ? normalizeCommandLine(command) : undefined;
-      const isAlwaysAllowed = normalized !== undefined && taskAllowAlways?.has(normalized);
 
       // Auto-allow via allowCommands requires simple commands without shell syntax.
       const allowsShell = command !== undefined && !hasShellSyntax(command);
@@ -156,15 +154,13 @@ export function explain(
         allowsShell &&
         (rules.allowCommands ?? []).some((p) => matchesCommand(p, command));
 
-      const listed = isAlwaysAllowed || isListedInAllowCommands;
-
-      if (listed) {
+      if (isListedInAllowCommands) {
         if (hasSensitiveEnv(env)) {
           return runMode === 'allow_listed'
             ? deny('sensitive_env')
             : { verdict: 'ask', reason: 'sensitive_env' };
         }
-        return { verdict: 'allow', reason: isAlwaysAllowed ? 'allow_always' : 'allow_list' };
+        return { verdict: 'allow', reason: 'allow_list' };
       }
 
       if (runMode === 'allow_listed') return deny('allow_listed');

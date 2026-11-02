@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 import { PROTOCOL_VERSION } from '@orchestra/protocol';
@@ -208,6 +208,7 @@ export async function acquireCoreLock(
   const lockFile = coreLockPath(repoPath);
   mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
   ensureCoreLockExcluded(repoPath);
+  cleanOrphanTmpLocks(repoPath);
 
   const fullData: CoreLockData = {
     ...data,
@@ -327,6 +328,37 @@ export function updateCoreLock(
   return merged;
 }
 
+export function cleanOrphanTmpLocks(repoPath: string, maxAgeMs = 30_000): void {
+  const dir = path.dirname(coreLockPath(repoPath));
+  if (!existsSync(dir)) return;
+  try {
+    const entries = readdirSync(dir);
+    const now = Date.now();
+    for (const entry of entries) {
+      if (!entry.startsWith('core.lock.tmp.')) continue;
+      const parts = entry.split('.');
+      const pidStr = parts[3];
+      const timeStr = parts[4];
+      const pid = pidStr ? parseInt(pidStr, 10) : NaN;
+      const timestamp = timeStr ? parseInt(timeStr, 10) : NaN;
+      const fullPath = path.join(dir, entry);
+
+      const isDead = !isNaN(pid) && !isAlive(pid);
+      const isOld = !isNaN(timestamp) && now - timestamp > maxAgeMs;
+
+      if (isDead || isOld || (isNaN(pid) && isNaN(timestamp))) {
+        try {
+          rmSync(fullPath, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function releaseCoreLock(
   repoPath: string,
   owner?: { pid?: number; token?: string },
@@ -345,6 +377,7 @@ export function releaseCoreLock(
       }
     }
     rmSync(file, { force: true });
+    cleanOrphanTmpLocks(repoPath);
     return true;
   } catch {
     return false;

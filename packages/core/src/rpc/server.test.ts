@@ -266,6 +266,38 @@ describe('RpcServer', () => {
     });
   });
 
+  it('validates clientKind and ignores invalid strings', async () => {
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    // Send invalid clientKind
+    const helloRes = await callRpc<{ coreVersion: string }>(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientKind: 'fake_ide_kind',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+    expect(helloRes.coreVersion).toBeTruthy();
+
+    // ui.reveal should fail with NoIdeClient because clientKind fell back to 'cli'
+    await expect(
+      callRpc(ws, 2, 'ui.reveal', {
+        taskId: fx.taskId,
+      }),
+    ).rejects.toMatchObject({
+      code: ErrorCodes.NoIdeClient,
+    });
+  });
+
   it('triggers idle shutdown after timeout with no clients and no active runs', async () => {
     let shutdownCalled = false;
     server = await createRpcServer({

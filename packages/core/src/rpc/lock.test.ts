@@ -8,6 +8,7 @@ import { PROTOCOL_VERSION } from '@orchestra/protocol';
 import {
   acquireCoreLock,
   assertOwnsCoreLock,
+  cleanOrphanTmpLocks,
   coreLockPath,
   readCoreLock,
   releaseCoreLock,
@@ -195,6 +196,23 @@ describe('core.lock', () => {
     const released = releaseCoreLock(repo.path, { pid: process.pid, token: 'my-token' });
     expect(released).toBe(true);
     expect(existsSync(coreLockPath(repo.path))).toBe(false);
+  });
+
+  it('prunes orphaned tmp lock files with dead pids or old timestamps', () => {
+    const lockDir = path.dirname(coreLockPath(repo.path));
+    mkdirSync(lockDir, { recursive: true });
+    const orphanFileDead = path.join(lockDir, 'core.lock.tmp.99999999.1000');
+    writeFileSync(orphanFileDead, '{}');
+    const orphanFileOld = path.join(lockDir, `core.lock.tmp.${process.pid}.${Date.now() - 60_000}`);
+    writeFileSync(orphanFileOld, '{}');
+
+    expect(existsSync(orphanFileDead)).toBe(true);
+    expect(existsSync(orphanFileOld)).toBe(true);
+
+    cleanOrphanTmpLocks(repo.path, 10_000);
+
+    expect(existsSync(orphanFileDead)).toBe(false);
+    expect(existsSync(orphanFileOld)).toBe(false);
   });
 
   it('updates lock data atomically', async () => {

@@ -281,14 +281,17 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
           conn.authenticated = true;
           conn.clientName = typeof params['clientName'] === 'string' ? params['clientName'] : undefined;
           conn.clientVersion = typeof params['clientVersion'] === 'string' ? params['clientVersion'] : undefined;
-          const clientKind = typeof params['clientKind'] === 'string'
-            ? params['clientKind']
-            : conn.clientName === 'cli' || conn.clientName === 'mcp'
+          const rawKind = params['clientKind'];
+          const validKind =
+            rawKind === 'cli' || rawKind === 'ide' || rawKind === 'probe' ? rawKind : undefined;
+          const clientKind =
+            validKind ??
+            (conn.clientName === 'cli' || conn.clientName === 'mcp'
               ? 'cli'
               : conn.clientName === 'probe'
                 ? 'probe'
-                : 'ide';
-          conn.clientKind = clientKind as 'cli' | 'ide' | 'probe';
+                : 'ide');
+          conn.clientKind = clientKind;
           conn.isIdeClient = clientKind === 'ide';
 
           if (authTimer) {
