@@ -1,0 +1,224 @@
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+import type * as vscode from 'vscode';
+import type { RpcMethodName, RpcParams } from '@orchestra/protocol';
+import { OrchestraError } from '@orchestra/protocol';
+import type { CoreManager } from './core-manager.ts';
+
+export type BoardViewProviderOptions = {
+  extensionUri: vscode.Uri;
+  coreManager: CoreManager;
+  vscode?: typeof vscode;
+};
+
+export class BoardViewProvider {
+  public static readonly viewType = 'orchestra.board';
+
+  private readonly extensionUri: vscode.Uri;
+  private readonly coreManager: CoreManager;
+  private readonly vscodeApi: typeof vscode;
+  private view?: vscode.WebviewView;
+
+  constructor(options: BoardViewProviderOptions) {
+    this.extensionUri = options.extensionUri;
+    this.coreManager = options.coreManager;
+    // Fallback to global vscode if not injected
+    this.vscodeApi = options.vscode ?? (globalThis as unknown as { vscode: typeof vscode }).vscode;
+  }
+
+  resolveWebviewView(webviewView: vscode.WebviewView): void {
+    this.view = webviewView;
+
+    webviewView.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [this.extensionUri],
+    };
+
+    webviewView.webview.html = this.getHtmlForWebview(webviewView.webview);
+
+    // Forward incoming webview requests
+    webviewView.webview.onDidReceiveMessage(async (message: unknown) => {
+      if (typeof message !== 'object' || message === null) return;
+      const msg = message as {
+        jsonrpc?: string;
+        id?: string | number;
+        method?: string;
+        params?: Record<string, unknown>;
+      };
+
+      if (msg.jsonrpc !== '2.0' || msg.id === undefined || !msg.method) return;
+
+      if (msg.method.startsWith('ide.')) {
+        await this.handleIdeCommand(msg.id, msg.method, msg.params ?? {});
+      } else {
+        await this.handleCoreRpc(msg.id, msg.method as RpcMethodName, msg.params as RpcParams<RpcMethodName>);
+      }
+    });
+
+    // Forward core events to webview
+    this.coreManager.onEvent((event) => {
+      void webviewView.webview.postMessage({
+        jsonrpc: '2.0',
+        method: 'event',
+        params: event,
+      });
+    });
+
+    // Handle ui.reveal_requested
+    this.coreManager.onRevealRequested((payload) => {
+      webviewView.show?.(true);
+      void webviewView.webview.postMessage({
+        jsonrpc: '2.0',
+        method: 'event',
+        params: {
+          seq: 0,
+          taskId: payload.taskId,
+          type: 'ui.reveal_requested',
+          ts: Date.now(),
+          payload,
+        },
+      });
+    });
+  }
+
+  private async handleIdeCommand(
+    id: string | number,
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<void> {
+    try {
+      let result: unknown = null;
+
+      switch (method) {
+        case 'ide.openFile': {
+          const filePath = String(params['path'] ?? '');
+          const line = typeof params['line'] === 'number' ? params['line'] : undefined;
+          const workspaceRoot = this.getWorkspaceRoot();
+          const targetPath = path.isAbsolute(filePath) ? filePath : path.join(workspaceRoot, filePath);
+          const uri = this.vscodeApi.Uri.file(targetPath);
+          await this.vscodeApi.commands.executeCommand('vscode.open', uri, {
+            selection: line ? new this.vscodeApi.Range(line - 1, 0, line - 1, 0) : undefined,
+          });
+          break;
+        }
+
+        case 'ide.openDiff': {
+          const filePath = String(params['path'] ?? '');
+          const leftRef = String(params['leftRef'] ?? 'HEAD');
+          const rightRef = String(params['rightRef'] ?? '');
+          const title = String(params['title'] ?? `${filePath} (${leftRef} ↔ ${rightRef})`);
+
+          const leftUri = this.vscodeApi.Uri.parse(`orchestra-git://${leftRef}/${filePath}`);
+          const rightUri = rightRef
+            ? this.vscodeApi.Uri.parse(`orchestra-git://${rightRef}/${filePath}`)
+            : this.vscodeApi.Uri.file(path.join(this.getWorkspaceRoot(), filePath));
+
+          await this.vscodeApi.commands.executeCommand('vscode.diff', leftUri, rightUri, title);
+          break;
+        }
+
+        case 'ide.notify': {
+          const level = params['level'];
+          const message = String(params['message'] ?? '');
+          const actions = Array.isArray(params['actions']) ? (params['actions'] as string[]) : [];
+
+          if (level === 'error') {
+            result = await this.vscodeApi.window.showErrorMessage(message, ...actions);
+          } else if (level === 'warn') {
+            result = await this.vscodeApi.window.showWarningMessage(message, ...actions);
+          } else {
+            result = await this.vscodeApi.window.showInformationMessage(message, ...actions);
+          }
+          break;
+        }
+
+        case 'ide.getContext': {
+          const workspaceRoot = this.getWorkspaceRoot();
+          const activeDoc = this.vscodeApi.window.activeTextEditor?.document;
+          const selectedCode = activeDoc ? activeDoc.getText() : undefined;
+
+          result = {
+            workspaceRoot,
+            theme: 'dark',
+            language: 'en',
+            selectedCode,
+          };
+          break;
+        }
+
+        default:
+          throw new Error(`Unknown IDE command "${method}"`);
+      }
+
+      this.postToWebview({ jsonrpc: '2.0', id, result: result ?? null });
+    } catch (err) {
+      this.postToWebview({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+  }
+
+  private async handleCoreRpc<M extends RpcMethodName>(
+    id: string | number,
+    method: M,
+    params: RpcParams<M>,
+  ): Promise<void> {
+    try {
+      const result = await this.coreManager.call(method, params);
+      this.postToWebview({ jsonrpc: '2.0', id, result: result ?? null });
+    } catch (err) {
+      if (err instanceof OrchestraError) {
+        this.postToWebview({
+          jsonrpc: '2.0',
+          id,
+          error: { code: err.code, message: err.message, data: err.data },
+        });
+      } else {
+        this.postToWebview({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
+        });
+      }
+    }
+  }
+
+  private postToWebview(message: unknown): void {
+    if (this.view) {
+      void this.view.webview.postMessage(message);
+    }
+  }
+
+  private getWorkspaceRoot(): string {
+    const folders = this.vscodeApi.workspace.workspaceFolders;
+    return folders && folders[0] ? folders[0].uri.fsPath : process.cwd();
+  }
+
+  public getHtmlForWebview(webview: vscode.Webview): string {
+    const nonce = randomBytes(16).toString('base64');
+
+    const scriptUri = webview.asWebviewUri(
+      this.vscodeApi.Uri.joinPath(this.extensionUri, 'dist', 'web-ui', 'assets', 'index.js'),
+    );
+    const styleUri = webview.asWebviewUri(
+      this.vscodeApi.Uri.joinPath(this.extensionUri, 'dist', 'web-ui', 'assets', 'index.css'),
+    );
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} https:; script-src 'nonce-${nonce}'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource};">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="${styleUri}">
+  <title>Orchestra</title>
+</head>
+<body class="bg-editor-bg text-editor-fg antialiased selection:bg-selection select-none">
+  <div id="root"></div>
+  <script nonce="${nonce}" src="${scriptUri}"></script>
+</body>
+</html>`;
+  }
+}

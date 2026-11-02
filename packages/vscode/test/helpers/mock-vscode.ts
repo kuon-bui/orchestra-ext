@@ -24,6 +24,11 @@ export class MockUri {
     return new MockUri(u.protocol.replace(':', ''), u.host, u.pathname, u.search, u.hash);
   }
 
+  static joinPath(base: MockUri, ...pathSegments: string[]): MockUri {
+    const joined = [base.path, ...pathSegments].join('/').replace(/\/+/g, '/');
+    return new MockUri(base.scheme, base.authority, joined);
+  }
+
   toString(): string {
     return `${this.scheme}://${this.authority}${this.path}${this.query ? `?${this.query}` : ''}${this.fragment ? `#${this.fragment}` : ''}`;
   }
@@ -67,6 +72,25 @@ export const StatusBarAlignment = {
   Right: 2,
 } as const;
 
+export class MockRange {
+  readonly startLine: number;
+  readonly startCharacter: number;
+  readonly endLine: number;
+  readonly endCharacter: number;
+
+  constructor(
+    startLine: number,
+    startCharacter: number,
+    endLine: number,
+    endCharacter: number,
+  ) {
+    this.startLine = startLine;
+    this.startCharacter = startCharacter;
+    this.endLine = endLine;
+    this.endCharacter = endCharacter;
+  }
+}
+
 export function createMockVscode() {
   const executedCommands: { command: string; args: unknown[] }[] = [];
   const registeredCommands = new Map<string, (...args: unknown[]) => unknown>();
@@ -74,6 +98,7 @@ export function createMockVscode() {
 
   return {
     Uri: MockUri,
+    Range: MockRange,
     EventEmitter: MockEventEmitter,
     Disposable: MockDisposable,
     StatusBarAlignment,
