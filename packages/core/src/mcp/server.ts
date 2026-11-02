@@ -402,8 +402,10 @@ export async function createOrchestraMcpServer(
         } else if (args.action === 'cancel') {
           await client.call('task.cancel', { taskId: args.taskId });
         }
+        const actionPast =
+          args.action === 'pause' ? 'paused' : args.action === 'resume' ? 'resumed' : 'cancelled';
         return {
-          content: [{ type: 'text', text: `Task ${args.taskId} ${args.action}d successfully.` }],
+          content: [{ type: 'text', text: `Task ${args.taskId} ${actionPast} successfully.` }],
         };
       } catch (err: unknown) {
         return handleRpcError(err);
