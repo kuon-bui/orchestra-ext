@@ -1,5 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import './index.css';
 import { createMockBridge, createVsCodeBridge } from './bridge/host-bridge.ts';
 import { WebUiRpcClient } from './bridge/rpc-client.ts';
 import { createOrchestraStore } from './store/orchestra-store.ts';

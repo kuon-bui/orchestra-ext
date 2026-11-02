@@ -11,6 +11,7 @@
     "test": "vitest run",
     "lint": "eslint .",
     "format": "prettier --write .",
+    "build:web": "pnpm --filter @orchestra/web-ui build",
     "core": "node packages/core/src/cli/main.ts",
     "build:sea": "node scripts/build-sea.mjs"
   },
