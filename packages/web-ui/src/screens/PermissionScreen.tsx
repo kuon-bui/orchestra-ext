@@ -21,11 +21,23 @@ export function PermissionScreen({
   const [responding, setResponding] = useState(false);
 
   useEffect(() => {
+    setSecondsLeft(
+      request.expiresAt ? Math.max(0, Math.round((request.expiresAt - Date.now()) / 1000)) : 120,
+    );
     const timer = setInterval(() => {
-      setSecondsLeft((s) => Math.max(0, s - 1));
+      setSecondsLeft((s) => {
+        if (s <= 1) {
+          clearInterval(timer);
+          // Auto-respond with first deny option if timeout expired
+          const denyOpt = request.options.find((o) => o.kind.startsWith('reject') || o.kind.startsWith('deny'));
+          if (denyOpt) void onRespond(request.requestId, denyOpt.optionId);
+          return 0;
+        }
+        return s - 1;
+      });
     }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [request.requestId, request.expiresAt, onRespond, request.options]);
 
   const handleSelectOption = async (optionId: string) => {
     setResponding(true);
@@ -75,9 +87,9 @@ export function PermissionScreen({
         {request.options.map((opt) => (
           <Button
             key={opt.optionId}
-            variant={opt.kind === 'allow' ? 'primary' : 'danger'}
+            variant={opt.kind.startsWith('allow') ? 'primary' : 'danger'}
             size="md"
-            disabled={responding || secondsLeft === 0}
+            disabled={responding}
             onClick={() => handleSelectOption(opt.optionId)}
             className="w-full text-left justify-start"
           >

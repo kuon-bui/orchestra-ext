@@ -62,7 +62,7 @@ export class WebUiRpcClient {
     method: M,
     params: RpcParams<M> = {} as RpcParams<M>,
   ): Promise<RpcResult<M>> {
-    const id = this.nextId++;
+    const id = `core_${this.nextId++}`;
     return new Promise<RpcResult<M>>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (val: unknown) => void, reject });
       try {

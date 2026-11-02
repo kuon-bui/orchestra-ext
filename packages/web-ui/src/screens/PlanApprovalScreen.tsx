@@ -9,26 +9,38 @@ export type FileOverlap = {
   subtasks: string[];
 };
 
+function pathsOverlap(a: string, b: string): boolean {
+  if (a === b) return true;
+  const cleanA = a.replace(/\/\*\*?$/, '');
+  const cleanB = b.replace(/\/\*\*?$/, '');
+  if (a.includes('*') && (b === cleanA || b.startsWith(`${cleanA}/`))) return true;
+  if (b.includes('*') && (a === cleanB || a.startsWith(`${cleanB}/`))) return true;
+  return false;
+}
+
 export function checkFileScopeOverlap(subtasks: PlanSubtaskV1[]): FileOverlap[] {
-  const fileToSubtasks = new Map<string, Set<string>>();
-
-  for (const s of subtasks) {
-    const paths = s.paths ?? [];
-    for (const p of paths) {
-      if (!fileToSubtasks.has(p)) {
-        fileToSubtasks.set(p, new Set());
-      }
-      fileToSubtasks.get(p)!.add(s.key);
-    }
-  }
-
   const overlaps: FileOverlap[] = [];
-  for (const [file, keys] of fileToSubtasks.entries()) {
-    if (keys.size > 1) {
-      overlaps.push({
-        file,
-        subtasks: Array.from(keys).sort(),
-      });
+  const checkedPairs = new Set<string>();
+
+  for (let i = 0; i < subtasks.length; i++) {
+    for (let j = i + 1; j < subtasks.length; j++) {
+      const s1 = subtasks[i]!;
+      const s2 = subtasks[j]!;
+      for (const p1 of s1.paths ?? []) {
+        for (const p2 of s2.paths ?? []) {
+          if (pathsOverlap(p1, p2)) {
+            const label = p1 === p2 ? p1 : `${p1} ∩ ${p2}`;
+            const pairKey = `${s1.key}-${s2.key}:${label}`;
+            if (!checkedPairs.has(pairKey)) {
+              checkedPairs.add(pairKey);
+              overlaps.push({
+                file: label,
+                subtasks: [s1.key, s2.key],
+              });
+            }
+          }
+        }
+      }
     }
   }
 

@@ -127,7 +127,7 @@ describe('useOrchestraStore', () => {
     expect(store.getState().lastSeq).toBe(1);
   });
 
-  it('sets and clears pendingPermissionRequest on permission events', async () => {
+  it('sets and clears pendingPermissionRequest on permission events with detail payload', async () => {
     const reqEvent: CoreEvent = {
       seq: 2,
       taskId: 't-123',
@@ -136,16 +136,20 @@ describe('useOrchestraStore', () => {
       payload: {
         requestId: 'req-456',
         tool: 'terminal',
-        command: 'rm -rf dist',
+        detail: {
+          command: 'rm -rf dist',
+          cwd: '/repo',
+        },
         options: [
-          { optionId: 'opt-allow', name: 'Allow once', kind: 'allow', duration: 'once' },
-          { optionId: 'opt-deny', name: 'Deny', kind: 'deny', duration: 'once' },
+          { optionId: 'opt-allow', name: 'Allow once', kind: 'allow_once', duration: 'once' },
+          { optionId: 'opt-deny', name: 'Deny', kind: 'reject_once', duration: 'once' },
         ],
       },
     };
 
     store.getState().handleEvent(reqEvent);
     expect(store.getState().pendingPermissionRequest?.requestId).toBe('req-456');
+    expect(store.getState().pendingPermissionRequest?.command).toBe('rm -rf dist');
 
     const resolveEvent: CoreEvent = {
       seq: 3,
@@ -160,6 +164,38 @@ describe('useOrchestraStore', () => {
 
     store.getState().handleEvent(resolveEvent);
     expect(store.getState().pendingPermissionRequest).toBeNull();
+  });
+
+  it('triggers events.subscribe when sequence gap is detected', async () => {
+    let subscribeSinceSeq: number | undefined;
+    bridge.onHostReceive((raw) => {
+      const msg = raw as { method?: string; id?: number; params?: { sinceSeq?: number } };
+      if (msg.method === 'events.subscribe') {
+        subscribeSinceSeq = msg.params?.sinceSeq;
+        bridge.simulateHostMessage({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { subscriptionId: 'sub-new' },
+        });
+      }
+      if (msg.method === 'task.list') {
+        bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { items: [] } });
+      }
+    });
+
+    store.setState({ lastSeq: 5 });
+
+    const gapEvent: CoreEvent = {
+      seq: 10,
+      taskId: 't-123',
+      type: 'task.created',
+      ts: 2000,
+      payload: { taskId: 't-123' },
+    };
+
+    await store.getState().handleEvent(gapEvent);
+    expect(subscribeSinceSeq).toBe(5);
+    expect(store.getState().lastSeq).toBe(10);
   });
 
   it('navigates and reveals view on ui.reveal_requested event', async () => {

@@ -89,12 +89,12 @@ export function createVsCodeBridge(): HostBridge {
   }
 
   let nextReqId = 1;
-  const pendingIde = new Map<number, { resolve: (val: unknown) => void; reject: (err: unknown) => void }>();
+  const pendingIde = new Map<string, { resolve: (val: unknown) => void; reject: (err: unknown) => void }>();
 
   if (typeof window !== 'undefined') {
     window.addEventListener('message', (event: MessageEvent) => {
-      const data = event.data as { jsonrpc?: string; id?: number; result?: unknown; error?: unknown };
-      if (data && data.jsonrpc === '2.0' && typeof data.id === 'number' && pendingIde.has(data.id)) {
+      const data = event.data as { jsonrpc?: string; id?: string; result?: unknown; error?: unknown };
+      if (data && data.jsonrpc === '2.0' && typeof data.id === 'string' && pendingIde.has(data.id)) {
         const p = pendingIde.get(data.id)!;
         pendingIde.delete(data.id);
         if (data.error) p.reject(data.error);
@@ -115,13 +115,80 @@ export function createVsCodeBridge(): HostBridge {
     },
     callIde<M extends IdeMethodName>(method: M, params: IdeParams<M>): Promise<IdeResult<M>> {
       return new Promise<IdeResult<M>>((resolve, reject) => {
-        const id = nextReqId++;
+        const id = `ide_${nextReqId++}`;
         pendingIde.set(id, { resolve: resolve as (val: unknown) => void, reject });
         if (vscode) {
           vscode.postMessage({ jsonrpc: '2.0', id, method, params });
         } else {
           pendingIde.delete(id);
           reject(new Error('VS Code API not available'));
+        }
+      });
+    },
+  };
+}
+
+export function createIntelliJBridge(): HostBridge {
+  const listeners = new Set<(message: unknown) => void>();
+  let nextReqId = 1;
+
+  if (typeof window !== 'undefined') {
+    (window as unknown as { orchestraReceive?: (data: unknown) => void }).orchestraReceive = (
+      data: unknown,
+    ) => {
+      for (const l of listeners) {
+        try {
+          l(data);
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }
+
+  return {
+    send(message: unknown) {
+      if (typeof window !== 'undefined' && window.cefQuery) {
+        window.cefQuery({
+          request: typeof message === 'string' ? message : JSON.stringify(message),
+          onSuccess: (response: string) => {
+            try {
+              const parsed = JSON.parse(response);
+              for (const l of listeners) l(parsed);
+            } catch {
+              // ignore
+            }
+          },
+          onFailure: () => {
+            // ignore
+          },
+        });
+      }
+    },
+    onMessage(listener: (message: unknown) => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    callIde<M extends IdeMethodName>(method: M, params: IdeParams<M>): Promise<IdeResult<M>> {
+      return new Promise<IdeResult<M>>((resolve, reject) => {
+        const id = nextReqId++;
+        if (typeof window !== 'undefined' && window.cefQuery) {
+          window.cefQuery({
+            request: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+            onSuccess: (response: string) => {
+              try {
+                const parsed = JSON.parse(response);
+                resolve(parsed.result);
+              } catch (err) {
+                reject(err);
+              }
+            },
+            onFailure: (_code: number, msg: string) => {
+              reject(new Error(msg));
+            },
+          });
+        } else {
+          reject(new Error('IntelliJ cefQuery not available'));
         }
       });
     },

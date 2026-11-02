@@ -24,6 +24,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
   const { client, bridge } = options;
 
   const store = createStore<OrchestraState>((set, get) => ({
+    connected: true,
     tasks: [],
     activeTaskId: null,
     activeTask: null,
@@ -37,6 +38,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     loading: false,
     error: null,
 
+    setConnected: (connected) => set({ connected }),
     setLanguage: (lang) => set({ language: lang }),
     setTheme: (theme) => set({ theme }),
     navigate: (screen) => set({ currentScreen: screen }),
@@ -173,8 +175,9 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       const state = get();
 
       // Sequence gap check
-      if (state.lastSeq > 0 && event.seq > state.lastSeq + 1) {
-        // Gap detected: resync task and list
+      if (event.seq > state.lastSeq + 1) {
+        // Gap detected: request catch-up and resync state
+        void client.call('events.subscribe', { sinceSeq: state.lastSeq }).catch(() => {});
         void get().fetchTasks();
         if (state.activeTaskId) {
           void get().selectTask(state.activeTaskId);
@@ -224,15 +227,24 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
 
         case 'permission.requested': {
           const payload = event.payload as {
-            requestId: string;
+            requestId?: string;
+            id?: string;
             tool: string;
+            detail?: { command?: string; path?: string; cwd?: string };
             command?: string;
             path?: string;
-            options: Array<{ optionId: string; name: string; kind: 'allow' | 'deny'; duration: string }>;
+            options: Array<{ optionId: string; name: string; kind: string; duration: string }>;
           };
+          const requestId = String(payload.requestId ?? payload.id ?? '');
+          const command = payload.detail?.command ?? payload.command;
+          const path = payload.detail?.path ?? payload.path;
           set({
             pendingPermissionRequest: {
-              ...payload,
+              requestId,
+              tool: payload.tool,
+              command,
+              path,
+              options: payload.options ?? [],
               expiresAt: Date.now() + 120_000,
             },
           });

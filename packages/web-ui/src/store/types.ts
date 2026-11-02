@@ -19,13 +19,14 @@ export type PendingPermission = {
   options: Array<{
     optionId: string;
     name: string;
-    kind: 'allow' | 'deny';
+    kind: string;
     duration: string;
   }>;
   expiresAt?: number;
 };
 
 export type OrchestraState = {
+  connected: boolean;
   tasks: TaskRecord[];
   activeTaskId: string | null;
   activeTask: TaskDetail | null;
@@ -40,6 +41,7 @@ export type OrchestraState = {
   error: string | null;
 
   // Actions
+  setConnected: (connected: boolean) => void;
   setLanguage: (lang: 'en' | 'vi') => void;
   setTheme: (theme: 'light' | 'dark') => void;
   navigate: (screen: ScreenType) => void;

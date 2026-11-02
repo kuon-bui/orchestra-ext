@@ -16,7 +16,7 @@ export function ResultReviewScreen({
   diffs: DiffEntry[];
   onDecide: (decision: ReviewDecision, feedback?: string) => Promise<void>;
   onOpenDiff: (file: DiffEntry) => void;
-  onOpenFile: (path: string) => void;
+  onOpenFile: (path: string, line?: number) => void;
   t: TranslationDict;
 }): React.ReactElement {
   const [feedback, setFeedback] = useState('');
@@ -119,6 +119,43 @@ export function ResultReviewScreen({
                   <p className="text-neutral-400 text-xs pl-2 border-l border-neutral-800">
                     {rev.body.summary}
                   </p>
+                )}
+                {rev?.body.issues && rev.body.issues.length > 0 && (
+                  <div className="space-y-1 pt-1.5 border-t border-neutral-800/60">
+                    {rev.body.issues.map((issue, idx) => (
+                      <div
+                        key={idx}
+                        onClick={() => issue.path && onOpenFile(issue.path, issue.line)}
+                        className={`flex items-start justify-between gap-2 p-1.5 rounded bg-neutral-950 border border-neutral-800/80 ${
+                          issue.path ? 'cursor-pointer hover:border-neutral-700' : ''
+                        }`}
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <Badge
+                              variant={
+                                issue.severity === 'blocker' || issue.severity === 'major'
+                                  ? 'error'
+                                  : 'warning'
+                              }
+                            >
+                              {issue.severity}
+                            </Badge>
+                            <span className="text-neutral-300">{issue.message}</span>
+                          </div>
+                          {issue.suggestion && (
+                            <p className="text-neutral-400 font-mono text-xs">{issue.suggestion}</p>
+                          )}
+                        </div>
+                        {issue.path && (
+                          <span className="font-mono text-xs text-blue-400 shrink-0">
+                            {issue.path}
+                            {issue.line ? `:${issue.line}` : ''}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             );

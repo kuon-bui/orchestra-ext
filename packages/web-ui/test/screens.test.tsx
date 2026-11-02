@@ -123,6 +123,14 @@ describe('Web UI 7 Canonical Screens', () => {
     expect(overlaps[0]?.subtasks).toEqual(['S1', 'S2']);
     expect(overlaps[0]?.file).toBe('src/search.ts');
 
+    // Tests glob pattern overlap
+    const globOverlaps = checkFileScopeOverlap([
+      { key: 'S1', title: 'T1', description: 'd', paths: ['src/api/**'], acceptance: ['a'], dependsOn: [] },
+      { key: 'S2', title: 'T2', description: 'd', paths: ['src/api/auth.ts'], acceptance: ['a'], dependsOn: [] },
+    ]);
+    expect(globOverlaps).toHaveLength(1);
+    expect(globOverlaps[0]?.subtasks).toEqual(['S1', 'S2']);
+
     const html = renderToString(
       <PlanApprovalScreen
         task={sampleTask}

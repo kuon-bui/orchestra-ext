@@ -32,6 +32,28 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
 
   return (
     <div className="flex flex-col h-screen w-full bg-neutral-950 text-neutral-100 overflow-hidden text-xs">
+      {!state.connected && (
+        <div className="w-full bg-amber-950/90 text-amber-300 text-xs px-4 py-1.5 flex items-center justify-between border-b border-amber-800 shrink-0">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
+            <span>
+              {state.language === 'en'
+                ? 'Connecting to Orchestra core...'
+                : 'Đang kết nối lại với Orchestra core...'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void store.getState().fetchTasks();
+            }}
+            className="underline hover:text-amber-100 cursor-pointer"
+          >
+            {state.language === 'en' ? 'Retry' : 'Thử lại'}
+          </button>
+        </div>
+      )}
+
       {/* Header bar */}
       <header className="flex items-center justify-between px-4 py-2 bg-neutral-900 border-b border-neutral-800 shrink-0">
         <div className="flex items-center gap-4">
@@ -142,8 +164,8 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
             onOpenDiff={(diff) => {
               void store.getState().openDiff(diff.path, diff.leftRef, diff.rightRef);
             }}
-            onOpenFile={(path) => {
-              void store.getState().openFile(path);
+            onOpenFile={(path, line) => {
+              void store.getState().openFile(path, line);
             }}
             t={t}
           />
