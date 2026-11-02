@@ -145,8 +145,12 @@ Các điểm R6 đã làm đúng (không cần sửa): newline tách lệnh; đ�
 1. **R5 Task 2 + R6 Important + R7 Review Fixes: đã hoàn tất** trên `main` (`0e98ee4`…`bdfb9bd`).
 2. **Task 24 (Codex via ACP): đã hoàn tất** (`98f94e1`…`dc0671c`). Đã kiểm chứng health check, auth hints, transcript fixtures & UpdateMapper cho cả Codex và Claude; quyết định kiến trúc đã lưu trong `docs/decisions.md`.
 3. **Task 25 (orchestra-mcp): đã hoàn tất.** Đã triển khai `packages/core/src/mcp/` (server MCP, 11 công cụ tương tác theo spec §11, định dạng dữ liệu, xử lý lỗi an toàn chặn `merge`), lệnh `orchestra mcp` qua stdio transport, bộ test tích hợp in-process và tài liệu hướng dẫn cấu hình `docs/usage-mcp.md`.
-4. **Các mục Minor** (§3): **Đã hoàn tất dọn toàn bộ 9 mục nợ kỹ thuật** (`cf0b3c6`, `c5e01ab`, `207314e`).
-5. **Tiếp lộ trình** `handover-p1b.md` hướng tới đóng gói SEA và cổng G1.
+4. **Các mục Minor** (§3): **Đã hoàn tất dọn toàn bộ 9 mục nợ kỹ thuật** (`cf0b3c6`, `c5e01ab`, `207314e`, `b262f45`).
+5. **Đóng gói SEA & Nghiệm thu Cổng G1: đã hoàn tất.**
+   - Đóng gói SEA (`pnpm run build:sea`): Tạo `dist/sea/orchestra-core.exe` (93.4 MB, Node 25 SEA bundle nhúng sẵn migrations và prompts templates), kiểm tra các lệnh con `version`, `--help`, `mcp --help` chạy hoàn hảo.
+   - Cổng G1: Đạt đầy đủ cả 2 hình thức kiểm chứng tự động:
+     - CLI `orchestra run` (Ca 10 e2e): 2 agent mock song song, review-fix, tích hợp verify lệnh, kết thúc `keep_branch` sạch sẽ.
+     - Trợ lý AI chat qua `orchestra-mcp` (Ca 11 e2e): Điều phối trọn vòng đời G1 qua giao thức MCP stdio với các công cụ chuẩn.
 
 ## 5. Quy tắc & lệnh
 
@@ -157,5 +161,6 @@ pnpm typecheck
 pnpm lint
 pnpm test                               # toàn bộ (~4 phút, gồm e2e)
 pnpm --filter @orchestra/e2e test       # riêng e2e
-npx vitest run e2e/core/core.test.ts -t "10 G1"   # riêng ca 10
+npx vitest run e2e/core/core.test.ts -t "G1"     # cả 2 ca G1 (CLI & MCP)
+pnpm run build:sea                      # đóng gói SEA binary
 ```
