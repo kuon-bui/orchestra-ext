@@ -1,0 +1,88 @@
+{
+  "name": "orchestra-vscode",
+  "displayName": "Orchestra",
+  "description": "Multi-agent orchestration in VS Code & Antigravity IDE",
+  "version": "0.1.0",
+  "publisher": "orchestra",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Collaboration",
+    "Programming Languages"
+  ],
+  "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "onView:orchestra.board",
+    "workspaceContains:.orchestra/orchestra.config.json",
+    "onCommand:orchestra.openBoard",
+    "onCommand:orchestra.newTask",
+    "onCommand:orchestra.newTaskFromSelection",
+    "onCommand:orchestra.checkAgents",
+    "onCommand:orchestra.connectChatHosts"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "orchestra",
+          "title": "Orchestra",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "orchestra": [
+        {
+          "type": "webview",
+          "id": "orchestra.board",
+          "name": "Board"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "orchestra.openBoard",
+        "title": "Open Board",
+        "category": "Orchestra"
+      },
+      {
+        "command": "orchestra.newTask",
+        "title": "New Task",
+        "category": "Orchestra"
+      },
+      {
+        "command": "orchestra.newTaskFromSelection",
+        "title": "New Task from Selection",
+        "category": "Orchestra"
+      },
+      {
+        "command": "orchestra.checkAgents",
+        "title": "Check Agents Health",
+        "category": "Orchestra"
+      },
+      {
+        "command": "orchestra.connectChatHosts",
+        "title": "Connect with Chat Assistants",
+        "category": "Orchestra"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.js",
+    "watch": "node esbuild.js --watch"
+  },
+  "dependencies": {
+    "@orchestra/protocol": "workspace:*",
+    "ws": "^8.18.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@types/vscode": "^1.90.0",
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.25.12"
+  }
+}
