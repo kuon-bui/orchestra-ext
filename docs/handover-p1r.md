@@ -144,7 +144,7 @@ Các điểm R6 đã làm đúng (không cần sửa): newline tách lệnh; đ�
 
 1. **R5 Task 2 + R6 Important + R7 Review Fixes: đã hoàn tất** trên `main` (`0e98ee4`…`bdfb9bd`).
 2. **Task 24 (Codex via ACP): đã hoàn tất** (`98f94e1`…`dc0671c`). Đã kiểm chứng health check, auth hints, transcript fixtures & UpdateMapper cho cả Codex và Claude; quyết định kiến trúc đã lưu trong `docs/decisions.md`.
-3. **Task 25 (orchestra-mcp):** Triển khai `packages/core/src/mcp/` subcommand `orchestra-core mcp` qua stdio và 11 công cụ tương tác theo spec §11.
+3. **Task 25 (orchestra-mcp): đã hoàn tất.** Đã triển khai `packages/core/src/mcp/` (server MCP, 11 công cụ tương tác theo spec §11, định dạng dữ liệu, xử lý lỗi an toàn chặn `merge`), lệnh `orchestra mcp` qua stdio transport, bộ test tích hợp in-process và tài liệu hướng dẫn cấu hình `docs/usage-mcp.md`.
 4. **Các mục Minor** (§3): gom nợ kỹ thuật, làm khi chạm file liên quan (mã chết broker, `updateCoreLock` RMW, `clientKind` enum, `reassignSubtask` precondition, log debug e2e, v.v.).
 5. **Tiếp lộ trình** `handover-p1b.md` hướng tới đóng gói SEA và cổng G1.
 
