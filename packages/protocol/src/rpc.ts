@@ -156,6 +156,7 @@ export type RpcMethods = {
       clientVersion: string;
       protocolVersion: number;
       workspaceRoot: string;
+      clientKind?: 'cli' | 'ide' | 'probe';
     };
     result: { coreVersion: string; protocolVersion: number; capabilities: string[] };
   };

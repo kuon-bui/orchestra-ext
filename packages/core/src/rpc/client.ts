@@ -8,6 +8,7 @@ import { readCoreLock } from './lock.ts';
 export type ConnectOrSpawnOptions = {
   clientName?: string;
   clientVersion?: string;
+  clientKind?: 'cli' | 'ide' | 'probe';
   timeoutMs?: number;
   spawnAllowed?: boolean;
   spawnCommand?: { command: string; args: string[] };
@@ -118,6 +119,7 @@ function tryConnect(
   repoPath: string,
   clientName: string,
   clientVersion: string,
+  clientKind?: 'cli' | 'ide' | 'probe',
 ): Promise<RpcClient> {
   return new Promise((resolve, reject) => {
     let ws: WebSocket;
@@ -149,6 +151,7 @@ function tryConnect(
           token,
           clientName,
           clientVersion,
+          clientKind,
           protocolVersion: PROTOCOL_VERSION,
           workspaceRoot: repoPath,
         });
@@ -191,7 +194,14 @@ export async function connectOrSpawn(
   }
   if (lock && lock.port > 0) {
     try {
-      return await tryConnect(lock.port, lock.token, repoPath, clientName, clientVersion);
+      return await tryConnect(
+        lock.port,
+        lock.token,
+        repoPath,
+        clientName,
+        clientVersion,
+        options.clientKind,
+      );
     } catch {
       // Lock exists but not reachable; maybe stale or restarting
     }
@@ -228,6 +238,7 @@ export async function connectOrSpawn(
           repoPath,
           clientName,
           clientVersion,
+          options.clientKind,
         );
       } catch {
         // Continue polling until fully up
