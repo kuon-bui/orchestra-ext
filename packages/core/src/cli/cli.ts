@@ -1,4 +1,5 @@
 import { CORE_VERSION, PROTOCOL_VERSION } from '../index.ts';
+import { runMcp } from '../mcp/cli.ts';
 import { runServe } from '../rpc/serve.ts';
 import { runAgents } from './agents.ts';
 import { runCancel } from './cancel.ts';
@@ -17,6 +18,7 @@ Commands:
   decide     Apply a final review decision
   cancel     Cancel a task
   agents     List agents and health
+  mcp        Start the stdio Model Context Protocol (MCP) server
   run-once   Run one agent turn in a fresh worktree and commit the result
   serve      Start the background core server for a repository
   trust      Approve or list trusted repo agents
@@ -39,6 +41,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       return runCancel(rest, io);
     case 'agents':
       return runAgents(rest, io);
+    case 'mcp':
+      return runMcp(rest, io);
     case 'run-once':
       return runOnce(rest, io);
     case 'serve':
