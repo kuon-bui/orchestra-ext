@@ -190,3 +190,4 @@ export const translations = {
 } as const;
 
 export type TranslationKey = keyof typeof translations.en;
+export type TranslationDict = { [K in TranslationKey]: string };

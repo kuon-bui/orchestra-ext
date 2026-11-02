@@ -1,0 +1,165 @@
+import React, { useState } from 'react';
+import type { PlanSubtaskV1, PlanV1, TaskRecord } from '@orchestra/protocol';
+import { Badge } from '../components/Badge.tsx';
+import { Button } from '../components/Button.tsx';
+import type { TranslationDict } from '../store/i18n.ts';
+
+export type FileOverlap = {
+  file: string;
+  subtasks: string[];
+};
+
+export function checkFileScopeOverlap(subtasks: PlanSubtaskV1[]): FileOverlap[] {
+  const fileToSubtasks = new Map<string, Set<string>>();
+
+  for (const s of subtasks) {
+    const paths = s.paths ?? [];
+    for (const p of paths) {
+      if (!fileToSubtasks.has(p)) {
+        fileToSubtasks.set(p, new Set());
+      }
+      fileToSubtasks.get(p)!.add(s.key);
+    }
+  }
+
+  const overlaps: FileOverlap[] = [];
+  for (const [file, keys] of fileToSubtasks.entries()) {
+    if (keys.size > 1) {
+      overlaps.push({
+        file,
+        subtasks: Array.from(keys).sort(),
+      });
+    }
+  }
+
+  return overlaps;
+}
+
+export function PlanApprovalScreen({
+  task,
+  plan,
+  version,
+  onApprove,
+  onEdit,
+  t,
+}: {
+  task: TaskRecord;
+  plan: PlanV1;
+  version: number;
+  onApprove: () => Promise<void>;
+  onEdit: () => void;
+  t: TranslationDict;
+}): React.ReactElement {
+  const [approving, setApproving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const overlaps = checkFileScopeOverlap(plan.subtasks);
+
+  const handleApprove = async () => {
+    setApproving(true);
+    setErr(null);
+    try {
+      await onApprove();
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setApproving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between pb-3 border-b border-neutral-800">
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-lg font-semibold text-neutral-100">{t.plan}</h2>
+            <Badge variant="info">v{version}</Badge>
+          </div>
+          <p className="text-xs text-neutral-400 mt-0.5">Task: {task.title}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={onEdit} disabled={approving}>
+            {t.editPlanBtn}
+          </Button>
+          <Button variant="primary" onClick={handleApprove} disabled={approving}>
+            {approving ? t.loading : t.approvePlanBtn}
+          </Button>
+        </div>
+      </div>
+
+      {err && (
+        <div className="p-3 text-xs bg-rose-950/60 border border-rose-800 text-rose-300 rounded">
+          {err}
+        </div>
+      )}
+
+      {overlaps.length > 0 && (
+        <div className="p-4 bg-amber-950/40 border border-amber-800 rounded-lg space-y-2">
+          <div className="flex items-center gap-2 text-amber-300 text-xs font-semibold">
+            <span>⚠️</span>
+            <span>{t.overlapWarning}</span>
+          </div>
+          <p className="text-xs text-amber-200/80">{t.overlapDesc}</p>
+          <div className="space-y-1">
+            {overlaps.map((o) => (
+              <div key={o.file} className="text-xs text-amber-300 font-mono flex items-center gap-2">
+                <span className="font-bold">[{o.subtasks.join(', ')}]</span>
+                <span>{o.file}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {plan.summary && (
+        <div className="p-3 bg-neutral-900 border border-neutral-800 rounded-md">
+          <h4 className="text-xs font-semibold text-neutral-300 mb-1">{t.planGoal}</h4>
+          <p className="text-xs text-neutral-200">{plan.summary}</p>
+        </div>
+      )}
+
+      <div className="border border-neutral-800 rounded-lg overflow-hidden bg-neutral-900">
+        <table className="w-full text-left text-xs border-collapse">
+          <thead>
+            <tr className="bg-neutral-800/60 border-b border-neutral-800 text-neutral-300">
+              <th className="p-3 font-medium w-16">{t.subtaskKey}</th>
+              <th className="p-3 font-medium">{t.subtaskTitle}</th>
+              <th className="p-3 font-medium">{t.subtaskPaths}</th>
+              <th className="p-3 font-medium w-28">{t.subtaskDeps}</th>
+              <th className="p-3 font-medium w-32">{t.subtaskAgent}</th>
+              <th className="p-3 font-medium">{t.subtaskCriteria}</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-neutral-800 text-neutral-200">
+            {plan.subtasks.map((s) => (
+              <tr key={s.key} className="hover:bg-neutral-800/30">
+                <td className="p-3 font-mono font-bold text-blue-400">{s.key}</td>
+                <td className="p-3">
+                  <div className="font-medium text-neutral-100">{s.title}</div>
+                  {s.description && (
+                    <div className="text-neutral-400 text-xs mt-0.5">{s.description}</div>
+                  )}
+                </td>
+                <td className="p-3 font-mono text-neutral-300">
+                  {s.paths?.join(', ') || t.none}
+                </td>
+                <td className="p-3 font-mono text-neutral-400">
+                  {s.dependsOn?.join(', ') || t.none}
+                </td>
+                <td className="p-3 text-neutral-300">
+                  {s.preferredAgent ? (
+                    <Badge variant="default">{s.preferredAgent}</Badge>
+                  ) : (
+                    t.none
+                  )}
+                </td>
+                <td className="p-3 text-neutral-300">
+                  {s.acceptance?.join('; ') || t.none}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

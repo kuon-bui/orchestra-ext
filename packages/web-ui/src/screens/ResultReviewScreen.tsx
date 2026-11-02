@@ -1,0 +1,176 @@
+import React, { useState } from 'react';
+import type { DiffEntry, ReviewDecision, TaskDetail } from '@orchestra/protocol';
+import { Badge } from '../components/Badge.tsx';
+import { Button } from '../components/Button.tsx';
+import type { TranslationDict } from '../store/i18n.ts';
+
+export function ResultReviewScreen({
+  detail,
+  diffs,
+  onDecide,
+  onOpenDiff,
+  onOpenFile,
+  t,
+}: {
+  detail: TaskDetail;
+  diffs: DiffEntry[];
+  onDecide: (decision: ReviewDecision, feedback?: string) => Promise<void>;
+  onOpenDiff: (file: DiffEntry) => void;
+  onOpenFile: (path: string) => void;
+  t: TranslationDict;
+}): React.ReactElement {
+  const [feedback, setFeedback] = useState('');
+  const [deciding, setDeciding] = useState(false);
+  const [showFeedbackInput, setShowFeedbackInput] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const { task, subtasks, reviews } = detail;
+
+  const handleDecision = async (decision: ReviewDecision) => {
+    if (decision === 'request_changes' && !showFeedbackInput) {
+      setShowFeedbackInput(true);
+      return;
+    }
+
+    setDeciding(true);
+    setErr(null);
+    try {
+      await onDecide(decision, feedback.trim() || undefined);
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setDeciding(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6 text-sm">
+      <div className="flex items-center justify-between pb-3 border-b border-neutral-800">
+        <div>
+          <h2 className="text-lg font-semibold text-neutral-100">{t.resultTitle}</h2>
+          <p className="text-xs text-neutral-400">
+            {task.title} (<span className="font-mono">{task.integrationBranch}</span>)
+          </p>
+        </div>
+        <Badge variant={task.state === 'awaiting_user_review' ? 'info' : 'default'}>
+          {task.state}
+        </Badge>
+      </div>
+
+      {err && (
+        <div className="p-3 text-xs bg-rose-950/60 border border-rose-800 text-rose-300 rounded">
+          {err}
+        </div>
+      )}
+
+      {/* Changed Files */}
+      <div className="space-y-2">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
+          {t.changedFiles} ({diffs.length})
+        </h3>
+        {diffs.length === 0 ? (
+          <p className="text-xs text-neutral-500 italic">No files changed</p>
+        ) : (
+          <div className="border border-neutral-800 rounded-lg overflow-hidden divide-y divide-neutral-800 bg-neutral-900 text-xs">
+            {diffs.map((d) => (
+              <div key={d.path} className="flex items-center justify-between p-2.5 hover:bg-neutral-800/40">
+                <div className="flex items-center gap-2 font-mono">
+                  <Badge variant={d.status === 'added' ? 'success' : d.status === 'deleted' ? 'error' : 'warning'}>
+                    {d.status}
+                  </Badge>
+                  <span className="text-neutral-200">{d.path}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => onOpenFile(d.path)}>
+                    {t.openFile}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => onOpenDiff(d)}>
+                    {t.viewDiff}
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Subtasks and Reviews */}
+      <div className="space-y-2">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
+          {t.subtasks} &amp; {t.reviews}
+        </h3>
+        <div className="grid gap-2">
+          {subtasks.map((s) => {
+            const rev = reviews.filter((r) => r.subtaskId === s.id).at(-1);
+            return (
+              <div key={s.id} className="p-3 bg-neutral-900 border border-neutral-800 rounded-lg space-y-1.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-blue-400">{s.key}</span>
+                    <span className="font-medium text-neutral-200">{s.title}</span>
+                    <Badge variant={s.state === 'merged' ? 'merged' : 'default'}>{s.state}</Badge>
+                  </div>
+                  {rev && (
+                    <Badge variant={rev.verdict === 'approve' ? 'success' : 'error'}>
+                      review: {rev.verdict}
+                    </Badge>
+                  )}
+                </div>
+                {rev?.body.summary && (
+                  <p className="text-neutral-400 text-xs pl-2 border-l border-neutral-800">
+                    {rev.body.summary}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Decision Actions */}
+      <div className="p-4 bg-neutral-900 border border-neutral-800 rounded-lg space-y-4">
+        {showFeedbackInput && (
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-neutral-200">
+              {t.decisionRequestChanges} - Feedback:
+            </label>
+            <textarea
+              rows={3}
+              value={feedback}
+              onChange={(e) => setFeedback(e.target.value)}
+              placeholder={t.feedbackPlaceholder}
+              className="w-full px-3 py-2 bg-neutral-950 border border-neutral-800 rounded text-neutral-100 text-xs focus:outline-none focus:border-blue-500 font-mono"
+            />
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-3 pt-2 border-t border-neutral-800/80">
+          <Button
+            variant="danger"
+            disabled={deciding}
+            onClick={() => handleDecision('reject')}
+          >
+            {t.decisionReject}
+          </Button>
+
+          <div className="flex items-center gap-3">
+            <Button
+              variant="outline"
+              disabled={deciding}
+              onClick={() => handleDecision('request_changes')}
+            >
+              {t.decisionRequestChanges}
+            </Button>
+            {/* Primary button is keep_branch per spec! */}
+            <Button
+              variant="primary"
+              disabled={deciding}
+              onClick={() => handleDecision('keep_branch')}
+            >
+              {deciding ? t.loading : t.decisionKeepBranch}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

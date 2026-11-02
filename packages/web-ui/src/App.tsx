@@ -1,0 +1,179 @@
+import React, { useEffect } from 'react';
+import { useStore } from 'zustand';
+import type { ScreenType } from './store/types.ts';
+import type { OrchestraStoreInstance } from './store/orchestra-store.ts';
+import { translations } from './store/i18n.ts';
+import { TaskBoardScreen } from './screens/TaskBoardScreen.tsx';
+import { TaskCreateScreen } from './screens/TaskCreateScreen.tsx';
+import { PlanApprovalScreen } from './screens/PlanApprovalScreen.tsx';
+import { ActivityFeedScreen } from './screens/ActivityFeedScreen.tsx';
+import { PermissionScreen } from './screens/PermissionScreen.tsx';
+import { ResultReviewScreen } from './screens/ResultReviewScreen.tsx';
+import { AgentsScreen } from './screens/AgentsScreen.tsx';
+import { Modal } from './components/Modal.tsx';
+
+export function App({ store }: { store: OrchestraStoreInstance }): React.ReactElement {
+  const state = useStore(store);
+  const t = translations[state.language];
+
+  useEffect(() => {
+    void store.getState().fetchTasks();
+    void store.getState().fetchAgents();
+  }, [store]);
+
+  const navItems: Array<{ id: ScreenType; label: string }> = [
+    { id: 'board', label: t.board },
+    { id: 'create', label: t.createTask },
+    { id: 'plan', label: t.plan },
+    { id: 'activity', label: t.activity },
+    { id: 'result', label: t.result },
+    { id: 'agents', label: t.agents },
+  ];
+
+  return (
+    <div className="flex flex-col h-screen w-full bg-neutral-950 text-neutral-100 overflow-hidden text-xs">
+      {/* Header bar */}
+      <header className="flex items-center justify-between px-4 py-2 bg-neutral-900 border-b border-neutral-800 shrink-0">
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 font-bold text-sm text-neutral-100">
+            <span className="w-2.5 h-2.5 rounded-full bg-blue-500 shadow-sm" />
+            <span>Orchestra</span>
+          </div>
+
+          <nav className="flex items-center gap-1">
+            {navItems.map((item) => {
+              const isActive = state.currentScreen === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => store.getState().navigate(item.id)}
+                  className={`px-3 py-1 rounded transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-neutral-800 text-neutral-100 font-semibold'
+                      : 'text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800/40'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="flex items-center gap-3">
+          {state.activeTask && (
+            <div className="flex items-center gap-1.5 font-mono text-neutral-400">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <span>{state.activeTask.task.title}</span>
+            </div>
+          )}
+
+          {/* Language toggle */}
+          <button
+            type="button"
+            onClick={() => store.getState().setLanguage(state.language === 'en' ? 'vi' : 'en')}
+            className="px-2 py-0.5 rounded border border-neutral-800 text-neutral-400 hover:text-neutral-200 hover:border-neutral-700 font-mono text-xs cursor-pointer"
+          >
+            {state.language.toUpperCase()}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <main className="flex-1 overflow-y-auto p-4 max-w-6xl w-full mx-auto">
+        {state.currentScreen === 'board' && (
+          <TaskBoardScreen
+            tasks={state.tasks}
+            activeTaskId={state.activeTaskId}
+            onSelectTask={(id) => {
+              void store.getState().selectTask(id);
+              store.getState().navigate('activity');
+            }}
+            onNewTask={() => store.getState().navigate('create')}
+            t={t}
+          />
+        )}
+
+        {state.currentScreen === 'create' && (
+          <TaskCreateScreen
+            onSubmit={async (input) => {
+              await store.getState().createTask(input);
+            }}
+            onCancel={() => store.getState().navigate('board')}
+            agents={state.agents}
+            t={t}
+          />
+        )}
+
+        {state.currentScreen === 'plan' && state.activeTask && (
+          <PlanApprovalScreen
+            task={state.activeTask.task}
+            plan={
+              state.activeTask.plans.length > 0
+                ? state.activeTask.plans[state.activeTask.plans.length - 1]!.body
+                : { summary: 'No plan yet', subtasks: [] }
+            }
+            version={
+              state.activeTask.plans.length > 0
+                ? state.activeTask.plans[state.activeTask.plans.length - 1]!.version
+                : 1
+            }
+            onApprove={async () => {
+              const version = state.activeTask?.plans.at(-1)?.version ?? 1;
+              await store.getState().approvePlan(state.activeTask!.task.id, version);
+            }}
+            onEdit={() => {}}
+            t={t}
+          />
+        )}
+
+        {state.currentScreen === 'activity' && (
+          <ActivityFeedScreen runs={state.activeTask?.runs ?? []} t={t} />
+        )}
+
+        {state.currentScreen === 'result' && state.activeTask && (
+          <ResultReviewScreen
+            detail={state.activeTask}
+            diffs={state.diffs}
+            onDecide={async (decision, feedback) => {
+              await store.getState().decideReview(state.activeTask!.task.id, decision, feedback);
+            }}
+            onOpenDiff={(diff) => {
+              void store.getState().openDiff(diff.path, diff.leftRef, diff.rightRef);
+            }}
+            onOpenFile={(path) => {
+              void store.getState().openFile(path);
+            }}
+            t={t}
+          />
+        )}
+
+        {state.currentScreen === 'agents' && (
+          <AgentsScreen
+            agents={state.agents}
+            onRefresh={() => store.getState().fetchAgents()}
+            t={t}
+          />
+        )}
+      </main>
+
+      {/* Blocking Permission Modal */}
+      <Modal
+        title={t.permissionTitle}
+        isOpen={state.pendingPermissionRequest !== null}
+        onClose={() => {}}
+      >
+        {state.pendingPermissionRequest && (
+          <PermissionScreen
+            request={state.pendingPermissionRequest}
+            onRespond={async (reqId, optId) => {
+              await store.getState().respondPermission(reqId, optId);
+            }}
+            t={t}
+          />
+        )}
+      </Modal>
+    </div>
+  );
+}
