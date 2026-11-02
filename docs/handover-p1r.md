@@ -68,28 +68,28 @@ Phân loại: **Important** = nên sửa trước G1; **Minor** = có thể dồ
    - Hệ quả: không bị **auto-allow** (vì `hasShellSyntax` hoặc không khớp allow list) nhưng deny cứng bị hạ xuống **hỏi người dùng**.
    - Hướng sửa: sau `unwrapSubshell` luôn đệ quy khi exe thay đổi; tách thêm `\n`; với `$(`/backtick → deny hoặc tách nội dung; bổ sung danh sách wrapper.
 2. **[Important] Broker dùng config chưa validate.** `loadConfig` vẫn trả `merged` khi `validateConfig` lỗi (chỉ ghi `errors`, `config/load.ts:129-150`), và không nơi nào chặn theo `errors`. Từ khi R1 nối `getRules()`, giá trị sai kiểu (vd. `denyCommands: "git push"`) sẽ làm `explain` ném `TypeError`; `defaultMode` không hợp lệ âm thầm thành `ask`. Hướng sửa: nếu phần `permissions` không hợp lệ → fail-closed về `DEFAULT_CONFIG.permissions` và log lỗi.
-3. **[Minor]** Nhánh `terminal` trong `explain` tính lại `isAlwaysAllowed` dù đã return ở trên (`permission-broker.ts:146-147`) — mã chết.
+3. **[Minor - Đã sửa ở cf0b3c6]** Nhánh `terminal` trong `explain` tính lại `isAlwaysAllowed` dù đã return ở trên (`permission-broker.ts:146-147`) — mã chết. Đã gỡ bỏ tính toán thừa.
 
 ### 3.2. R2 — Lock & RPC
 
 1. **[Important] Thay lock stale chưa loại trừ lẫn nhau.** `rename` chỉ đảm bảo nội dung nguyên tử; hai core cùng thấy lock stale sẽ cùng `rename` và cùng tiếp tục (`lock.ts:195-212`). Hướng sửa: sau `rename` đọc lại và so token, thua thì thoát; hoặc dùng file mutex tạo bằng `wx`.
 2. **[Important] `serve --port N` mở lại race C3.** Lock ghi `port: N` trước khi server bind; core thứ hai probe N không phản hồi (core đầu đang recovery) → coi là stale và chiếm lock. Chỉ trường hợp `port 0` mới được chờ. Hướng sửa: luôn ghi `port: 0` (hoặc trường `state: 'starting'`) cho tới khi bind xong.
-3. **[Minor]** `updateCoreLock` read-modify-write không kiểm tra owner; file `core.lock.tmp.*` mồ côi nếu crash giữa chừng.
-4. **[Minor]** `clientKind` lấy từ params không validate theo enum (`server.ts`), giá trị lạ bị ép kiểu.
+3. **[Minor - Đã sửa ở cf0b3c6]** `updateCoreLock` read-modify-write không kiểm tra owner; file `core.lock.tmp.*` mồ côi nếu crash giữa chừng. Đã thêm hàm `cleanOrphanTmpLocks` tự động dọn tmp lock mồ côi (PID đã chết hoặc quá hạn) khi acquire/release lock.
+4. **[Minor - Đã sửa ở cf0b3c6]** `clientKind` lấy từ params không validate theo enum (`server.ts`), giá trị lạ bị ép kiểu. Đã kiểm tra chặt theo `'cli' | 'ide' | 'probe'`.
 
 ### 3.3. R3 — Engine & Recovery
 
 1. **[Important] I4 chưa làm.** `recovery.ts` vẫn `isAlive(pid)` → `killTree(pid)` không kiểm tra command line / thời điểm khởi tạo. Plan R3 Task 1 có ghi I4 trong tiêu đề nhưng không có bước thực hiện.
 2. **[Important] I5 mới làm một phần.** Recovery vẫn ghi DB trực tiếp: `store.runs.update` và `store.subtasks.update(..., { state: 'ready' })` (không qua `TaskService`, không có `subtask.state_changed`). Ngoài ra khi `cleanWorktreeToCommit` lỗi (fail-closed), subtask vẫn được đặt `ready` → sẽ chạy lại trên worktree bẩn. Nên chuyển sang `blocked` khi clean lỗi.
-3. **[Minor]** `reassignSubtask` với subtask không `blocked` (kể cả `in_progress`, `merged`) âm thầm đổi `assignedAgent`, không có tiền điều kiện.
-4. **[Minor]** `skipSubtask` khi task `paused` vẫn gọi `tick()` + `integrate()`; cần xác nhận integrator từ chối sạch ở trạng thái `paused`.
-5. **[Minor]** `run.ended` trong recovery dùng `Date.now()` thay vì clock; recovery dọn nhánh plan với prefix cứng `orchestra/` (có từ trước).
+3. **[Minor - Đã sửa ở c5e01ab]** `reassignSubtask` với subtask không `blocked` (kể cả `in_progress`, `merged`) âm thầm đổi `assignedAgent`, không có tiền điều kiện. Đã chặn các trạng thái `in_progress`, `in_review`, `merged`, `skipped` với lỗi `InvalidState`.
+4. **[Minor - Đã sửa ở c5e01ab]** `skipSubtask` khi task `paused` vẫn gọi `tick()` + `integrate()`. Đã kiểm tra `task.state !== 'paused'` trước khi gọi `tick()` và `integrate()`.
+5. **[Minor - Đã sửa ở c5e01ab]** `run.ended` trong recovery dùng `Date.now()` thay vì clock; recovery dọn nhánh plan với prefix cứng `orchestra/` (có từ trước). Đã hỗ trợ truyền `clock` và `branchPrefix` vào `RecoveryOptions`.
 
 ### 3.4. R4 — CLI
 
-1. **[Minor] Prompt bị abort được hiểu là "mặc định".** `promptLine` trả `''` khi abort → `approvePlanFlow` coi là `y` và gọi `plan.approve`; `decideReviewFlow` coi là `keep_branch` và gọi `review.decide` sau khi task đã kết thúc → lỗi RPC thừa trên stderr ("plan flow failed"). Cần kiểm tra `signal.aborted` ngay sau `promptLine`.
-2. **[Minor] Non-TTY ở step mode phát hiện muộn.** CLI chỉ huỷ task khi tới bước duyệt plan — planner đã tốn token. Nên kiểm tra `!stdin.isTTY && !yes && mode !== 'auto'` trước `task.create`.
-3. **[Minor]** `connectOrSpawn` chỉ chờ `port: 0` 3 giây; nếu recovery lâu hơn, client spawn thêm một core (core này thoát mã 3) rồi poll tới timeout 10s.
+1. **[Minor - Đã sửa ở 207314e]** Prompt bị abort được hiểu là "mặc định". `promptLine` trả `''` khi abort → `approvePlanFlow` coi là `y` và gọi `plan.approve`; `decideReviewFlow` coi là `keep_branch` và gọi `review.decide` sau khi task đã kết thúc. Đã kiểm tra `signal?.aborted` ngay sau mọi lời gọi `promptLine`.
+2. **[Minor - Đã sửa ở 207314e]** Non-TTY ở step mode phát hiện muộn. CLI chỉ huỷ task khi tới bước duyệt plan — planner đã tốn token. Đã kiểm tra `!stdin.isTTY && !yes && mode !== 'auto'` trước `task.create` và thoát ngay với mã 2.
+3. **[Minor - Đã sửa ở 207314e]** `connectOrSpawn` chỉ chờ `port: 0` 3 giây; nếu recovery lâu hơn, client spawn thêm một core. Đã nâng thời gian chờ port 0 lên tới `Math.min(timeoutMs, 10_000)`.
 
 ### 3.5. Harness E2E
 
@@ -145,7 +145,7 @@ Các điểm R6 đã làm đúng (không cần sửa): newline tách lệnh; đ�
 1. **R5 Task 2 + R6 Important + R7 Review Fixes: đã hoàn tất** trên `main` (`0e98ee4`…`bdfb9bd`).
 2. **Task 24 (Codex via ACP): đã hoàn tất** (`98f94e1`…`dc0671c`). Đã kiểm chứng health check, auth hints, transcript fixtures & UpdateMapper cho cả Codex và Claude; quyết định kiến trúc đã lưu trong `docs/decisions.md`.
 3. **Task 25 (orchestra-mcp): đã hoàn tất.** Đã triển khai `packages/core/src/mcp/` (server MCP, 11 công cụ tương tác theo spec §11, định dạng dữ liệu, xử lý lỗi an toàn chặn `merge`), lệnh `orchestra mcp` qua stdio transport, bộ test tích hợp in-process và tài liệu hướng dẫn cấu hình `docs/usage-mcp.md`.
-4. **Các mục Minor** (§3): gom nợ kỹ thuật, làm khi chạm file liên quan (mã chết broker, `updateCoreLock` RMW, `clientKind` enum, `reassignSubtask` precondition, log debug e2e, v.v.).
+4. **Các mục Minor** (§3): **Đã hoàn tất dọn toàn bộ 9 mục nợ kỹ thuật** (`cf0b3c6`, `c5e01ab`, `207314e`).
 5. **Tiếp lộ trình** `handover-p1b.md` hướng tới đóng gói SEA và cổng G1.
 
 ## 5. Quy tắc & lệnh
