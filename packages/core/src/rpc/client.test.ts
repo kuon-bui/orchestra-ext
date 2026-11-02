@@ -141,6 +141,38 @@ describe('RpcClient', () => {
     });
   });
 
+  it('connectOrSpawn waits for starting lock with port 0 to bind port', async () => {
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      logger: createTestLogger(),
+    });
+
+    await acquireCoreLock(repo.path, {
+      port: 0,
+      token: TEST_TOKEN,
+      pid: process.pid,
+      coreVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+    });
+
+    setTimeout(() => {
+      updateCoreLock(repo.path, { port: server!.port });
+    }, 150);
+
+    client = await connectOrSpawn(repo.path, {
+      clientName: 'test-client',
+      clientVersion: '1.0.0',
+      spawnAllowed: false,
+      timeoutMs: 5000,
+    });
+
+    expect(client).toBeDefined();
+  });
+
   it('two connectOrSpawn calls in parallel end with one core server', async () => {
     const mainPath = path.resolve(__dirname, '../cli/main.ts');
     const spawnOpts = {

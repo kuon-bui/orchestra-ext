@@ -182,10 +182,11 @@ export async function connectOrSpawn(
   let lock = readCoreLock(repoPath);
   if (lock && lock.port === 0) {
     const pollStart = Date.now();
-    while (Date.now() - pollStart < 3000) {
+    const waitStartingMs = Math.min(timeoutMs, 10_000);
+    while (Date.now() - pollStart < waitStartingMs) {
       await sleep(50);
       lock = readCoreLock(repoPath);
-      if (lock && lock.port > 0) break;
+      if (!lock || lock.port > 0) break;
     }
   }
   if (lock && lock.port > 0) {

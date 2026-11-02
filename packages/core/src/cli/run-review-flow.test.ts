@@ -78,7 +78,7 @@ vi.mock('../rpc/client.ts', () => ({
   connectOrSpawn: (...args: unknown[]) => connectOrSpawn(...args),
 }));
 
-const { runRun } = await import('./run.ts');
+const { runRun, approvePlanFlow, decideReviewFlow } = await import('./run.ts');
 
 afterEach(() => {
   connectOrSpawn.mockReset();
@@ -250,5 +250,54 @@ describe('runRun review flow', () => {
 
     const code = await runPromise;
     expect(code).toBe(1);
+  });
+
+  it('fails fast on non-TTY in step mode before task.create', async () => {
+    const client = mockClient({});
+    connectOrSpawn.mockResolvedValue(client);
+
+    const io = makeIo();
+    const stderrChunks: string[] = [];
+    io.stderr.on('data', (d) => stderrChunks.push(String(d)));
+
+    const code = await runRun(['desc', '--repo', process.cwd(), '--mode', 'step'], io);
+    expect(code).toBe(2);
+    expect(stderrChunks.join('')).toContain('stdin is not a terminal; cannot prompt for plan approval');
+    expect(client.getCalls().some((c) => c.method === 'task.create')).toBe(false);
+  });
+
+  it('approvePlanFlow exits immediately without approving when aborted', async () => {
+    const client = mockClient({ createState: 'awaiting_plan_approval' });
+    const io = makeIo();
+    (io.stdin as { isTTY?: boolean }).isTTY = true;
+    const controller = new AbortController();
+    controller.abort();
+
+    await approvePlanFlow(
+      client as unknown as Parameters<typeof approvePlanFlow>[0],
+      'task-1',
+      io,
+      false,
+      'step',
+      controller.signal,
+    );
+    expect(client.getCalls().some((c) => c.method === 'plan.approve')).toBe(false);
+  });
+
+  it('decideReviewFlow exits immediately without deciding when aborted', async () => {
+    const client = mockClient({ createState: 'awaiting_user_review' });
+    const io = makeIo();
+    (io.stdin as { isTTY?: boolean }).isTTY = true;
+    const controller = new AbortController();
+    controller.abort();
+
+    await decideReviewFlow(
+      client as unknown as Parameters<typeof decideReviewFlow>[0],
+      'task-1',
+      io,
+      false,
+      controller.signal,
+    );
+    expect(client.getCalls().some((c) => c.method === 'review.decide')).toBe(false);
   });
 });

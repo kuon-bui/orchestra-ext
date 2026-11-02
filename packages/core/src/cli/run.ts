@@ -117,7 +117,7 @@ async function editPlanJson(planBody: unknown): Promise<unknown | undefined> {
   }
 }
 
-async function approvePlanFlow(
+export async function approvePlanFlow(
   client: RpcClient,
   taskId: string,
   io: CliIo,
@@ -155,6 +155,7 @@ async function approvePlanFlow(
     )
       .trim()
       .toLowerCase();
+    if (signal?.aborted) return;
     if (answer === 'n' || answer === 'no') {
       await client.call('task.cancel', { taskId });
       return;
@@ -181,7 +182,7 @@ async function approvePlanFlow(
   }
 }
 
-async function decideReviewFlow(
+export async function decideReviewFlow(
   client: RpcClient,
   taskId: string,
   io: CliIo,
@@ -211,6 +212,7 @@ async function decideReviewFlow(
         )
           .trim()
           .toLowerCase();
+        if (signal?.aborted) return;
         if (!raw) {
           decision = 'keep_branch';
           break;
@@ -237,6 +239,7 @@ async function decideReviewFlow(
           signal,
         )
       ).trim();
+      if (signal?.aborted) return;
     }
   }
   await client.call('review.decide', { taskId, decision, feedback });
@@ -360,6 +363,13 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
   });
 
   try {
+    if (!io.stdin.isTTY && !args.yes && args.mode !== 'auto') {
+      io.stderr.write(
+        'orchestra run: stdin is not a terminal; cannot prompt for plan approval (use --yes or --mode auto)\n',
+      );
+      return 2;
+    }
+
     const { taskId } = await client.call('task.create', {
       title: args.title,
       description: args.description,
