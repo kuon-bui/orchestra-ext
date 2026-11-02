@@ -151,6 +151,9 @@ Các điểm R6 đã làm đúng (không cần sửa): newline tách lệnh; đ�
    - Cổng G1: Đạt đầy đủ cả 2 hình thức kiểm chứng tự động:
      - CLI `orchestra run` (Ca 10 e2e): 2 agent mock song song, review-fix, tích hợp verify lệnh, kết thúc `keep_branch` sạch sẽ.
      - Trợ lý AI chat qua `orchestra-mcp` (Ca 11 e2e): Điều phối trọn vòng đời G1 qua giao thức MCP stdio với các công cụ chuẩn.
+6. **P2 Giao diện IDE (VS Code & Web UI dùng chung): đã hoàn tất.**
+   - `packages/web-ui` (P2.1): Web UI dùng chung với `HostBridge` (`createVsCodeBridge`, `createIntelliJBridge`, `createMockBridge`), Zustand state store, 7 màn hình chuẩn theo spec §10, i18n Anh-Việt, và bản đóng gói static HTML/JS/CSS (`pnpm run build:web`).
+   - `packages/vscode` (P2.2): Extension VS Code & Antigravity IDE (`orchestra-vscode`), Activity Bar webview (`orchestra.board`), `orchestra-git:` virtual diff provider, status bar indicator, lệnh `orchestra.connectChatHosts` cài đặt CLI shim và cấu hình MCP, cùng Copilot chat participant `@orchestra` (tự thích ứng an toàn khi không có Chat API). Bundle extension bằng esbuild (`pnpm run build:vscode`).
 
 ## 5. Quy tắc & lệnh
 
@@ -163,4 +166,7 @@ pnpm test                               # toàn bộ (~4 phút, gồm e2e)
 pnpm --filter @orchestra/e2e test       # riêng e2e
 npx vitest run e2e/core/core.test.ts -t "G1"     # cả 2 ca G1 (CLI & MCP)
 pnpm run build:sea                      # đóng gói SEA binary
+pnpm run build:web                      # đóng gói Web UI
+pnpm run build:vscode                   # đóng gói VS Code extension
+```
 ```
