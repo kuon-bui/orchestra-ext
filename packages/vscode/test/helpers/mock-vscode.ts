@@ -167,9 +167,20 @@ export function createMockVscode() {
           isVisible: () => visible,
         };
       },
+      registerWebviewViewProvider: (viewId: string, provider: unknown, options?: unknown) => {
+        void viewId;
+        void provider;
+        void options;
+        return new MockDisposable(() => {});
+      },
       getMessages: () => messages,
     },
     workspace: {
+      registerTextDocumentContentProvider: (scheme: string, provider: unknown) => {
+        void scheme;
+        void provider;
+        return new MockDisposable(() => {});
+      },
       workspaceFolders: [
         {
           uri: MockUri.file(process.cwd()),

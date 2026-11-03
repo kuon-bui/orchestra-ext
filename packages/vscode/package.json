@@ -69,6 +69,20 @@
         "title": "Connect with Chat Assistants",
         "category": "Orchestra"
       }
+    ],
+    "chatParticipants": [
+      {
+        "id": "orchestra",
+        "name": "orchestra",
+        "description": "Multi-agent coordinator",
+        "isSticky": false,
+        "commands": [
+          { "name": "new", "description": "Create a new task" },
+          { "name": "status", "description": "Check task status" },
+          { "name": "plan", "description": "Inspect task plan" },
+          { "name": "review", "description": "Inspect review and diff" }
+        ]
+      }
     ]
   },
   "scripts": {
