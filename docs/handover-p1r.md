@@ -2,6 +2,8 @@
 
 Tài liệu này nối tiếp `docs/handover-p1b.md` (dừng ở HEAD `6576f5f`, trước P1.R). Nó ghi nhận những gì đợt hardening R1→R5 đã làm, kết quả rà soát lại mã nguồn sau khi làm (scope `2eb7b31..HEAD` + working tree), và các việc còn lại trước Task 24 / cổng G1.
 
+> **Đã có bản bàn giao mới hơn: `docs/handover-p2.md`** (trạng thái tới `3a6f271`, 2026-11-03). Tài liệu này giữ làm lịch sử; §4 mục 5–6 dưới đây đã được đính chính.
+
 ---
 
 ## 1. Trạng thái hiện tại
@@ -146,12 +148,12 @@ Các điểm R6 đã làm đúng (không cần sửa): newline tách lệnh; đ�
 2. **Task 24 (Codex via ACP): đã hoàn tất** (`98f94e1`…`dc0671c`). Đã kiểm chứng health check, auth hints, transcript fixtures & UpdateMapper cho cả Codex và Claude; quyết định kiến trúc đã lưu trong `docs/decisions.md`.
 3. **Task 25 (orchestra-mcp): đã hoàn tất.** Đã triển khai `packages/core/src/mcp/` (server MCP, 11 công cụ tương tác theo spec §11, định dạng dữ liệu, xử lý lỗi an toàn chặn `merge`), lệnh `orchestra mcp` qua stdio transport, bộ test tích hợp in-process và tài liệu hướng dẫn cấu hình `docs/usage-mcp.md`.
 4. **Các mục Minor** (§3): **Đã hoàn tất dọn toàn bộ 9 mục nợ kỹ thuật** (`cf0b3c6`, `c5e01ab`, `207314e`, `b262f45`).
-5. **Đóng gói SEA & Nghiệm thu Cổng G1: đã hoàn tất.**
+5. **Đóng gói SEA: đã hoàn tất. Cổng G1: CHƯA đạt** — hai ca dưới đây chỉ chạy với mock agent; G1 theo `roadmap.md` §3/§6 cần Claude + Codex thật (đính chính 2026-11-03, xem `handover-p2.md` §3.1).
    - Đóng gói SEA (`pnpm run build:sea`): Tạo `dist/sea/orchestra-core.exe` (93.4 MB, Node 25 SEA bundle nhúng sẵn migrations và prompts templates), kiểm tra các lệnh con `version`, `--help`, `mcp --help` chạy hoàn hảo.
-   - Cổng G1: Đạt đầy đủ cả 2 hình thức kiểm chứng tự động:
+   - E2E mock cho G1 (test hồi quy, không thay cho G1 thật):
      - CLI `orchestra run` (Ca 10 e2e): 2 agent mock song song, review-fix, tích hợp verify lệnh, kết thúc `keep_branch` sạch sẽ.
      - Trợ lý AI chat qua `orchestra-mcp` (Ca 11 e2e): Điều phối trọn vòng đời G1 qua giao thức MCP stdio với các công cụ chuẩn.
-6. **P2 Giao diện IDE (VS Code & Web UI dùng chung): đã hoàn tất.**
+6. **P2 Giao diện IDE (VS Code & Web UI dùng chung): đã làm một phần, đang TẠM DỪNG cho tới khi G1 đạt** (đính chính 2026-11-03; phần còn thiếu ở `handover-p2.md` §3.3).
    - `packages/web-ui` (P2.1): Web UI dùng chung với `HostBridge` (`createVsCodeBridge`, `createIntelliJBridge`, `createMockBridge`), Zustand state store, 7 màn hình chuẩn theo spec §10, i18n Anh-Việt, và bản đóng gói static HTML/JS/CSS (`pnpm run build:web`).
    - `packages/vscode` (P2.2): Extension VS Code & Antigravity IDE (`orchestra-vscode`), Activity Bar webview (`orchestra.board`), `orchestra-git:` virtual diff provider, status bar indicator, lệnh `orchestra.connectChatHosts` cài đặt CLI shim và cấu hình MCP, cùng Copilot chat participant `@orchestra` (tự thích ứng an toàn khi không có Chat API). Bundle extension bằng esbuild (`pnpm run build:vscode`).
 
@@ -168,5 +170,4 @@ npx vitest run e2e/core/core.test.ts -t "G1"     # cả 2 ca G1 (CLI & MCP)
 pnpm run build:sea                      # đóng gói SEA binary
 pnpm run build:web                      # đóng gói Web UI
 pnpm run build:vscode                   # đóng gói VS Code extension
-```
 ```
