@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { killTree } from '@orchestra/core';
 import { MAIN, startCoreHarness } from '../helpers/core-harness.ts';
 import type { CoreHarness } from '../helpers/core-harness.ts';
 
@@ -463,7 +464,10 @@ describe('e2e/core', () => {
       expect(h.repo.git(['show', `${intBranch}:src/note.txt`])).toContain('footer');
       expect(h.repo.git(['show', `${intBranch}:src/other.txt`])).toContain('footer');
     } finally {
-      await mcpClient.close();
+      await mcpClient.close().catch(() => {});
+      if (transport.pid) {
+        await killTree(transport.pid).catch(() => {});
+      }
     }
   });
 });
