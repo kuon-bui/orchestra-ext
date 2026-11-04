@@ -4,6 +4,7 @@ import { connectChatHosts } from './chat-hosts.ts';
 import { registerCopilotParticipant } from './copilot-participant.ts';
 import { CoreManager } from './core-manager.ts';
 import { OrchestraGitContentProvider } from './diff-provider.ts';
+import { registerMcpDefinitionProvider } from './mcp-provider.ts';
 import { StatusBarController } from './status-bar.ts';
 
 export type ActivateOptions = {
@@ -135,6 +136,15 @@ export async function activate(
   });
   if (participant) {
     context.subscriptions.push(participant);
+  }
+
+  // 6. Copilot LM Tools MCP Server Definition Provider (graceful feature-detect)
+  const mcpProvider = registerMcpDefinitionProvider({
+    vscode: vsc,
+    workspaceRoot,
+  });
+  if (mcpProvider) {
+    context.subscriptions.push(mcpProvider);
   }
 }
 
