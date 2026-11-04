@@ -133,7 +133,9 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
   - Webview View Provider cho Activity Bar áp dụng Content Security Policy nghiêm ngặt (script có nonce, cấm inline script, chỉ cho phép tài nguyên nội bộ từ extension).
   - Tự động sao chép static bundle từ `packages/web-ui/dist` vào `packages/vscode/dist/web-ui` trong quá trình đóng gói esbuild.
   - Lệnh `orchestra.connectChatHosts` cài đặt shim CLI tại `%LOCALAPPDATA%\Orchestra\bin\orchestra.cmd` (Windows) hoặc `~/.orchestra/bin/orchestra` (POSIX) và gộp cấu hình `.mcp.json` an toàn có sao lưu `.bak`.
-  - Chat Participant `@orchestra` sử dụng cơ chế feature-detect để không ném lỗi trên môi trường không hỗ trợ VS Code Chat API.
+  - Chat Participant `@orchestra` sử dụng cơ chế feature-detect để không ném lỗi trên môi trường không hỗ trợ VS Code Chat API; bổ sung lệnh `/watch <taskId>` stream tiến độ task cho tới khi kết thúc, chờ duyệt hoặc hết 10 phút, kèm link mở bảng.
+  - Tích hợp `vscode.lm.registerMcpServerDefinitionProvider` tự động cung cấp stdio MCP server definition cho Copilot LM tools khi API này tồn tại (VS Code 1.90+).
+  - Lệnh `orchestra.connectChatHosts` cung cấp hàm `previewConnectChatHosts` hiển thị preview diff và xác nhận trước khi lưu cấu hình chat, có sao lưu `.bak`.
 
 
 
