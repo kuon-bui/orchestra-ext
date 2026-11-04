@@ -28,9 +28,9 @@ Các phương án loại:
 ## Các bước
 
 - [x] S1: Cài `@vscode/test-electron`, `@vscode/test-cli`, `mocha`, `@types/mocha` vào devDependencies
-- [ ] S2: Tạo `packages/vscode/test-integration/run.mts` — runner script
-- [ ] S3: Tạo `packages/vscode/test-integration/suite/index.ts` — Mocha entry
-- [ ] S4: Tạo `packages/vscode/test-integration/suite/extension.test.ts` — test cases I1–I4
-- [ ] S5: Thêm script `test:integration` vào `package.json`
-- [ ] S6: Build extension + chạy integration test xanh
-- [ ] S7: Cập nhật `handover-p2.md` với kết quả Cổng G2
+- [x] S2: Tạo `packages/vscode/test-integration/run.mjs` — runner script
+- [x] S3: Tạo `packages/vscode/test-integration/suite/index.cjs` — Mocha entry
+- [x] S4: Tạo `packages/vscode/test-integration/suite/extension.test.cjs` — test cases I1–I4
+- [x] S5: Thêm script `test:integration` vào `package.json`
+- [x] S6: Build extension + chạy integration test xanh (4/4 pass trên VS Code 1.144.1)
+- [x] S7: Cập nhật `handover-p2.md` với kết quả Cổng G2

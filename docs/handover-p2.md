@@ -89,10 +89,13 @@ Tài liệu này nối tiếp `docs/handover-p1r.md` (dừng ở Task 24, HEAD `
 
 ## 4. Việc tiếp theo (đề xuất thứ tự)
 
-1. **Chốt nghiệm thu Cổng G1** với bằng chứng thực tế ở §3.1.
+1. ~~**Chốt nghiệm thu Cổng G1**~~ Đã hoàn tất (bằng chứng §3.1).
 2. **Tiến tới Cổng G2 (P2 hoàn thiện):**
-   - Thiết lập `@vscode/test-electron` cho `packages/vscode`.
-   - Kiểm thử thực tế trên VS Code và Antigravity IDE (mở bảng webview view, mở diff ảo `orchestra-git:`, duyệt quyền từ UI).
+   - ~~Thiết lập `@vscode/test-electron` cho `packages/vscode`.~~ Đã hoàn tất (commit `8831738`). 4 integration test trên VS Code 1.144.1 thật: activation, command registration, diff provider scheme, command palette — tất cả pass.
+   - Fix: thêm `contributes.mcpServerDefinitionProviders` vào `package.json` (yêu cầu bởi VS Code 1.144+), bọc `registerMcpDefinitionProvider` trong try-catch backward compat.
+   - Fix: Windows EPERM flaky cleanup trong `run.test.ts` và e2e helpers (nâng maxRetries + delay sau killTree).
+   - Kiểm thử thực tế trên Antigravity IDE (mở bảng webview view, mở diff ảo `orchestra-git:`, duyệt quyền từ UI).
+   - Đóng gói VSIX đa nền tảng (`vsce package --target`).
    - Đạt cổng G2 trước khi chuyển sang P3 (IntelliJ + agy).
 
 ---
@@ -110,4 +113,5 @@ npx vitest run e2e/core/core.test.ts -t "G1"     # ca 10 (CLI) + ca 11 (MCP), mo
 pnpm run build:sea                               # SEA binary → dist/sea/
 pnpm run build:web                               # Web UI static
 pnpm run build:vscode                            # extension → packages/vscode/dist/
+pnpm --filter orchestra-vscode test:integration  # VS Code integration test (cần GUI)
 ```
