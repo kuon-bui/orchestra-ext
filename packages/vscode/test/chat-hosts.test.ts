@@ -7,6 +7,7 @@ import {
   disconnectChatHosts,
   injectOrchestraInstruction,
   installCliShim,
+  previewConnectChatHosts,
   removeOrchestraInstruction,
 } from '../src/chat-hosts.ts';
 
@@ -76,5 +77,28 @@ describe('Chat Hosts Connector and Shim Installer', () => {
     const after = JSON.parse(readFileSync(mcpJson, 'utf8'));
     expect(after.mcpServers.orchestra).toBeUndefined();
     expect(after.mcpServers.other).toBeDefined();
+  });
+
+  it('previews proposed changes before connecting chat hosts', () => {
+    const claudeMd = path.join(tmpDir, 'CLAUDE.md');
+    writeFileSync(claudeMd, '# My Project\n');
+
+    const preview = previewConnectChatHosts({
+      workspaceRoot: tmpDir,
+      shimPath: '/test/bin/orchestra',
+    });
+
+    expect(preview.shimPath).toBe('/test/bin/orchestra');
+    expect(preview.files.length).toBeGreaterThanOrEqual(2);
+
+    const mcpPreview = preview.files.find((f) => f.path.endsWith('.mcp.json'));
+    expect(mcpPreview).toBeDefined();
+    expect(mcpPreview?.changed).toBe(true);
+    expect(mcpPreview?.newContent).toContain('/test/bin/orchestra');
+
+    const claudePreview = preview.files.find((f) => f.path.endsWith('CLAUDE.md'));
+    expect(claudePreview).toBeDefined();
+    expect(claudePreview?.changed).toBe(true);
+    expect(claudePreview?.newContent).toContain('<!-- orchestra:begin -->');
   });
 });

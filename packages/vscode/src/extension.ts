@@ -1,6 +1,7 @@
+import path from 'node:path';
 import type * as vscode from 'vscode';
 import { BoardViewProvider } from './board-provider.ts';
-import { connectChatHosts } from './chat-hosts.ts';
+import { connectChatHosts, previewConnectChatHosts } from './chat-hosts.ts';
 import { registerCopilotParticipant } from './copilot-participant.ts';
 import { CoreManager } from './core-manager.ts';
 import { OrchestraGitContentProvider } from './diff-provider.ts';
@@ -117,10 +118,29 @@ export async function activate(
   context.subscriptions.push(
     vsc.commands.registerCommand('orchestra.connectChatHosts', async () => {
       try {
-        connectChatHosts({ workspaceRoot });
-        await vsc.window.showInformationMessage(
-          'Orchestra: Successfully connected chat hosts and installed CLI shim.',
+        const preview = previewConnectChatHosts({ workspaceRoot });
+        const changedFiles = preview.files.filter((f) => f.changed);
+
+        if (changedFiles.length === 0) {
+          await vsc.window.showInformationMessage(
+            'Orchestra: All chat host configurations and agent instructions are already up to date.',
+          );
+          return;
+        }
+
+        const fileNames = changedFiles.map((f) => path.basename(f.path)).join(', ');
+        const choice = await vsc.window.showInformationMessage(
+          `Orchestra will update chat configurations in: ${fileNames}. Proceed?`,
+          'Connect Chat Hosts',
+          'Cancel',
         );
+
+        if (choice === 'Connect Chat Hosts') {
+          connectChatHosts({ workspaceRoot });
+          await vsc.window.showInformationMessage(
+            `Orchestra: Successfully connected chat hosts (${fileNames}) and installed CLI shim.`,
+          );
+        }
       } catch (err: unknown) {
         await vsc.window.showErrorMessage(
           `Orchestra: Failed to connect chat hosts: ${err instanceof Error ? err.message : String(err)}`,

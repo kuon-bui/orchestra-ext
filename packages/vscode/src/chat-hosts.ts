@@ -84,6 +84,85 @@ export type ConnectChatHostsOptions = {
   shimPath?: string;
 };
 
+export type FileChangePreview = {
+  path: string;
+  exists: boolean;
+  oldContent: string;
+  newContent: string;
+  changed: boolean;
+};
+
+export type ChatHostsPreview = {
+  shimPath: string;
+  files: FileChangePreview[];
+};
+
+export function previewConnectChatHosts(options: ConnectChatHostsOptions): ChatHostsPreview {
+  const { workspaceRoot } = options;
+  const shim = options.shimPath ?? getDefaultShimPath();
+  const files: FileChangePreview[] = [];
+
+  // 1. .mcp.json in workspaceRoot
+  const mcpPath = path.join(workspaceRoot, '.mcp.json');
+  let mcpOld = '';
+  let mcpConfig: { mcpServers?: Record<string, { command: string; args: string[] }> } = {};
+  if (existsSync(mcpPath)) {
+    mcpOld = readFileSync(mcpPath, 'utf8');
+    try {
+      mcpConfig = JSON.parse(mcpOld);
+    } catch {
+      mcpConfig = {};
+    }
+  }
+  const mergedMcp = {
+    ...mcpConfig,
+    mcpServers: {
+      ...mcpConfig.mcpServers,
+      orchestra: {
+        command: shim,
+        args: ['mcp'],
+      },
+    },
+  };
+  const mcpNew = JSON.stringify(mergedMcp, null, 2) + '\n';
+  files.push({
+    path: mcpPath,
+    exists: existsSync(mcpPath),
+    oldContent: mcpOld,
+    newContent: mcpNew,
+    changed: mcpOld !== mcpNew,
+  });
+
+  // 2. Guidelines in standard doc files
+  const docs = [
+    path.join(workspaceRoot, 'CLAUDE.md'),
+    path.join(workspaceRoot, 'AGENTS.md'),
+    path.join(workspaceRoot, '.github', 'copilot-instructions.md'),
+  ];
+
+  for (const doc of docs) {
+    if (existsSync(doc)) {
+      const oldDoc = readFileSync(doc, 'utf8');
+      let newDoc: string;
+      if (INSTRUCTION_REGEX.test(oldDoc)) {
+        newDoc = oldDoc.replace(INSTRUCTION_REGEX, ORCHESTRA_INSTRUCTIONS);
+      } else {
+        const trimmed = oldDoc.trimEnd();
+        newDoc = trimmed ? `${trimmed}\n\n${ORCHESTRA_INSTRUCTIONS}` : ORCHESTRA_INSTRUCTIONS;
+      }
+      files.push({
+        path: doc,
+        exists: true,
+        oldContent: oldDoc,
+        newContent: newDoc,
+        changed: oldDoc !== newDoc,
+      });
+    }
+  }
+
+  return { shimPath: shim, files };
+}
+
 export function connectChatHosts(options: ConnectChatHostsOptions): void {
   const { workspaceRoot } = options;
   const shim = options.shimPath ?? installCliShim();
