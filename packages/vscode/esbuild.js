@@ -1,4 +1,5 @@
 import esbuild from 'esbuild';
+import { cpSync, existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,6 +19,15 @@ const buildOptions = {
   sourcemap: true,
   logLevel: 'info',
 };
+
+// Copy web-ui dist bundle to dist/web-ui
+const webUiDist = path.resolve(__dirname, '../web-ui/dist');
+const targetWebUi = path.resolve(__dirname, 'dist/web-ui');
+if (existsSync(webUiDist)) {
+  mkdirSync(targetWebUi, { recursive: true });
+  cpSync(webUiDist, targetWebUi, { recursive: true, force: true });
+  console.log('Copied web-ui dist to packages/vscode/dist/web-ui');
+}
 
 if (watch) {
   const ctx = await esbuild.context(buildOptions);

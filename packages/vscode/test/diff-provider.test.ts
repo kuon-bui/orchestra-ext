@@ -10,7 +10,7 @@ describe('OrchestraGitContentProvider', () => {
       call: async (method: string, params: unknown) => {
         if (method === 'file.readAtRef') {
           const p = params as { ref: string; path: string };
-          expect(p.ref).toBe('main');
+          expect(p.ref).toBe('orchestra/task-1');
           expect(p.path).toBe('src/index.ts');
           return { content: 'console.log("hello");\n' };
         }
@@ -19,7 +19,7 @@ describe('OrchestraGitContentProvider', () => {
     };
 
     const provider = new OrchestraGitContentProvider(mockCoreManager as unknown as CoreManager);
-    const uri = MockUri.parse('orchestra-git://main/src/index.ts');
+    const uri = MockUri.parse('orchestra-git:/src/index.ts?ref=orchestra%2Ftask-1');
 
     const content = await provider.provideTextDocumentContent(uri as unknown as vscode.Uri);
     expect(content).toBe('console.log("hello");\n');

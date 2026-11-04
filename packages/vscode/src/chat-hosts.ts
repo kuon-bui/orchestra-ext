@@ -86,16 +86,19 @@ export type ConnectChatHostsOptions = {
 
 export function connectChatHosts(options: ConnectChatHostsOptions): void {
   const { workspaceRoot } = options;
-  const shim = options.shimPath ?? getDefaultShimPath();
+  const shim = options.shimPath ?? installCliShim();
 
   // 1. .mcp.json in workspaceRoot
   const mcpPath = path.join(workspaceRoot, '.mcp.json');
   let mcpConfig: { mcpServers?: Record<string, { command: string; args: string[] }> } = {};
   if (existsSync(mcpPath)) {
+    const raw = readFileSync(mcpPath, 'utf8');
     try {
-      mcpConfig = JSON.parse(readFileSync(mcpPath, 'utf8'));
+      mcpConfig = JSON.parse(raw);
     } catch {
-      mcpConfig = {};
+      // Backup corrupted or non-standard file before aborting or updating
+      writeFileSync(`${mcpPath}.bak`, raw, 'utf8');
+      throw new Error(`Failed to parse ${mcpPath}: invalid JSON. Backup created at ${mcpPath}.bak`);
     }
   }
   if (!mcpConfig.mcpServers) mcpConfig.mcpServers = {};

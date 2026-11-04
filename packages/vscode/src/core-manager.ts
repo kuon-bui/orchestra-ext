@@ -8,6 +8,7 @@ import type {
   UiView,
 } from '@orchestra/protocol';
 import { ErrorCodes, OrchestraError, PROTOCOL_VERSION } from '@orchestra/protocol';
+import { readCoreLock } from './lock.ts';
 
 export type CoreManagerOptions = {
   workspaceRoot: string;
@@ -173,6 +174,19 @@ export class CoreManager {
   onRevealRequested(listener: (payload: { taskId: string; view?: UiView }) => void): () => void {
     this.revealListeners.add(listener);
     return () => this.revealListeners.delete(listener);
+  }
+
+  async tryAutoConnect(): Promise<boolean> {
+    const lock = readCoreLock(this.workspaceRoot);
+    if (lock && lock.port > 0 && lock.token) {
+      try {
+        await this.connect(lock.port, lock.token);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
   }
 
   dispose(): void {

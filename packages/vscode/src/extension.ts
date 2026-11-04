@@ -14,11 +14,20 @@ export type ActivateOptions = {
 let activeCoreManager: CoreManager | undefined;
 let activeStatusBar: StatusBarController | undefined;
 
+function getRuntimeVscode(): typeof vscode {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('vscode');
+  } catch {
+    return (globalThis as unknown as { vscode: typeof vscode }).vscode;
+  }
+}
+
 export async function activate(
   context: vscode.ExtensionContext,
   options: ActivateOptions = {},
 ): Promise<void> {
-  const vsc = options.vscode ?? (globalThis as unknown as { vscode: typeof vscode }).vscode;
+  const vsc = options.vscode ?? getRuntimeVscode();
 
   const workspaceRoot =
     vsc.workspace.workspaceFolders && vsc.workspace.workspaceFolders[0]
@@ -27,6 +36,7 @@ export async function activate(
 
   const coreManager = options.coreManager ?? new CoreManager({ workspaceRoot });
   activeCoreManager = coreManager;
+  void coreManager.tryAutoConnect();
 
   // 1. Virtual Diff Provider for orchestra-git:
   const diffProvider = new OrchestraGitContentProvider(coreManager);
@@ -78,8 +88,11 @@ export async function activate(
 
   context.subscriptions.push(
     vsc.commands.registerCommand('orchestra.newTaskFromSelection', async () => {
-      const activeDoc = vsc.window.activeTextEditor?.document;
-      const selected = activeDoc ? activeDoc.getText() : '';
+      const editor = vsc.window.activeTextEditor;
+      const selected =
+        editor && editor.selection && !editor.selection.isEmpty
+          ? editor.document.getText(editor.selection)
+          : editor?.document.getText() ?? '';
       await vsc.commands.executeCommand('workbench.view.extension.orchestra');
       return selected;
     }),

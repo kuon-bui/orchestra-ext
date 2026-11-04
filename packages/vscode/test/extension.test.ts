@@ -15,6 +15,7 @@ describe('Extension Activation', () => {
 
     const mockCoreManager = {
       isConnected: () => true,
+      tryAutoConnect: async () => false,
       call: async (method: string) => {
         if (method === 'agents.list') return [];
         return {};

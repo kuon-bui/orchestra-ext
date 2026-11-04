@@ -56,7 +56,7 @@ export class BoardViewProvider {
     });
 
     // Forward core events to webview
-    this.coreManager.onEvent((event) => {
+    const unsubEvent = this.coreManager.onEvent((event) => {
       void webviewView.webview.postMessage({
         jsonrpc: '2.0',
         method: 'event',
@@ -65,7 +65,7 @@ export class BoardViewProvider {
     });
 
     // Handle ui.reveal_requested
-    this.coreManager.onRevealRequested((payload) => {
+    const unsubReveal = this.coreManager.onRevealRequested((payload) => {
       webviewView.show?.(true);
       void webviewView.webview.postMessage({
         jsonrpc: '2.0',
@@ -78,6 +78,11 @@ export class BoardViewProvider {
           payload,
         },
       });
+    });
+
+    webviewView.onDidDispose?.(() => {
+      unsubEvent();
+      unsubReveal();
     });
   }
 
@@ -108,9 +113,13 @@ export class BoardViewProvider {
           const rightRef = String(params['rightRef'] ?? '');
           const title = String(params['title'] ?? `${filePath} (${leftRef} ↔ ${rightRef})`);
 
-          const leftUri = this.vscodeApi.Uri.parse(`orchestra-git://${leftRef}/${filePath}`);
+          const leftUri = this.vscodeApi.Uri.parse(
+            `orchestra-git:/${filePath}?ref=${encodeURIComponent(leftRef)}`,
+          );
           const rightUri = rightRef
-            ? this.vscodeApi.Uri.parse(`orchestra-git://${rightRef}/${filePath}`)
+            ? this.vscodeApi.Uri.parse(
+                `orchestra-git:/${filePath}?ref=${encodeURIComponent(rightRef)}`,
+              )
             : this.vscodeApi.Uri.file(path.join(this.getWorkspaceRoot(), filePath));
 
           await this.vscodeApi.commands.executeCommand('vscode.diff', leftUri, rightUri, title);
@@ -210,7 +219,7 @@ export class BoardViewProvider {
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} https:; script-src 'nonce-${nonce}'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource};">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource}; script-src 'nonce-${nonce}'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource};">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="${styleUri}">
   <title>Orchestra</title>
