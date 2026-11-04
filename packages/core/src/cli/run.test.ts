@@ -105,10 +105,12 @@ afterEach(async () => {
     await killTree(lock.pid);
     releaseCoreLock(repo.path);
   }
+  // Allow Windows to release file handles after process kill
+  await new Promise((r) => setTimeout(r, 500));
   repo.cleanup();
   if (savedHome === undefined) delete process.env.ORCHESTRA_HOME;
   else process.env.ORCHESTRA_HOME = savedHome;
-  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
 });
 
 describe('orchestra run (child process)', () => {

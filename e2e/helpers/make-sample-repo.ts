@@ -43,6 +43,6 @@ export function makeSampleRepo(): SampleRepo {
   return {
     path: repo,
     git,
-    cleanup: () => rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+    cleanup: () => rmSync(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }),
   };
 }

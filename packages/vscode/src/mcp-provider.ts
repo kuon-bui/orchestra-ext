@@ -61,5 +61,10 @@ export function registerMcpDefinitionProvider(
     },
   };
 
-  return lm.lm.registerMcpServerDefinitionProvider('orchestra', provider);
+  try {
+    return lm.lm.registerMcpServerDefinitionProvider('orchestra', provider);
+  } catch {
+    // Graceful fallback: older VS Code or forks without manifest support
+    return undefined;
+  }
 }

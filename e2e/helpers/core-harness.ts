@@ -185,7 +185,7 @@ export async function startCoreHarness(opts: HarnessOptions): Promise<CoreHarnes
         repo.cleanup();
         if (prevHome === undefined) delete process.env.ORCHESTRA_HOME;
         else process.env.ORCHESTRA_HOME = prevHome;
-        rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        rmSync(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
       },
       async waitForTaskState(taskId, states, timeoutMs = 90_000) {
         const want = new Set(states);
