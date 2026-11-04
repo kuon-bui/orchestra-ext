@@ -114,10 +114,26 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
 - (P1.11) Điều khiển task và subtask: `task.cancel` huỷ các run đang chạy và chuyển task sang `cancelled`, dọn dẹp worktree; `subtask.retry` cho phép thử lại từ `blocked` hoặc `failed` về `ready` (dọn dẹp worktree về headCommit); `subtask.reassign` đổi agent và đưa subtask blocked về `ready`; `subtask.skip` chuyển subtask sang `skipped` và kích hoạt các subtask phụ thuộc. `failed` subtask được phép chuyển sang `ready` (retry) hoặc `skipped` (skip).
 - (P1.11) `review.decide`: chỉ nhận khi task ở `awaiting_user_review`. `keep_branch` chuyển task sang `completed` và giữ nhánh tích hợp; `merge` kiểm tra repo chính sạch trước khi gộp `--no-ff` nhánh tích hợp vào `targetBranch` và chuyển sang `completed`; `request_changes` chuyển task về `running` và chạy `planner.amend` bổ sung subtask mới vào plan v2; `reject` chuyển task sang `cancelled`. Khi task kết thúc (`completed/cancelled/failed`), xoá worktree và xoá các nhánh subtask/plan trừ khi `keepBranches: true`.
 - (P1.14) Đánh giá và ghim adapter Codex & Claude qua ACP:
-  - `@zed-industries/codex-acp@0.16.0` (bin `codex-acp`) tiếp tục được ghim làm adapter mặc định cho `codex` trong `packages/core/package.json`: đây là standalone binary nhẹ, khởi động tức thì, hoạt động ổn định trên cả Windows x64 (`codex-acp.CMD`/`codex-acp.exe`) và POSIX mà không đòi hỏi tải bộ cài nặng 200MB+ của `@openai/codex` CLI runtime (vốn gặp lỗi tải mạng trên một số môi trường win32-x64 khi dùng `@agentclientprotocol/codex-acp@2.3.0`).
+  - `@zed-industries/codex-acp@0.16.0` (bin `codex-acp`) được ghim làm adapter mặc định cho `codex` trong `packages/core/package.json`: đây là standalone binary Rust nhẹ, khởi động tức thì, hoạt động ổn định trên cả Windows x64 (`codex-acp.exe`/`codex-acp.cmd`) và POSIX. Dù gói này được đánh dấu deprecated trên npm sau khi chuyển quyền quản lý ACP sang tổ chức `@agentclientprotocol`, giao thức ACP v1 của binary này hoàn toàn tương thích và không có phụ thuộc runtime nặng.
   - `@agentclientprotocol/claude-agent-acp@0.95.0` (bin `claude-agent-acp`) được ghim cho `claude`.
-  - `resolveBundledBin` phân giải chính xác script và wrapper trên Windows (ưu tiên file `.cmd` trong `packages/core/node_modules/.bin`).
-  - Health check và auth failure của cả hai adapter bảo toàn `hint` hướng dẫn cài đặt/đăng nhập của từng agent theo spec §5.
+  - `resolveBundledBin` phân giải file thực thi trong `packages/core/node_modules/.bin` qua `which()`, tự động mở rộng theo `PATHEXT` trên Windows.
+  - Health check của adapter thực hiện gửi thử `session.newSession` để phát hiện chính xác trạng thái xác thực: `authenticated: true` nếu tạo session thành công, `authenticated: false` nếu gặp lỗi `AUTH_REQUIRED`, và bảo toàn `hint` hướng dẫn cài đặt/đăng nhập của từng agent theo spec §5.
+- (P1.15) `orchestra mcp` (Model Context Protocol):
+  - Triển khai server MCP qua stdio bằng `@modelcontextprotocol/sdk@1.32.2`, kết nối tới core qua WebSocket RPC cục bộ bằng `connectOrSpawn` với `clientName: 'mcp'`.
+  - Cung cấp đủ 11 công cụ theo spec §11. Công cụ `orchestra_decide` cố ý chặn lựa chọn `merge` ở cấp schema Zod (`keep_branch | request_changes | reject`) để ngăn ngừa prompt injection; các công cụ chỉ đọc đều gắn cờ `annotations.readOnlyHint: true`.
+  - Bọc lỗi RPC trả `isError: true` kèm hướng dẫn kiểm tra đường dẫn hoặc khởi chạy core; tự động giải phóng RPC client khi mất kết nối để hỗ trợ tự động kết nối lại khi core restart.
+- (P2.1) Web UI dùng chung (`packages/web-ui`):
+  - Viết bằng React 19, Zustand 5, Tailwind CSS 3; giao tiếp với IDE host thông qua tầng trừu tượng `HostBridge` (`createVsCodeBridge` dùng `postMessage`, `createIntelliJBridge` dùng `cefQuery`/`JBCefJSQuery`, `createMockBridge` cho test và chạy độc lập). Không import module Node-only.
+  - Phân tách dải Request ID giữa IDE (`ide_*`) và Core (`core_*`) để loại trừ nguy cơ va chạm ID phản hồi.
+  - Cung cấp đủ 7 màn hình theo spec §10: Bảng task, Tạo task, Duyệt kế hoạch (thuật toán `checkFileScopeOverlap` hỗ trợ so khớp cả đường dẫn cụ thể lẫn wildcard glob), Dòng hoạt động, Duyệt quyền (đếm ngược 120s), Duyệt kết quả (nút chính mặc định là `keep_branch`), và Quản lý Agent.
+  - Hỗ trợ đa ngôn ngữ Anh - Việt qua từ điển `i18n.ts` và tự động gắn CSS variables giao diện của IDE host.
+- (P2.2) Extension VS Code & Antigravity IDE (`packages/vscode`):
+  - Chỉ sử dụng API ổn định (`engines.vscode: "^1.90.0"`), không phụ thuộc vào proposed API của Microsoft để đảm bảo tương thích 100% với Antigravity IDE và các bản fork Code - OSS.
+  - `OrchestraGitContentProvider` xử lý URI `orchestra-git:/<path>?ref=<ref>` mã hoá git ref vào query param để tương thích an toàn với các tên nhánh chứa dấu gạch chéo (`orchestra/<task-id>`).
+  - Webview View Provider cho Activity Bar áp dụng Content Security Policy nghiêm ngặt (script có nonce, cấm inline script, chỉ cho phép tài nguyên nội bộ từ extension).
+  - Tự động sao chép static bundle từ `packages/web-ui/dist` vào `packages/vscode/dist/web-ui` trong quá trình đóng gói esbuild.
+  - Lệnh `orchestra.connectChatHosts` cài đặt shim CLI tại `%LOCALAPPDATA%\Orchestra\bin\orchestra.cmd` (Windows) hoặc `~/.orchestra/bin/orchestra` (POSIX) và gộp cấu hình `.mcp.json` an toàn có sao lưu `.bak`.
+  - Chat Participant `@orchestra` sử dụng cơ chế feature-detect để không ném lỗi trên môi trường không hỗ trợ VS Code Chat API.
 
 
 

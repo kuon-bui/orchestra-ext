@@ -46,7 +46,7 @@
   - `createOrchestraMcpServer(options: { repoPath: string; client?: RpcClient }): Promise<McpServer>` in `packages/core/src/mcp/server.ts`
   - Formatters in `packages/core/src/mcp/formatters.ts`: `formatStatusSummary`, `formatPlanSummary`, `formatReviewSummary`, `formatResultSummary`.
 
-- [ ] **Step 1: Write the failing tests for tool registration and schemas**
+- [x] **Step 1: Write the failing tests for tool registration and schemas**
 
 Create `packages/core/src/mcp/server.test.ts` testing:
 1. All 11 tool names are registered on `McpServer`.
@@ -55,12 +55,12 @@ Create `packages/core/src/mcp/server.test.ts` testing:
    - `false` for `orchestra_create_task`, `orchestra_submit_plan`, `orchestra_approve_plan`, `orchestra_decide`, `orchestra_control`, `orchestra_open_in_board`.
 3. `orchestra_decide` input schema rejects `decision: "merge"`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run packages/core/src/mcp/server.test.ts`
 Expected: FAIL (module `server.ts` does not exist).
 
-- [ ] **Step 3: Implement `formatters.ts` and `server.ts`**
+- [x] **Step 3: Implement `formatters.ts` and `server.ts`**
 
 - In `packages/core/src/mcp/formatters.ts`:
   - `formatStatusSummary(detail: TaskDetail): string`: task id, title, state, mode, branch, subtasks list (`key`, `state`, `agent`), active runs, total cost in USD.
@@ -84,12 +84,12 @@ Expected: FAIL (module `server.ts` does not exist).
       10. `orchestra_control` (`taskId`, `action`) where `action` is `z.enum(['pause', 'resume', 'cancel'])`
       11. `orchestra_open_in_board` (`taskId`, `view`) catching `ErrorCodes.NoIdeClient` to return user-friendly message.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npx vitest run packages/core/src/mcp/server.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add packages/core/src/mcp/ packages/core/package.json pnpm-lock.yaml
@@ -109,7 +109,7 @@ git commit -m "feat(mcp): implement orchestra MCP server and 11 tools"
 - Consumes: RPC client methods (`task.create`, `task.list`, `task.get`, `plan.update`, `plan.approve`, `review.decide`, `task.pause`, `task.resume`, `task.cancel`, `diff.list`, `ui.reveal`).
 - Produces: Tested MCP tool handlers returning text content and structured content.
 
-- [ ] **Step 1: Write tests for tool executions with mock RPC client**
+- [x] **Step 1: Write tests for tool executions with mock RPC client**
 
 In `packages/core/src/mcp/server.test.ts`, connect an `InMemoryTransport` client and assert:
 1. `orchestra_create_task` creates task and returns `taskId` and summary.
@@ -120,23 +120,23 @@ In `packages/core/src/mcp/server.test.ts`, connect an `InMemoryTransport` client
 6. `orchestra_open_in_board` catches `NoIdeClient` and returns helpful message.
 7. RPC errors return `{ isError: true, content: [{ type: 'text', text: ... }] }`.
 
-- [ ] **Step 2: Run test to verify failure**
+- [x] **Step 2: Run test to verify failure**
 
 Run: `npx vitest run packages/core/src/mcp/server.test.ts`
 Expected: FAIL on unimplemented/incomplete tool handler paths.
 
-- [ ] **Step 3: Implement tool execution handling and error wrapping**
+- [x] **Step 3: Implement tool execution handling and error wrapping**
 
 In `packages/core/src/mcp/server.ts`:
 - Ensure each tool call wraps RPC client invocations in a standardized helper that catches `OrchestraError` and returns `isError: true` with error description, except for `orchestra_open_in_board` which handles `NoIdeClient` specifically as informative text.
 - Attach `structuredContent` to the response where JSON structure is valuable for assistants (e.g. task detail, plan, review, diffs).
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npx vitest run packages/core/src/mcp/server.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add packages/core/src/mcp/
@@ -161,19 +161,19 @@ git commit -m "feat(mcp): complete tool handlers and error handling"
   - `runMcp(argv: string[], io: CliIo): Promise<number>` in `packages/core/src/mcp/cli.ts`
   - CLI command `mcp` registered in `runCli` in `packages/core/src/cli/cli.ts`
 
-- [ ] **Step 1: Write failing tests for CLI subcommand**
+- [x] **Step 1: Write failing tests for CLI subcommand**
 
 Create `packages/core/src/mcp/cli.test.ts`:
 1. `runMcp(['--help'], io)` prints help text and returns exit code 0.
 2. `runMcp(['--repo', 'nonexistent/dir'], io)` reports error and returns exit code 1.
 3. `runCli(['mcp', '--help'], io)` routes to `runMcp`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run packages/core/src/mcp/cli.test.ts`
 Expected: FAIL (module `cli.ts` not found / command `mcp` not handled).
 
-- [ ] **Step 3: Implement `runMcp` and register in `cli.ts`**
+- [x] **Step 3: Implement `runMcp` and register in `cli.ts`**
 
 - In `packages/core/src/mcp/cli.ts`:
   - Parse `--repo <path>`, `-h`/`--help`.
@@ -186,12 +186,12 @@ Expected: FAIL (module `cli.ts` not found / command `mcp` not handled).
   - Add `mcp` subcommand to `USAGE`: `mcp        Start the stdio Model Context Protocol (MCP) server`.
   - Add `case 'mcp': return runMcp(rest, io);`.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npx vitest run packages/core/src/mcp/cli.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add packages/core/src/mcp/cli.ts packages/core/src/mcp/cli.test.ts packages/core/src/cli/cli.ts
@@ -211,7 +211,7 @@ git commit -m "feat(cli): add orchestra mcp stdio subcommand"
   - Real `createRpcServer` from `../src/rpc/server.ts` with temporary store and in-process WebSocket connection
   - `@modelcontextprotocol/sdk/client/index.js` and `InMemoryTransport`
 
-- [ ] **Step 1: Write end-to-end integration test**
+- [x] **Step 1: Write end-to-end integration test**
 
 In `packages/core/test/mcp-integration.test.ts`:
 - Set up temporary `ORCHESTRA_HOME` and repository.
@@ -226,12 +226,12 @@ In `packages/core/test/mcp-integration.test.ts`:
   4. `client.callTool({ name: 'orchestra_open_in_board', arguments: { taskId, view: 'board' } })`: returns `NoIdeClient` message gracefully.
   5. `client.callTool({ name: 'orchestra_control', arguments: { taskId, action: 'cancel' } })`: cancels task.
 
-- [ ] **Step 2: Run integration tests**
+- [x] **Step 2: Run integration tests**
 
 Run: `npx vitest run packages/core/test/mcp-integration.test.ts`
 Expected: PASS.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add packages/core/test/mcp-integration.test.ts
@@ -246,7 +246,7 @@ git commit -m "test(mcp): add in-process MCP integration suite"
 - Create: `docs/usage-mcp.md`
 - Modify: `docs/handover-p1r.md`
 
-- [ ] **Step 1: Write `docs/usage-mcp.md`**
+- [x] **Step 1: Write `docs/usage-mcp.md`**
 
 Include:
 1. Overview of `orchestra mcp` and architecture.
@@ -263,11 +263,11 @@ Include:
 4. Instruction block for `CLAUDE.md`, `AGENTS.md`, and `.github/copilot-instructions.md` per spec §11 (`<!-- orchestra:begin --> ... <!-- orchestra:end -->`).
 5. Reference table of all 11 tools with parameters, annotations, and sample usage.
 
-- [ ] **Step 2: Update `docs/handover-p1r.md`**
+- [x] **Step 2: Update `docs/handover-p1r.md`**
 
 Mark Task 25 as completed under §4.
 
-- [ ] **Step 3: Run full verification suite**
+- [x] **Step 3: Run full verification suite**
 
 Run: `pnpm typecheck && pnpm lint && pnpm test`
 Expected: All 3 pass cleanly.

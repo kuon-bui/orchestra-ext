@@ -471,4 +471,18 @@ describe('healthCheck', () => {
       hint: 'Install Codex CLI and run `codex login`',
     });
   });
+
+  it('detects unauthenticated agent when session requires auth', async () => {
+    const adapter = mockAdapter('core:auth-fails', scratch.path, {
+      id: 'codex',
+      hint: 'Install Codex CLI and run `codex login`',
+    });
+    const health = await adapter.healthCheck();
+    expect(health).toMatchObject({
+      ready: false,
+      installed: true,
+      authenticated: false,
+      hint: 'Install Codex CLI and run `codex login`',
+    });
+  });
 });

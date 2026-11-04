@@ -47,21 +47,21 @@
 - Consumes: `@orchestra/protocol`
 - Produces: `mock-vscode.ts` test environment simulating `vscode.window`, `vscode.workspace`, `vscode.commands`, `vscode.Uri`, `vscode.EventEmitter`.
 
-- [ ] **Step 1: Write failing test for mock-vscode harness**
+- [x] **Step 1: Write failing test for mock-vscode harness**
   Verify mock VS Code window, commands, and URI handling.
 
-- [ ] **Step 2: Run test to verify failure**
+- [x] **Step 2: Run test to verify failure**
   Run: `npx vitest run packages/vscode/test/mock-vscode.test.ts`
   Expected: FAIL.
 
-- [ ] **Step 3: Implement package scaffold and mock harness**
+- [x] **Step 3: Implement package scaffold and mock harness**
   Create `packages/vscode/package.json` with extension manifest contributes (`orchestra.board`, commands, viewsContainer).
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
   Run: `npx vitest run packages/vscode/test/mock-vscode.test.ts`
   Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   ```bash
   git add packages/vscode/ pnpm-workspace.yaml tsconfig.json pnpm-lock.yaml
   git commit -m "feat(vscode): scaffold extension package and mock VS Code harness"
@@ -83,22 +83,22 @@
   - `CoreManager`: connects to core via WebSocket RPC, handles reconnection and `ui.reveal_requested` events.
   - `OrchestraGitContentProvider`: implements `vscode.TextDocumentContentProvider` for scheme `orchestra-git:`.
 
-- [ ] **Step 1: Write failing tests for CoreManager and DiffContentProvider**
+- [x] **Step 1: Write failing tests for CoreManager and DiffContentProvider**
   - CoreManager connects via port/token, emits events, and handles disconnect.
   - OrchestraGitContentProvider parses `orchestra-git://ref/path` and calls `file.readAtRef`.
 
-- [ ] **Step 2: Run tests to verify failures**
+- [x] **Step 2: Run tests to verify failures**
   Run: `npx vitest run packages/vscode/test/core-manager.test.ts packages/vscode/test/diff-provider.test.ts`
   Expected: FAIL.
 
-- [ ] **Step 3: Implement CoreManager and OrchestraGitContentProvider**
+- [x] **Step 3: Implement CoreManager and OrchestraGitContentProvider**
   Implement WebSocket connection management, token authentication, and URI content resolution.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
   Run: `npx vitest run packages/vscode/test/core-manager.test.ts packages/vscode/test/diff-provider.test.ts`
   Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   ```bash
   git add packages/vscode/src/ packages/vscode/test/
   git commit -m "feat(vscode): implement core connection manager and orchestra-git diff provider"
@@ -116,21 +116,21 @@
 - Consumes: `CoreManager`, `packages/web-ui/dist` assets
 - Produces: `BoardViewProvider` implementing `vscode.WebviewViewProvider` with full `ide.*` command handling and RPC message forwarding.
 
-- [ ] **Step 1: Write failing test for BoardViewProvider**
+- [x] **Step 1: Write failing test for BoardViewProvider**
   Test webview HTML generation with CSP nonces, RPC proxying, and `ide.openFile` / `ide.openDiff` execution.
 
-- [ ] **Step 2: Run test to verify failure**
+- [x] **Step 2: Run test to verify failure**
   Run: `npx vitest run packages/vscode/test/board-provider.test.ts`
   Expected: FAIL.
 
-- [ ] **Step 3: Implement BoardViewProvider**
+- [x] **Step 3: Implement BoardViewProvider**
   Implement CSP compliant HTML loading and bi-directional message routing.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
   Run: `npx vitest run packages/vscode/test/board-provider.test.ts`
   Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   ```bash
   git add packages/vscode/src/board-provider.ts packages/vscode/test/board-provider.test.ts
   git commit -m "feat(vscode): implement board webview view provider with ide commands and secure CSP"
@@ -155,22 +155,22 @@
   - `ChatHostsConnector`: installs CLI shim and registers Claude Code / Codex MCP configurations.
   - `registerCopilotParticipant`: optional `@orchestra` participant.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - StatusBarController reflects active runs.
   - ChatHostsConnector installs shim and injects `<!-- orchestra:begin -->` blocks safely.
   - Copilot participant gracefully degrades if `vscode.chat` is unavailable.
 
-- [ ] **Step 2: Run tests to verify failure**
+- [x] **Step 2: Run tests to verify failure**
   Run: `npx vitest run packages/vscode/test/status-bar.test.ts packages/vscode/test/chat-hosts.test.ts packages/vscode/test/copilot-participant.test.ts`
   Expected: FAIL.
 
-- [ ] **Step 3: Implement Status Bar, Chat Hosts Connector & Copilot Participant**
+- [x] **Step 3: Implement Status Bar, Chat Hosts Connector & Copilot Participant**
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
   Run: `npx vitest run packages/vscode/test/status-bar.test.ts packages/vscode/test/chat-hosts.test.ts packages/vscode/test/copilot-participant.test.ts`
   Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   ```bash
   git add packages/vscode/src/ packages/vscode/test/
   git commit -m "feat(vscode): add status bar, chat hosts connector, and copilot participant"
@@ -187,16 +187,16 @@
 - Modify: `docs/handover-p1r.md`
 - Test: `packages/vscode/test/extension.test.ts`
 
-- [ ] **Step 1: Write failing test for extension activation**
+- [x] **Step 1: Write failing test for extension activation**
   Test that `activate` registers view providers, commands, diff provider, and status bar.
 
-- [ ] **Step 2: Implement extension.ts and esbuild bundling script**
+- [x] **Step 2: Implement extension.ts and esbuild bundling script**
   Bundle extension to `packages/vscode/dist/extension.js`.
 
-- [ ] **Step 3: Run full verification suite**
+- [x] **Step 3: Run full verification suite**
   Run: `pnpm typecheck && pnpm lint && pnpm test`
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
   ```bash
   git add packages/vscode/ package.json docs/handover-p1r.md
   git commit -m "feat(vscode): complete extension activation and build packaging"

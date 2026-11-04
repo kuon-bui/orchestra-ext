@@ -25,9 +25,9 @@ afterEach(() => {
 });
 
 describe('AgentRegistry.healthCheck', () => {
-  it('reports a working agent as ready without authenticating', async () => {
+  it('reports a working agent as ready and authenticated', async () => {
     const health = await new AgentRegistry([mock()]).healthCheck('mock');
-    expect(health).toMatchObject({ ready: true, installed: true, authenticated: 'unknown' });
+    expect(health).toMatchObject({ ready: true, installed: true, authenticated: true });
   });
 
   it('reports a missing command as not installed, with a hint', async () => {

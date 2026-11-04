@@ -39,26 +39,26 @@
 - Consumes: `AcpAdapter.healthCheck(): Promise<HealthStatus>`, `AcpAdapter.startSession()`
 - Produces: `HealthStatus` với `hint` đặc thù của từng agent khi thiếu cài đặt hoặc lỗi khởi tạo; lỗi `OrchestraError(AgentUnavailable, 'not_authenticated')` với `hint` đăng nhập.
 
-- [ ] **Step 1: Write failing test**
+- [x] **Step 1: Write failing test**
   Trong `packages/core/src/agents/registry.test.ts` và `acp-adapter.test.ts`:
   - Kiểm tra `codex` và `claude` builtin config có đúng `hint` cài đặt/đăng nhập.
   - Kiểm tra khi adapter chạy health check với binary lỗi / thoát mã lỗi, trả về `ready: false, installed: true` và `hint` của agent được bảo toàn.
   - Kiểm tra khi `startSession` gặp `AUTH_REQUIRED`, lỗi ném ra mang `hint` của agent.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
   Run: `npx vitest run packages/core/src/agents/acp/acp-adapter.test.ts`
   Expected: FAIL
 
-- [ ] **Step 3: Implement minimal code**
+- [x] **Step 3: Implement minimal code**
   Trong `packages/core/src/agents/acp/acp-adapter.ts`:
   - Đảm bảo `hint` được truyền từ `options.hint` vào kết quả `healthCheck()` cả khi `installed: false` và `ready: false`.
   - Trong `asUnavailable()` / lỗi `not_authenticated`, đính kèm `hint` từ `this.options.hint`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
   Run: `npx vitest run packages/core/src/agents`
   Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
   `git add packages/core/src/agents/acp/acp-adapter.ts packages/core/src/agents/acp/acp-adapter.test.ts packages/core/src/agents/registry.test.ts`
   `git commit -m "fix(agents): ensure agent hints attach to health status and auth errors"`
 
@@ -76,29 +76,29 @@
 - Consumes: `UpdateMapper.map(update: unknown): AgentEvent[] | null`, `UpdateMapper.finalText`
 - Produces: Chuỗi `AgentEvent` hoàn chỉnh từ chuỗi dòng JSON-RPC `session/update` của Codex và Claude.
 
-- [ ] **Step 1: Write transcript fixtures**
+- [x] **Step 1: Write transcript fixtures**
   Tạo các file fixture JSONL đại diện cho luồng cập nhật thực tế:
   - `e2e/fixtures/transcripts/codex/implement.jsonl`: gồm tool_call chạy lệnh terminal, tool_call_update kết quả, usage_update với USD cost, agent_message_chunk.
   - `e2e/fixtures/transcripts/claude/plan.jsonl`: gồm agent_thought_chunk, plan update, agent_message_chunk với kế hoạch.
   - `e2e/fixtures/transcripts/claude/review.jsonl`: gồm agent_thought_chunk, tool_call đọc file, file_edit diff, agent_message_chunk nhận xét.
 
-- [ ] **Step 2: Write failing test**
+- [x] **Step 2: Write failing test**
   Trong `packages/core/src/agents/acp/update-mapper.test.ts`:
   - Đọc file JSONL của Codex và đẩy từng dòng vào `UpdateMapper.map()`. Khẳng định thu được đúng chuỗi `AgentEvent` mong đợi (tool_call, usage, message).
   - Đọc file JSONL của Claude và kiểm tra các sự kiện thought, plan, file_edit, final text.
 
-- [ ] **Step 3: Run test to verify it fails**
+- [x] **Step 3: Run test to verify it fails**
   Run: `npx vitest run packages/core/src/agents/acp/update-mapper.test.ts`
   Expected: FAIL (nếu thiếu xử lý shape cụ thể hoặc fixture chưa tồn tại)
 
-- [ ] **Step 4: Implement minimal improvements in UpdateMapper (nếu có gap)**
+- [x] **Step 4: Implement minimal improvements in UpdateMapper (nếu có gap)**
   Cập nhật `packages/core/src/agents/acp/update-mapper.ts` để xử lý mượt mà mọi định dạng có trong transcript.
 
-- [ ] **Step 5: Run test to verify it passes**
+- [x] **Step 5: Run test to verify it passes**
   Run: `npx vitest run packages/core/src/agents/acp/update-mapper.test.ts`
   Expected: PASS
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
   `git add e2e/fixtures/transcripts packages/core/src/agents/acp/update-mapper.test.ts packages/core/src/agents/acp/update-mapper.ts`
   `git commit -m "test(acp): add codex and claude transcript fixtures and update-mapper coverage"`
 
@@ -117,15 +117,15 @@
   - Ghi nhận đường dẫn thực thi trên Windows: `resolveBundledBin` tìm đúng `node_modules/.bin/codex-acp.cmd`.
 - Cập nhật tiến độ hoàn thành Task 24 vào `docs/handover-p1r.md`.
 
-- [ ] **Step 1: Write documentation updates**
+- [x] **Step 1: Write documentation updates**
   Cập nhật `docs/decisions.md` và `docs/handover-p1r.md`.
 
-- [ ] **Step 2: Verification**
+- [x] **Step 2: Verification**
   Run: `pnpm typecheck && pnpm lint`
   Run: `cd packages/core && npx vitest run`
   Expected: All PASS.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
   `git add docs/decisions.md docs/handover-p1r.md`
   `git commit -m "docs: record task 24 codex acp adapter evaluation and decisions"`
 

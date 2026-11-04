@@ -92,12 +92,35 @@ export class AcpAdapter implements AgentAdapter {
       session = await this.launch(command, root, DENY_ALL);
       const init = await session.initialize();
       this.learn(init);
-      return { ready: true, installed: true, authenticated: 'unknown', version: init.agentInfo?.version };
+
+      let authenticated: boolean | 'unknown' = 'unknown';
+      let ready = true;
+      let detail: string | undefined;
+
+      try {
+        await session.newSession(root, []);
+        authenticated = true;
+      } catch (authErr) {
+        if (isAuthRequired(authErr)) {
+          authenticated = false;
+          ready = false;
+          detail = 'authentication required';
+        }
+      }
+
+      return {
+        ready,
+        installed: true,
+        authenticated,
+        version: init.agentInfo?.version,
+        ...(detail ? { detail, hint: this.options.hint } : {}),
+      };
     } catch (e) {
+      const isAuth = isAuthRequired(e);
       return {
         ready: false,
         installed: true,
-        authenticated: 'unknown',
+        authenticated: isAuth ? false : 'unknown',
         detail:
           e instanceof OrchestraError ? `${e.message} ${JSON.stringify(e.data ?? {})}` : (e as Error).message,
         hint: this.options.hint,
