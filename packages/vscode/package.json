@@ -79,6 +79,7 @@
         "commands": [
           { "name": "new", "description": "Create a new task" },
           { "name": "status", "description": "Check task status" },
+          { "name": "watch", "description": "Stream task progress" },
           { "name": "plan", "description": "Inspect task plan" },
           { "name": "review", "description": "Inspect review and diff" }
         ]
