@@ -103,4 +103,30 @@ describe('builtin agents', () => {
     writeFileSync(file, '', { mode: 0o755 });
     expect(resolveBundledBin('fake-acp', pkg).toLowerCase()).toBe(file.toLowerCase());
   });
+
+  it('models() returns the probed list; undefined before probing', async () => {
+    const registry = new AgentRegistry([mock()]);
+    expect(registry.models('mock')).toBeUndefined();
+    await registry.ensureHealth(['mock']);
+    expect(registry.models('mock')).toBeUndefined();
+
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'orchestra-models-'));
+    dirs.push(tmp);
+    const scnPath = path.join(tmp, 'scn.json');
+    writeFileSync(
+      scnPath,
+      JSON.stringify({
+        models: ['cx/gpt-6-luna', 'ds/deepseek-v4-flash'],
+        prompts: [[{ say: 'ok' }]],
+      }),
+    );
+    const registryWithModels = new AgentRegistry([
+      mock({
+        env: { ORCHESTRA_MOCK_SCENARIO: scnPath },
+      }),
+    ]);
+    expect(registryWithModels.models('mock')).toBeUndefined();
+    await registryWithModels.ensureHealth(['mock']);
+    expect(registryWithModels.models('mock')).toEqual(['cx/gpt-6-luna', 'ds/deepseek-v4-flash']);
+  });
 });

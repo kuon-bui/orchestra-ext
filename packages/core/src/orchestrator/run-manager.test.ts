@@ -136,6 +136,76 @@ describe('RunManager with the mock agent', () => {
     expect(existsSync(path.join(fx.worktree, 'src', 'mock-output.txt'))).toBe(true);
   });
 
+  it('records modelRequested, modelSource and the actual model after open', async () => {
+    const adapter = mockAdapter(
+      { models: ['a/x', 'b/y'], prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+    );
+    const { runId, done } = manager(adapter).start(
+      input(adapter, { model: 'b/y', modelSource: 'auto' }),
+    );
+    await done;
+    const run = fx.store.runs.get(runId);
+    expect(run).toMatchObject({
+      modelRequested: 'b/y',
+      model: 'b/y',
+      modelSource: 'auto',
+    });
+    const started = stored().find((e) => e.type === 'run.started');
+    expect(started?.payload).toMatchObject({
+      model: 'b/y',
+      modelSource: 'auto',
+    });
+  });
+
+  it('a model_changed event updates runs.model, keeps modelRequested and emits run.model_changed', async () => {
+    const adapter = mockAdapter(
+      { models: ['a/x', 'b/y'], prompts: [[{ switchModel: 'b/y' }, { say: 'switched' }]] },
+      scratch.path,
+    );
+    const { runId, done } = manager(adapter).start(
+      input(adapter, { model: 'a/x', modelSource: 'auto' }),
+    );
+    await done;
+    const run = fx.store.runs.get(runId);
+    expect(run?.model).toBe('b/y');
+    expect(run?.modelRequested).toBe('a/x');
+    const modelChanged = stored().find((e) => e.type === 'run.model_changed');
+    expect(modelChanged).toBeDefined();
+    expect(modelChanged?.payload).toMatchObject({
+      from: 'a/x',
+      to: 'b/y',
+      reason: 'agent',
+    });
+  });
+
+  it("ModelSelectionError ends the run failed with error.kind 'model'", async () => {
+    const adapter = mockAdapter(
+      { models: ['a/x', 'b/y'], fuzzyModels: { 'b/y': 'b/y-2' }, prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+    );
+    const { runId, done } = manager(adapter).start(
+      input(adapter, { model: 'b/y', modelSource: 'auto' }),
+    );
+    const outcome = await done;
+    expect(outcome.state).toBe('failed');
+    expect(outcome.error).toMatchObject({
+      kind: 'model',
+      detail: { reason: 'model_mismatch', requested: 'b/y', actual: 'b/y-2' },
+    });
+    expect(fx.store.runs.get(runId)?.state).toBe('failed');
+  });
+
+  it("no model requested: runs.model is the session's current model or null", async () => {
+    const adapter = mockAdapter(
+      { models: ['a/x', 'b/y'], prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+    );
+    const { runId, done } = manager(adapter).start(input(adapter));
+    await done;
+    expect(fx.store.runs.get(runId)?.model).toBe('a/x');
+  });
+
   it('moves the run through starting and running as the session opens', async () => {
     const adapter = new ScriptedAdapter({ gateStart: true });
     const { runId, done } = manager(adapter).start(input(adapter));

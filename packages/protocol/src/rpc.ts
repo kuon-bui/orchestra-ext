@@ -17,6 +17,7 @@ export const EVENT_TYPES = [
   'run.started',
   'run.output',
   'run.ended',
+  'run.model_changed',
   'permission.requested',
   'permission.resolved',
   'review.completed',

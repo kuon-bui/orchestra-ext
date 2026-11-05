@@ -383,26 +383,7 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
 
       case 'agents.list': {
         if (!registry) return [];
-        const ids = registry.ids();
-        const list: AgentInfo[] = [];
-        for (const id of ids) {
-          const cfg = registry.config(id);
-          if (!cfg) continue;
-          const health: HealthStatus = registry.cachedHealth(id) ?? {
-            ready: false,
-            installed: false,
-            authenticated: 'unknown',
-            detail: 'health not checked yet',
-          };
-          list.push({
-            id: cfg.id,
-            transport: cfg.transport,
-            roles: cfg.roles,
-            health,
-            version: health.version,
-          });
-        }
-        return list;
+        return await registry.listAgents();
       }
 
       case 'agents.check': {

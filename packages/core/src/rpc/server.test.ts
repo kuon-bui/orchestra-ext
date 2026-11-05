@@ -1,7 +1,8 @@
 import { WebSocket } from 'ws';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ConfigV1, CoreEvent } from '@orchestra/protocol';
+import type { AgentInfo, ConfigV1, CoreEvent } from '@orchestra/protocol';
 import { PROTOCOL_VERSION, ErrorCodes } from '@orchestra/protocol';
+import type { AgentRegistry } from '../agents/registry.ts';
 import { createTempRepo } from '../../test/helpers/temp-repo.ts';
 import type { TempRepo } from '../../test/helpers/temp-repo.ts';
 import { createStoreFixture } from '../../test/helpers/store-fixture.ts';
@@ -610,5 +611,80 @@ describe('RpcServer', () => {
     ).rejects.toMatchObject({
       code: -32602,
     });
+  });
+
+  it('agents.list includes models with tier and provider for an agent with modelTiers, and models without tier for one without', async () => {
+    const mockRegistry = {
+      ids: () => ['custom-tiers', 'custom-no-tiers'],
+      config: (id: string) => {
+        if (id === 'custom-tiers') {
+          return {
+            id,
+            transport: 'acp',
+            roles: ['planner'],
+            modelTiers: { 'cx/gpt-6-luna': { tier: 'quality', provider: 'openai' } },
+          };
+        }
+        return { id, transport: 'acp', roles: ['implementer'] };
+      },
+      cachedHealth: (id: string) => ({
+        ready: true,
+        installed: true,
+        authenticated: true,
+        models: ['cx/gpt-6-luna', 'ds/deepseek-v4-flash'],
+      }),
+      listAgents: async () => [
+        {
+          id: 'custom-tiers',
+          transport: 'acp',
+          roles: ['planner'],
+          health: { ready: true, installed: true, authenticated: true, models: ['cx/gpt-6-luna', 'ds/deepseek-v4-flash'] },
+          models: [
+            { id: 'cx/gpt-6-luna', tier: 'quality', provider: 'openai' },
+            { id: 'ds/deepseek-v4-flash', tier: 'balanced', provider: 'deepseek' },
+          ],
+        },
+        {
+          id: 'custom-no-tiers',
+          transport: 'acp',
+          roles: ['implementer'],
+          health: { ready: true, installed: true, authenticated: true, models: ['cx/gpt-6-luna'] },
+          models: [
+            { id: 'cx/gpt-6-luna', provider: 'openai' },
+          ],
+        },
+      ],
+    } as unknown as AgentRegistry;
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      registry: mockRegistry,
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    const res = await callRpc<AgentInfo[]>(ws, 2, 'agents.list', {});
+    expect(res).toHaveLength(2);
+    const withTiers = res.find((a) => a.id === 'custom-tiers');
+    expect(withTiers?.models).toEqual([
+      { id: 'cx/gpt-6-luna', tier: 'quality', provider: 'openai' },
+      { id: 'ds/deepseek-v4-flash', tier: 'balanced', provider: 'deepseek' },
+    ]);
+    const withoutTiers = res.find((a) => a.id === 'custom-no-tiers');
+    expect(withoutTiers?.models).toEqual([
+      { id: 'cx/gpt-6-luna', provider: 'openai' },
+    ]);
   });
 });

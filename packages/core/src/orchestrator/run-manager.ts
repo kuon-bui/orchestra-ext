@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
-import type { AgentEvent, ConfigV1, RunKind, SessionMode } from '@orchestra/protocol';
+import type { AgentEvent, ConfigV1, ModelSource, RunKind, SessionMode } from '@orchestra/protocol';
 import type { AgentAdapter, AgentSession, SessionHooks } from '../agents/types.ts';
 import type { BudgetTracker } from '../policy/budget-tracker.ts';
 import type { PermissionBroker } from '../policy/permission-broker.ts';
@@ -45,6 +45,10 @@ export type StartRunInput = {
   cwd: string;
   mode: SessionMode;
   prompt: string;
+  model?: string;
+  modelSource?: ModelSource;
+  fallbackFrom?: string;
+  ignoredPreferredModel?: string;
   timeouts?: { idleTimeoutMs?: number; hardTimeoutMs?: number };
 };
 
@@ -104,6 +108,8 @@ export class RunManager {
       kind: input.kind,
       agentId: input.agentId,
       state: 'queued',
+      modelRequested: input.model,
+      modelSource: input.modelSource,
     });
     const active: ActiveRun = {
       controller: new AbortController(),
@@ -189,10 +195,15 @@ export class RunManager {
       };
 
       session = await adapter.startSession(
-        { cwd: input.cwd, mode: input.mode, timeouts: input.timeouts },
+        { cwd: input.cwd, mode: input.mode, model: input.model, timeouts: input.timeouts },
         hooks,
       );
-      this.store.runs.update(runId, { sessionId: session.sessionId, pid: session.pid, state: 'running' });
+      this.store.runs.update(runId, {
+        sessionId: session.sessionId,
+        pid: session.pid,
+        state: 'running',
+        model: session.model ?? null,
+      });
 
       if (active.cancelRequested) {
         done = { kind: 'done', stopReason: 'cancelled', finalText: '' };
@@ -250,7 +261,16 @@ export class RunManager {
         runId,
         type: 'run.started',
         ts: now,
-        payload: { kind: input.kind, agentId: input.agentId, subtaskId: input.subtaskId, mode: input.mode },
+        payload: {
+          kind: input.kind,
+          agentId: input.agentId,
+          subtaskId: input.subtaskId,
+          mode: input.mode,
+          model: input.model ?? null,
+          modelSource: input.modelSource,
+          ...(input.fallbackFrom ? { fallbackFrom: input.fallbackFrom } : {}),
+          ...(input.ignoredPreferredModel ? { ignoredPreferredModel: input.ignoredPreferredModel } : {}),
+        },
       });
     });
   }
@@ -276,6 +296,18 @@ export class RunManager {
             });
             this.budgetTracker?.recordUsage(taskId, runId, event).catch((err) => {
               log.warn('budget tracker failed to record usage', { taskId, runId, error: String(err) });
+            });
+          } else if (event.kind === 'model_changed') {
+            const currentRun = this.store.runs.get(runId);
+            const from = currentRun?.model ?? currentRun?.modelRequested ?? null;
+            const to = event.model;
+            this.store.runs.update(runId, { model: to });
+            append({
+              taskId,
+              runId,
+              type: 'run.model_changed',
+              ts: this.clock.now(),
+              payload: { from, to, reason: 'agent' },
             });
           }
         }

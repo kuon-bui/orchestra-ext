@@ -1,5 +1,6 @@
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import { describe, expect, it } from 'vitest';
+import { ModelSelectionError } from '../agents/errors.ts';
 import { classifyRunEnd } from './run-outcome.ts';
 
 const startError = (reason: string) => new OrchestraError(ErrorCodes.AgentUnavailable, reason);
@@ -19,6 +20,25 @@ describe('classifyRunEnd startup failures', () => {
     expect(classifyRunEnd({ error: startError(reason), partialText: '' })).toMatchObject({
       state: 'failed',
       error: { kind, message: reason },
+    });
+  });
+
+  it('maps ModelSelectionError to error kind model with details', () => {
+    const err = new ModelSelectionError('model_mismatch', 'b/y', 'b/y-2', { some: 'details' });
+    expect(classifyRunEnd({ error: err, partialText: '' })).toEqual({
+      state: 'failed',
+      stopReason: undefined,
+      finalText: '',
+      error: {
+        kind: 'model',
+        message: 'model_mismatch',
+        detail: {
+          reason: 'model_mismatch',
+          requested: 'b/y',
+          actual: 'b/y-2',
+          details: { some: 'details' },
+        },
+      },
     });
   });
 });

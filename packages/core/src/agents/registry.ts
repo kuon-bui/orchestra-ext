@@ -7,6 +7,7 @@ import type { Logger } from '../util/log.ts';
 import type { Clock } from '../util/clock.ts';
 import { which } from '../util/which.ts';
 import { AcpAdapter } from './acp/acp-adapter.ts';
+import { providerOf, tierOf } from './model-catalog.ts';
 import type { AgentAdapter } from './types.ts';
 
 export type AgentConfig = {
@@ -123,6 +124,7 @@ export class AgentRegistry {
   /** Bumped when an agent's config changes so a probe of the old config cannot fill the cache. */
   private readonly generations = new Map<string, number>();
   private readonly active = new Map<string, number>();
+  private cooldownView?: (agentId: string, model: string) => number | undefined;
 
   constructor(configs: AgentConfig[], options: AgentRegistryOptions = {}) {
     this.healthTimeoutMs = options.healthTimeoutMs ?? HEALTH_TIMEOUT_MS;
@@ -274,6 +276,14 @@ export class AgentRegistry {
     return this.active.get(id) ?? 0;
   }
 
+  models(agentId: string): string[] | undefined {
+    return this.cachedHealth(agentId)?.models;
+  }
+
+  setCooldownView(fn: (agentId: string, model: string) => number | undefined): void {
+    this.cooldownView = fn;
+  }
+
   /** For `agents.list`: probes agents never probed, then reports the cached health. */
   async listAgents(): Promise<AgentInfo[]> {
     await this.ensureHealth();
@@ -284,6 +294,18 @@ export class AgentRegistry {
       const adapter = this.adapterMap.get(config.id);
       if (adapter) info.capabilities = adapter.capabilities;
       if (health.version) info.version = health.version;
+      if (health.models && health.models.length > 0) {
+        info.models = health.models.map((modelId) => {
+          const tier = tierOf(config, modelId);
+          const cooldownUntil = this.cooldownView?.(config.id, modelId);
+          return {
+            id: modelId,
+            ...(tier ? { tier } : {}),
+            provider: providerOf(config.id, modelId, config),
+            ...(cooldownUntil !== undefined ? { cooldownUntil } : {}),
+          };
+        });
+      }
       return info;
     });
   }

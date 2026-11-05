@@ -1,12 +1,12 @@
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { AgentEvent, RunState } from '@orchestra/protocol';
-import { AgentCrashedError, RunTimeoutError } from '../agents/errors.ts';
+import { AgentCrashedError, ModelSelectionError, RunTimeoutError } from '../agents/errors.ts';
 
 /**
  * `unavailable`: the agent cannot be launched at all (not installed, cannot be spawned). Other startup
  * failures (`startup_timeout`, `agent_exited`, `session_failed`, ...) are `other`: they may well pass.
  */
-export type RunErrorKind = 'timeout' | 'crash' | 'auth' | 'unavailable' | 'other';
+export type RunErrorKind = 'timeout' | 'crash' | 'auth' | 'unavailable' | 'model' | 'other';
 
 /** `AgentUnavailable` reasons meaning the agent's executable cannot be started. */
 const CANNOT_LAUNCH: readonly string[] = ['command_not_found', 'spawn_failed'];
@@ -35,6 +35,22 @@ const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : S
 export function classifyRunEnd({ done, error, partialText }: RunEnd): RunOutcome {
   const base = { stopReason: done?.stopReason, finalText: done?.finalText ?? partialText };
 
+  if (error instanceof ModelSelectionError) {
+    return {
+      ...base,
+      state: 'failed',
+      error: {
+        kind: 'model',
+        message: error.reason,
+        detail: {
+          reason: error.reason,
+          requested: error.requested,
+          actual: error.actual,
+          details: error.details,
+        },
+      },
+    };
+  }
   if (error instanceof RunTimeoutError) {
     return {
       ...base,
