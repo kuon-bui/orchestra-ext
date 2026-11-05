@@ -24,6 +24,7 @@ import { buildTaskFile } from './context-builder.ts';
 import { ImplementFlow } from './implement-flow.ts';
 import type { FlowEnd } from './implement-flow.ts';
 import { createIntegrator } from './integrator.ts';
+import { ModelSelector } from './model-selector.ts';
 import { Planner } from './planner.ts';
 import { createReviewEngine } from './review-engine.ts';
 import { RunManager } from './run-manager.ts';
@@ -238,10 +239,16 @@ export class Engine {
       guard: (taskId) => this.guardMainRepo(taskId),
       logger,
     });
+    const selector = new ModelSelector({
+      clock,
+      cooldownMs: () => (config().limits?.modelCooldownSec ?? 600) * 1000,
+    });
     this.scheduler = new Scheduler({
       taskService: this.taskService,
       registry: this.registry,
       config,
+      selector,
+      taskModels: (taskId) => store.tasks.get(taskId)?.models,
       startSubtask: (subtaskId, agentId) => this.startSubtask(subtaskId, agentId),
       excludedAgents: (subtaskId) => [...(this.excluded.get(subtaskId) ?? [])],
       engagedSubtasks: (taskId) => this.engaged.get(taskId)?.keys() ?? [],

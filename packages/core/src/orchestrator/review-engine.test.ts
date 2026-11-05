@@ -66,6 +66,9 @@ type AgentSpec = {
   scenario: Scenario;
   roles?: AgentRole[];
   maxConcurrent?: number;
+  model?: string;
+  modelTiers?: Record<string, { tier: any; provider?: string }>;
+  modelByKind?: Record<string, string>;
   /** Shares one prompt counter across the agent's processes, so `prompts[n]` is its n-th run. */
   stateful?: boolean;
   /** Replaces the mock agent's executable (an agent that cannot be started). */
@@ -93,6 +96,9 @@ function mockAgent(id: string, spec: AgentSpec, roles: AgentRole[]) {
     },
     roles: spec.roles ?? roles,
     maxConcurrent: spec.maxConcurrent ?? 2,
+    model: spec.model,
+    modelTiers: spec.modelTiers,
+    modelByKind: spec.modelByKind,
   };
 }
 
@@ -803,6 +809,48 @@ describe('choice of the reviewer', () => {
     expect(subtaskOf(task.id, 'S1').state).toBe('merged');
     expect(h.engine.registry.isHealthy('rev1')).toBe(false);
     expectSlotsBalanced(h);
+  });
+
+  it('review run receives model and modelSource from the selector', async () => {
+    const h = start({
+      agents: {
+        alpha: { scenario: IMPLEMENT, roles: ['implementer'] },
+        rev: {
+          scenario: {
+            models: ['cx/gpt-6-luna'],
+            prompts: [[{ result: review('approve') }]],
+          },
+          roles: ['reviewer'],
+          modelTiers: { 'cx/gpt-6-luna': { tier: 'quality', provider: 'openai' } },
+        },
+      },
+      reviewers: ['rev'],
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+    const reviewRun = runsOf(task.id).find((r) => r.kind === 'review');
+    expect(reviewRun).toBeDefined();
+    expect(reviewRun?.model).toBe('cx/gpt-6-luna');
+    expect(reviewRun?.modelSource).toBe('auto');
+  });
+
+  it('no reviewer pair left → subtask blocked no_reviewer with tried pairs in the payload', async () => {
+    const h = start({
+      agents: {
+        alpha: { scenario: IMPLEMENT, roles: ['implementer'] },
+        rev1: { scenario: 'crash', roles: ['reviewer'] },
+      },
+      reviewers: ['rev1'],
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+    expect(subtaskOf(task.id, 'S1').state).toBe('blocked');
+    const blockedEvent = events(task.id, 'subtask.state_changed').find(
+      (e) => (e.payload as { to?: string })?.to === 'blocked',
+    );
+    expect(blockedEvent).toBeDefined();
+    expect((blockedEvent?.payload as any)?.reason).toBe('no_reviewer');
+    expect((blockedEvent?.payload as any)?.tried).toEqual([{ agentId: 'rev1', model: null }]);
   });
 });
 

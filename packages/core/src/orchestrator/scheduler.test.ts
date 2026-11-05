@@ -15,6 +15,7 @@ import { createEventBus } from '../util/event-bus.ts';
 import { newId } from '../util/ids.ts';
 import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
+import { ModelSelector } from './model-selector.ts';
 import { Scheduler, providerOf } from './scheduler.ts';
 import type { SchedulerOptions, StartSubtask } from './scheduler.ts';
 import { TaskService } from './task-service.ts';
@@ -114,6 +115,7 @@ function world(
     registry,
     config: opts.cfg ?? config(),
     startSubtask,
+    selector: new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 }),
     excludedAgents: opts.excludedAgents,
     engagedSubtasks: opts.engagedSubtasks,
   });
@@ -254,6 +256,40 @@ describe('implementer selection', () => {
     const task = await runningTask({
       summary: 's',
       subtasks: [spec('S1', [], { preferredAgent: 'claude' })],
+    });
+    await w.scheduler.tick(task.id);
+    expect(w.started).toEqual([{ subtaskId: task.sub('S1'), agentId: 'claude' }]);
+  });
+
+  it('choose prefers an agent listing preferredModel when preferredAgent is unset', async () => {
+    const router = {
+      ...agent('9router', ['implementer']),
+      modelTiers: { 'ds/fast': { tier: 'fast' as const, provider: 'deepseek' } },
+    };
+    const w = world({
+      agents: [agent('claude', ['implementer']), router],
+      cfg: config({ maxParallelRuns: 1 }, { implementers: ['claude', '9router'] }),
+    });
+    const task = await runningTask({
+      summary: 's',
+      subtasks: [spec('S1', [], { preferredModel: 'ds/fast' })],
+    });
+    await w.scheduler.tick(task.id);
+    expect(w.started).toEqual([{ subtaskId: task.sub('S1'), agentId: '9router' }]);
+  });
+
+  it('preferredAgent wins over preferredModel when both are set', async () => {
+    const router = {
+      ...agent('9router', ['implementer']),
+      modelTiers: { 'ds/fast': { tier: 'fast' as const, provider: 'deepseek' } },
+    };
+    const w = world({
+      agents: [agent('claude', ['implementer']), router],
+      cfg: config({ maxParallelRuns: 1 }, { implementers: ['claude', '9router'] }),
+    });
+    const task = await runningTask({
+      summary: 's',
+      subtasks: [spec('S1', [], { preferredAgent: 'claude', preferredModel: 'ds/fast' })],
     });
     await w.scheduler.tick(task.id);
     expect(w.started).toEqual([{ subtaskId: task.sub('S1'), agentId: 'claude' }]);
@@ -584,8 +620,14 @@ describe('pickReviewer', () => {
     return registry;
   };
   const make = (registry: AgentRegistry, cfg: ConfigV1) =>
-    new Scheduler({ taskService: service, registry, config: cfg, startSubtask: async () => {} });
-  const sub = { id: 'S' };
+    new Scheduler({
+      taskService: service,
+      registry,
+      config: cfg,
+      startSubtask: async () => {},
+      selector: new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 }),
+    });
+  const sub = { id: 'S', taskId: 'T' };
   const all = [
     agent('claude', ['implementer', 'reviewer']),
     agent('codex', ['implementer', 'reviewer']),
@@ -594,8 +636,8 @@ describe('pickReviewer', () => {
 
   it('is never the implementer when different reviewers are required', async () => {
     const s = make(await registryWith(all), config({}, { reviewers: ['claude', 'codex'] }));
-    expect(s.pickReviewer(sub, 'claude')).toBe('codex');
-    expect(s.pickReviewer(sub, 'codex')).toBe('claude');
+    expect(s.pickReviewer(sub, 'claude')?.agentId).toBe('codex');
+    expect(s.pickReviewer(sub, 'codex')?.agentId).toBe('claude');
   });
 
   it('prefers a different provider when the same-provider agent is listed first', async () => {
@@ -608,7 +650,7 @@ describe('pickReviewer', () => {
       await registryWith(agents),
       config({ requireDifferentReviewer: false }, { reviewers: ['claude', 'codex', 'custom'] }),
     );
-    expect(s.pickReviewer(sub, 'claude')).toBe('codex');
+    expect(s.pickReviewer(sub, 'claude')?.agentId).toBe('codex');
   });
 
   it('may reuse the implementer when allowed and nobody else qualifies', async () => {
@@ -616,7 +658,7 @@ describe('pickReviewer', () => {
       await registryWith(all),
       config({ requireDifferentReviewer: false }, { reviewers: ['claude'] }),
     );
-    expect(s.pickReviewer(sub, 'claude')).toBe('claude');
+    expect(s.pickReviewer(sub, 'claude')?.agentId).toBe('claude');
   });
 
   it('picks an implementer for a task-level run: healthy, least loaded, configured order', async () => {
@@ -641,7 +683,7 @@ describe('pickReviewer', () => {
 
   it('skips unhealthy agents and agents without the reviewer role', async () => {
     const s = make(await registryWith(all, ['codex']), config({}, { reviewers: ['codex', 'claude', 'agy'] }));
-    expect(s.pickReviewer(sub, 'claude')).toBe('agy');
+    expect(s.pickReviewer(sub, 'claude')?.agentId).toBe('agy');
     const noRole = make(
       await registryWith([agent('claude', ['implementer']), agent('codex', ['implementer'])]),
       config({}, { reviewers: ['codex'] }),
@@ -651,14 +693,79 @@ describe('pickReviewer', () => {
 
   it('leaves out the reviewers named in exclude, then has none', async () => {
     const s = make(await registryWith(all), config({}, { reviewers: ['claude', 'codex', 'agy'] }));
-    expect(s.pickReviewer(sub, 'claude', { exclude: ['codex'] })).toBe('agy');
+    expect(s.pickReviewer(sub, 'claude', { exclude: ['codex'] })?.agentId).toBe('agy');
     expect(s.pickReviewer(sub, 'claude', { exclude: ['codex', 'agy'] })).toBeUndefined();
   });
 
   it('falls back to the same provider when it is all there is', async () => {
     const agents = [agent('claude', ['reviewer']), agent('claude-2', ['reviewer'])];
     const s = make(await registryWith(agents), config({}, { reviewers: ['claude-2'] }));
-    expect(s.pickReviewer(sub, 'claude')).toBe('claude-2');
+    expect(s.pickReviewer(sub, 'claude')?.agentId).toBe('claude-2');
+  });
+
+  it('one agent, two models: implementer 9router:ds/x, reviewer 9router:cx/y is allowed', async () => {
+    const routerAgent = {
+      ...agent('9router', ['implementer', 'reviewer']),
+      modelTiers: {
+        'cx/y': { tier: 'quality' as const, provider: 'openai' },
+        'ds/x': { tier: 'balanced' as const, provider: 'deepseek' },
+      },
+    };
+    const s = make(await registryWith([routerAgent]), config({}, { reviewers: ['9router'] }));
+    const reviewer = s.pickReviewer(sub, { agentId: '9router', model: 'ds/x' });
+    expect(reviewer).toEqual({ agentId: '9router', model: 'cx/y', source: 'auto' });
+  });
+
+  it('reviewer prefers another provider: implementer ds → reviewer picks cx over second ds model', async () => {
+    const routerAgent = {
+      ...agent('9router', ['implementer', 'reviewer']),
+      modelTiers: {
+        'ds/b': { tier: 'balanced' as const, provider: 'deepseek' },
+        'cx/c': { tier: 'balanced' as const, provider: 'openai' },
+      },
+    };
+    const s = make(
+      await registryWith([routerAgent]),
+      config({ requireDifferentReviewer: false }, { reviewers: ['9router'] }),
+    );
+    const reviewer = s.pickReviewer(sub, { agentId: '9router', model: 'ds/a' });
+    expect(reviewer?.model).toBe('cx/c');
+  });
+
+  it('without modelTiers the old rule holds: claude implementer is never claude reviewer', async () => {
+    const s = make(await registryWith(all), config({}, { reviewers: ['claude'] }));
+    expect(s.pickReviewer(sub, { agentId: 'claude', model: null })).toBeUndefined();
+  });
+
+  it('same pair is never chosen; modelByKind.review equal to implement pair moves to next candidate, none → undefined', async () => {
+    const routerAgent = {
+      ...agent('9router', ['implementer', 'reviewer']),
+      modelTiers: {
+        'ds/x': { tier: 'balanced' as const, provider: 'deepseek' },
+      },
+      modelByKind: {
+        review: 'ds/x',
+      },
+    };
+    const s = make(await registryWith([routerAgent]), config({}, { reviewers: ['9router'] }));
+    expect(s.pickReviewer(sub, { agentId: '9router', model: 'ds/x' })).toBeUndefined();
+  });
+
+  it('exclude takes pairs', async () => {
+    const routerAgent = {
+      ...agent('9router', ['implementer', 'reviewer']),
+      modelTiers: {
+        'cx/y': { tier: 'quality' as const, provider: 'openai' },
+        'gemini/z': { tier: 'quality' as const, provider: 'google' },
+      },
+    };
+    const s = make(await registryWith([routerAgent]), config({}, { reviewers: ['9router'] }));
+    const r1 = s.pickReviewer(
+      sub,
+      { agentId: 'other', model: null },
+      { exclude: [{ agentId: '9router', model: 'cx/y' }] },
+    );
+    expect(r1).toEqual({ agentId: '9router', model: 'gemini/z', source: 'auto' });
   });
 });
 

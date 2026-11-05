@@ -1,9 +1,11 @@
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
-import type { ConfigV1, RunState, SubtaskRecord, TaskDetail } from '@orchestra/protocol';
+import type { ConfigV1, ModelPins, ModelSource, RunState, SubtaskRecord, TaskDetail } from '@orchestra/protocol';
 import type { AgentRegistry } from '../agents/registry.ts';
 import { DEFAULT_CONFIG } from '../config/defaults.ts';
+import { systemClock } from '../util/clock.ts';
 import type { Logger } from '../util/log.ts';
 import { createKeyedMutex } from '../util/mutex.ts';
+import { ModelSelector } from './model-selector.ts';
 import type { TaskService } from './task-service.ts';
 
 /** Runs that occupy a slot of the task's `maxParallelRuns`. */
@@ -18,6 +20,12 @@ export const NO_AGENT_REASON = 'no_agent';
 
 import { providerOf } from '../agents/model-catalog.ts';
 export { providerOf };
+
+export type ReviewerChoice = {
+  agentId: string;
+  model: string | null;
+  source: ModelSource;
+};
 
 export type SchedulerRegistry = Pick<
   AgentRegistry,
@@ -42,6 +50,8 @@ export type SchedulerOptions = {
   /** A getter picks up config reloads. */
   config: ConfigV1 | (() => ConfigV1);
   startSubtask: StartSubtask;
+  selector?: ModelSelector;
+  taskModels?: (taskId: string) => ModelPins | undefined;
   /** Agents never to pick for a subtask (one that timed out or stayed rate limited on it). */
   excludedAgents?: (subtaskId: string) => readonly string[];
   /**
@@ -67,10 +77,13 @@ export type ImplementerAvailability = Choice['kind'];
  */
 export class Scheduler {
   private readonly options: SchedulerOptions;
+  private readonly selector: ModelSelector;
   private readonly mutex = createKeyedMutex();
 
   constructor(options: SchedulerOptions) {
     this.options = options;
+    this.selector =
+      options.selector ?? new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 });
   }
 
   /** Starts as many `ready` subtasks of a running task as the limits allow; blocks those no agent can take. */
@@ -79,27 +92,109 @@ export class Scheduler {
   }
 
   /**
-   * The reviewer for a subtask implemented by `implementerId`: the first healthy `roles.reviewers` agent
-   * with the reviewer role, never the implementer when `requireDifferentReviewer` (default true), and
-   * preferring one of another provider. `options.exclude` lists reviewers already tried. Undefined
+   * The reviewer for a subtask implemented by `implementer`: the first healthy `roles.reviewers` agent
+   * with the reviewer role, never the implementer pair when `requireDifferentReviewer` (default true), and
+   * preferring one of another provider. `options.exclude` lists reviewer pairs already tried. Undefined
    * when there is none. Reads cached health only.
    */
   pickReviewer(
-    _subtask: Pick<SubtaskRecord, 'id'>,
-    implementerId: string,
-    options: { exclude?: readonly string[] } = {},
-  ): string | undefined {
+    subtask: Pick<SubtaskRecord, 'id'> & Partial<Pick<SubtaskRecord, 'taskId'>>,
+    implementer: { agentId: string; model: string | null } | string,
+    options: { exclude?: readonly ({ agentId: string; model: string | null } | string)[] } = {},
+  ): ReviewerChoice | undefined {
     const { registry } = this.options;
+    const selector = this.selector;
     const config = this.config();
     const requireDifferent = config.orchestration?.requireDifferentReviewer ?? true;
-    const candidates = this.candidates(config.roles?.reviewers, 'reviewer').filter(
-      (id) =>
-        registry.isHealthy(id) &&
-        !(requireDifferent && id === implementerId) &&
-        !options.exclude?.includes(id),
+
+    const implPair =
+      typeof implementer === 'string' ? { agentId: implementer, model: null } : implementer;
+    const excludePairs =
+      options.exclude?.map((e) => (typeof e === 'string' ? { agentId: e, model: null } : e)) ?? [];
+
+    const candidates = this.candidates(config.roles?.reviewers, 'reviewer').filter((id) =>
+      registry.isHealthy(id),
     );
-    const provider = providerOf(implementerId);
-    return candidates.find((id) => providerOf(id) !== provider) ?? candidates[0];
+
+    const taskPins = subtask.taskId ? this.options.taskModels?.(subtask.taskId) : undefined;
+    let subtaskInfo: { complexity?: any; reviewRound: number } | undefined;
+    if (subtask.taskId) {
+      try {
+        const taskDetail = this.options.taskService.getTask(subtask.taskId);
+        const subtaskRecord = taskDetail?.subtasks.find((s) => s.id === subtask.id);
+        const plan = taskDetail?.plans.find((p) => p.id === subtaskRecord?.planId);
+        const planSubtask = plan?.body.subtasks.find((s) => s.key === subtaskRecord?.key);
+        subtaskInfo = {
+          complexity: planSubtask?.complexity,
+          reviewRound: subtaskRecord?.reviewRound ?? 0,
+        };
+      } catch {
+        // Task not found in store (e.g. unit tests without seeded task)
+      }
+    }
+
+    const implProvider = providerOf(
+      implPair.agentId,
+      implPair.model,
+      registry.config(implPair.agentId),
+    );
+
+    const choices: ReviewerChoice[] = [];
+
+    for (const agentId of candidates) {
+      const cfg = registry.config(agentId);
+      if (!cfg) continue;
+
+      const agentExcludedModels = excludePairs
+        .filter((e) => e.agentId === agentId && e.model !== null)
+        .map((e) => e.model as string);
+      const isWholeAgentExcluded = excludePairs.some(
+        (e) => e.agentId === agentId && (e.model === null || !cfg.modelTiers),
+      );
+
+      if (isWholeAgentExcluded && !cfg.modelTiers) {
+        continue;
+      }
+
+      const sel = selector.select({
+        kind: 'review',
+        agentId,
+        agent: cfg,
+        available: (registry as any).models?.(agentId),
+        pins: taskPins,
+        subtask: subtaskInfo,
+        avoidProvider: implProvider,
+        avoidPair: requireDifferent ? implPair : undefined,
+        exclude: agentExcludedModels,
+      });
+
+      if (!sel.ok) continue;
+
+      if (
+        excludePairs.some(
+          (e) =>
+            e.agentId === agentId &&
+            (e.model === sel.model || (e.model === null && sel.model === null)),
+        )
+      ) {
+        continue;
+      }
+
+      choices.push({
+        agentId,
+        model: sel.model,
+        source: sel.source,
+      });
+    }
+
+    if (choices.length === 0) return undefined;
+
+    const diffProvider = choices.find((c) => {
+      const prov = providerOf(c.agentId, c.model, registry.config(c.agentId));
+      return prov !== implProvider;
+    });
+
+    return diffProvider ?? choices[0];
   }
 
   /**
@@ -222,7 +317,9 @@ export class Scheduler {
     const { registry } = this.options;
     const config = this.config();
     const plan = detail.plans.find((p) => p.id === subtask.planId);
-    const preferred = plan?.body.subtasks.find((s) => s.key === subtask.key)?.preferredAgent;
+    const planSubtask = plan?.body.subtasks.find((s) => s.key === subtask.key);
+    const preferred = planSubtask?.preferredAgent;
+    const preferredModel = planSubtask?.preferredModel;
 
     const state = (id: string) => registry.healthState(id);
     const free = (id: string) => registry.activeRuns(id) < (registry.config(id)?.maxConcurrent ?? 0);
@@ -239,6 +336,18 @@ export class Scheduler {
       free(preferred)
     ) {
       return { kind: 'start', agentId: preferred };
+    }
+
+    if (preferred === undefined && preferredModel !== undefined) {
+      const modelAgent = pool
+        .filter(free)
+        .find((id) => {
+          const cfg = registry.config(id);
+          return cfg?.modelTiers !== undefined && preferredModel in cfg.modelTiers;
+        });
+      if (modelAgent !== undefined) {
+        return { kind: 'start', agentId: modelAgent };
+      }
     }
     const anyHealthy = pool.length > 0 || preferredCandidates.some((id) => state(id) === 'healthy');
     // Spec 13 blocks only when no healthy agent is left; an agent whose health is unknown may still be one.

@@ -104,7 +104,7 @@ export class ModelSelector {
     const conflictsWithAvoidPair = (m: string | null) =>
       input.avoidPair !== undefined &&
       input.avoidPair.agentId === input.agentId &&
-      input.avoidPair.model === m;
+      (input.avoidPair.model === m || m === null);
 
     let ignoredPreferredModel: string | undefined;
 

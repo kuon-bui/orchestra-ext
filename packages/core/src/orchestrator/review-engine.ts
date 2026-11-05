@@ -10,6 +10,7 @@ import { buildPrompt } from './prompts.ts';
 import { RESULT_FILE, buildCorrectionPrompt, extractResult } from './result-extractor.ts';
 import { runTimeouts } from './run-manager.ts';
 import type { RunOutcome } from './run-outcome.ts';
+import type { ReviewerChoice } from './scheduler.ts';
 import { TERMINAL_TASK_STATES } from './state-machine.ts';
 
 export const DIFF_FILE = 'ORCHESTRA_DIFF.patch';
@@ -68,21 +69,38 @@ class DefaultReviewEngine implements ReviewEngine {
     const subtask = store.subtasks.get(subtaskId);
     if (subtask?.state !== 'in_review') return;
     const { taskId } = subtask;
-    const implementer = subtask.assignedAgent ?? '';
 
-    const tried: string[] = [];
+    const runs = store.runs
+      .listByTask(taskId)
+      .filter(
+        (r) =>
+          r.subtaskId === subtaskId &&
+          (r.kind === 'implement' || r.kind === 'fix') &&
+          r.state === 'succeeded',
+      );
+    const lastRun = runs.at(-1);
+    const implementer = {
+      agentId: lastRun?.agentId ?? subtask.assignedAgent ?? '',
+      model: lastRun?.model ?? null,
+    };
+
+    const tried: { agentId: string; model: string | null }[] = [];
     while (tried.length < MAX_REVIEWERS) {
       if (!this.running(taskId)) return;
       const reviewer = scheduler.pickReviewer(subtask, implementer, { exclude: tried });
       if (reviewer === undefined) break;
-      tried.push(reviewer);
+      tried.push({ agentId: reviewer.agentId, model: reviewer.model });
       const attempt = await this.attempt(subtaskId, reviewer);
       if (attempt.kind === 'stopped') return;
       if (attempt.kind === 'reviewed') {
         await this.apply(subtaskId, attempt.review, attempt.runId, attempt.reviewer);
         return;
       }
-      logger.warn('review: reviewer failed', { subtaskId, reviewer, reason: attempt.reason });
+      logger.warn('review: reviewer failed', {
+        subtaskId,
+        reviewer: reviewer.agentId,
+        reason: attempt.reason,
+      });
     }
     // A paused task keeps the subtask in review: the review starts again when the task resumes.
     if (this.running(taskId)) {
@@ -91,21 +109,21 @@ class DefaultReviewEngine implements ReviewEngine {
   }
 
   /** One reviewer's attempt, holding its slot for the runs of the attempt; the slot is released exactly once. */
-  private async attempt(subtaskId: string, reviewer: string): Promise<Attempt> {
+  private async attempt(subtaskId: string, reviewer: ReviewerChoice): Promise<Attempt> {
     const { registry } = this.modules;
     const taskId = this.subtask(subtaskId).taskId;
     const inReview = () => this.modules.store.subtasks.get(subtaskId)?.state === 'in_review';
-    if (!(await this.modules.acquireSlot(reviewer, taskId, inReview))) {
+    if (!(await this.modules.acquireSlot(reviewer.agentId, taskId, inReview))) {
       return this.running(taskId) ? { kind: 'failed', reason: 'no_slot' } : { kind: 'stopped' };
     }
     try {
       return await this.runReview(subtaskId, reviewer);
     } finally {
-      registry.release(reviewer);
+      registry.release(reviewer.agentId);
     }
   }
 
-  private async runReview(subtaskId: string, reviewer: string): Promise<Attempt> {
+  private async runReview(subtaskId: string, reviewer: ReviewerChoice): Promise<Attempt> {
     const { workspace, runManager, taskService, config } = this.modules;
     const initial = this.subtask(subtaskId);
     const { taskId } = initial;
@@ -129,7 +147,9 @@ class DefaultReviewEngine implements ReviewEngine {
         taskId,
         subtaskId,
         kind: 'review',
-        agentId: reviewer,
+        agentId: reviewer.agentId,
+        model: reviewer.model ?? undefined,
+        modelSource: reviewer.source,
         cwd: worktree,
         mode: 'read_only',
         prompt,
@@ -139,12 +159,12 @@ class DefaultReviewEngine implements ReviewEngine {
 
       // Fail closed: a worktree that still holds what the reviewer left must never reach a fix or a merge.
       try {
-        await this.keepReadOnly(subtaskId, handle.runId, reviewer, worktree, { branch, head });
+        await this.keepReadOnly(subtaskId, handle.runId, reviewer.agentId, worktree, { branch, head });
       } catch (error) {
         this.modules.logger.error('review: could not restore the worktree', {
           subtaskId,
           runId: handle.runId,
-          reviewer,
+          reviewer: reviewer.agentId,
           error: messageOf(error),
         });
         return { kind: 'failed', reason: `worktree_not_restored: ${messageOf(error)}` };
@@ -154,16 +174,16 @@ class DefaultReviewEngine implements ReviewEngine {
         await this.settle(subtaskId, 'failed', 'main_repo_modified');
         return { kind: 'stopped' };
       }
-      if (outcome.state !== 'succeeded') return this.failed(reviewer, handle.runId, outcome);
+      if (outcome.state !== 'succeeded') return this.failed(reviewer.agentId, handle.runId, outcome);
 
       const extracted = extractResult(worktree, outcome.finalText, 'review.v1');
       if (extracted.ok) {
-        return { kind: 'reviewed', review: extracted.value, runId: handle.runId, reviewer };
+        return { kind: 'reviewed', review: extracted.value, runId: handle.runId, reviewer: reviewer.agentId };
       }
       correction = extracted.errors;
       this.modules.logger.warn('review: invalid review.v1', {
         subtaskId,
-        reviewer,
+        reviewer: reviewer.agentId,
         runId: handle.runId,
         errors: extracted.errors.slice(0, 5),
       });
