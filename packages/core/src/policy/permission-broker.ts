@@ -530,7 +530,14 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
 
     if (verdict === 'ask') {
       const { option } = await askUser(pending, req.options, signal);
-      if (option) return { optionId: option.optionId };
+      if (option) {
+        if (option.kind === 'allow_always') {
+          const once = pick(['allow_once']);
+          if (once) return { optionId: once.optionId };
+          logger.warn('permission: no allow_once option, passing allow_always', { requestId: req.id });
+        }
+        return { optionId: option.optionId };
+      }
       return signal.aborted ? { cancelled: true } : answerWith(pick(['reject_once', 'reject_always']));
     }
     if (verdict === 'allow') {

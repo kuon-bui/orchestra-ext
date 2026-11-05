@@ -8,6 +8,7 @@ export const WORKTREE_EXCLUDES = [
   'ORCHESTRA_TASK.md',
   'ORCHESTRA_RESULT.json',
   'ORCHESTRA_DIFF.patch',
+  '.claude/settings.local.json',
 ] as const;
 
 const IDENTITY_ARGS = [

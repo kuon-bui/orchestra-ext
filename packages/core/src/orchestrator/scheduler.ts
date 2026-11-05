@@ -16,10 +16,8 @@ const MAX_HEALTH_ROUNDS = 3;
 
 export const NO_AGENT_REASON = 'no_agent';
 
-const PROVIDERS: Record<string, string> = { claude: 'anthropic', codex: 'openai', agy: 'google' };
-
-/** Which vendor backs an agent: the built-in ids map to their vendor, a custom agent is its own provider. */
-export const providerOf = (agentId: string): string => PROVIDERS[agentId] ?? agentId;
+import { providerOf } from '../agents/model-catalog.ts';
+export { providerOf };
 
 export type SchedulerRegistry = Pick<
   AgentRegistry,

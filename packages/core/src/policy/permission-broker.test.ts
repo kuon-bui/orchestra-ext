@@ -514,11 +514,11 @@ describe('broker hooks', () => {
   });
 
   describe('onPermission', () => {
-    it('asks the user and returns the chosen option', async () => {
+    it('a user allow_always answer is sent to the agent as its allow_once option', async () => {
       asker.mockResolvedValue('o-always');
       const { hooks: h, runId } = hooks();
-      const req = permissionRequest({ tool: 'Run tests', detail: { kind: 'other' } });
-      expect(await h.onPermission(req, noAbort)).toEqual({ optionId: 'o-always' });
+      const req = permissionRequest({ tool: 'Run tests', detail: { kind: 'terminal', command: 'npm test' } });
+      expect(await h.onPermission(req, noAbort)).toEqual({ optionId: 'o-allow' });
       expect(asker.mock.calls[0]![0]).toMatchObject({
         id: 'req-1',
         runId,
@@ -530,6 +530,22 @@ describe('broker hooks', () => {
         decidedBy: 'user',
         tool: 'Run tests',
       });
+      // Second identical command in same task is auto-allowed by policy (the allowlist still updated)
+      expect(await h.onTerminal({ command: 'npm', args: ['test'], cwd: fx.worktree, env: {} })).toBe('allow');
+    });
+
+    it('allow_always is passed through with a warning when the request has no allow_once option', async () => {
+      asker.mockResolvedValue('o-always');
+      const { hooks: h } = hooks();
+      const req = permissionRequest({
+        tool: 'Run tests',
+        detail: { kind: 'other' },
+        options: [
+          { optionId: 'o-always', name: 'Allow always', kind: 'allow_always' },
+          { optionId: 'o-reject', name: 'Reject', kind: 'reject_once' },
+        ],
+      });
+      expect(await h.onPermission(req, noAbort)).toEqual({ optionId: 'o-always' });
     });
 
     it('maps a user denial to a reject option', async () => {

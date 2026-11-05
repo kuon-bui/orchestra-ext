@@ -33,6 +33,7 @@ async function worktree(key: string, branch = `orchestra/T1-${key}`): Promise<st
 }
 
 function write(dir: string, rel: string, content: string): void {
+  mkdirSync(path.join(dir, path.dirname(rel)), { recursive: true });
   writeFileSync(path.join(dir, rel), content);
 }
 
@@ -233,6 +234,10 @@ describe('worktrees', () => {
 });
 
 describe('excluded files', () => {
+  it('WORKTREE_EXCLUDES contains .claude/settings.local.json', () => {
+    expect(WORKTREE_EXCLUDES).toContain('.claude/settings.local.json');
+  });
+
   it('never commits the Orchestra files', async () => {
     const dir = await worktree('k1');
     for (const name of WORKTREE_EXCLUDES) write(dir, name, 'secret');
