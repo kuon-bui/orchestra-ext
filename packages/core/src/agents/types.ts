@@ -34,6 +34,8 @@ export type StartSessionOptions = SessionOptions & {
 export interface AgentSession {
   readonly sessionId: string;
   readonly pid: number;
+  readonly model?: string;
+  readonly models?: string[];
   prompt(input: PromptInput, signal: AbortSignal): AsyncIterable<AgentEvent>;
   /** Sends `session/cancel`; if the agent has not ended the turn after the grace period, kills it. */
   cancel(): Promise<void>;

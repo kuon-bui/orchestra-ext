@@ -113,6 +113,7 @@ export class AcpAdapter implements AgentAdapter {
         installed: true,
         authenticated,
         version: init.agentInfo?.version,
+        models: session.models,
         ...(detail ? { detail, hint: this.options.hint } : {}),
       };
     } catch (e) {
@@ -162,6 +163,17 @@ export class AcpAdapter implements AgentAdapter {
   }
 
   private async open(
+    session: AcpSession,
+    init: InitializeResponse,
+    opts: StartSessionOptions,
+  ): Promise<void> {
+    await this.establishSession(session, init, opts);
+    if (opts.model) {
+      await session.applyModel(opts.model);
+    }
+  }
+
+  private async establishSession(
     session: AcpSession,
     init: InitializeResponse,
     opts: StartSessionOptions,

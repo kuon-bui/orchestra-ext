@@ -46,6 +46,7 @@ export const stepSchemas = {
   error: z.strictObject({
     error: z.strictObject({ message: z.string(), code: z.number().int().optional() }),
   }),
+  switchModel: z.strictObject({ switchModel: z.string() }),
   stop: z.strictObject({ stop: z.enum(['end_turn', 'refusal', 'max_tokens']) }),
 } as const;
 
@@ -57,6 +58,10 @@ export type Scenario = {
   requireAuth?: boolean;
   authFails?: boolean;
   ignoreCancel?: boolean;
+  models?: string[];
+  failModels?: string[];
+  fuzzyModels?: Record<string, string>;
+  groupModels?: boolean;
   prompts: Step[][];
 };
 
@@ -64,6 +69,10 @@ const topLevelSchema = z.strictObject({
   requireAuth: z.boolean().optional(),
   authFails: z.boolean().optional(),
   ignoreCancel: z.boolean().optional(),
+  models: z.array(z.string()).optional(),
+  failModels: z.array(z.string()).optional(),
+  fuzzyModels: z.record(z.string(), z.string()).optional(),
+  groupModels: z.boolean().optional(),
   prompts: z.array(z.array(z.record(z.string(), z.unknown()))).min(1),
 });
 
@@ -99,8 +108,8 @@ export function parseScenario(raw: unknown): Scenario {
     }),
   );
   if (errors.length > 0) throw new ScenarioError(errors.join('\n'));
-  const { requireAuth, authFails, ignoreCancel } = top.data;
-  return { requireAuth, authFails, ignoreCancel, prompts };
+  const { requireAuth, authFails, ignoreCancel, models, failModels, fuzzyModels, groupModels } = top.data;
+  return { requireAuth, authFails, ignoreCancel, models, failModels, fuzzyModels, groupModels, prompts };
 }
 
 export function loadScenario(file: string): Scenario {

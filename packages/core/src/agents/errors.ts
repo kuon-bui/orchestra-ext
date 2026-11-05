@@ -46,3 +46,26 @@ export class AgentRequestError extends Error {
     this.data = data;
   }
 }
+
+export type ModelSelectionErrorReason = 'model_unavailable' | 'model_mismatch' | 'model_unsupported';
+
+export class ModelSelectionError extends Error {
+  readonly reason: ModelSelectionErrorReason;
+  readonly requested: string;
+  readonly actual?: string;
+  readonly details?: unknown;
+
+  constructor(
+    reason: ModelSelectionErrorReason,
+    requested: string,
+    actual?: string,
+    details?: unknown,
+  ) {
+    super(`model selection failed: ${reason} (requested: ${requested}${actual ? `, actual: ${actual}` : ''})`);
+    this.name = 'ModelSelectionError';
+    this.reason = reason;
+    this.requested = requested;
+    this.actual = actual;
+    this.details = details;
+  }
+}

@@ -102,6 +102,50 @@ describe('UpdateMapper', () => {
     ).toEqual([{ kind: 'usage', inputTokens: 10 }]);
   });
 
+  it('config_option_update with a new model currentValue → model_changed; same value → null; non-model option → null', () => {
+    const m = new UpdateMapper();
+    expect(
+      m.map({
+        sessionUpdate: 'config_option_update',
+        configOptions: [{ id: 'theme', category: 'theme', currentValue: 'dark' }],
+      }),
+    ).toBeNull();
+
+    expect(
+      m.map({
+        sessionUpdate: 'config_option_update',
+        configOptions: [{ id: 'model', category: 'model', currentValue: 'cx/gpt-6-luna' }],
+      }),
+    ).toEqual([{ kind: 'model_changed', model: 'cx/gpt-6-luna' }]);
+
+    expect(
+      m.map({
+        sessionUpdate: 'config_option_update',
+        configOptions: [{ id: 'model', category: 'model', currentValue: 'cx/gpt-6-luna' }],
+      }),
+    ).toBeNull();
+
+    expect(
+      m.map({
+        sessionUpdate: 'config_option_update',
+        configOptions: [{ id: 'model', category: 'model', currentValue: 'ds/deepseek-v4-flash' }],
+      }),
+    ).toEqual([{ kind: 'model_changed', model: 'ds/deepseek-v4-flash' }]);
+  });
+
+  it('usage_update carrying _meta["_claude/model"] different from the session model → only a usage event, never model_changed', () => {
+    const m = new UpdateMapper();
+    m.setKnownModel('cx/gpt-6-luna');
+    const events = m.map({
+      sessionUpdate: 'usage_update',
+      used: 100,
+      size: 1000,
+      cost: { amount: 0.1, currency: 'USD' },
+      _meta: { '_claude/model': 'haiku', inputTokens: 50, outputTokens: 25 },
+    });
+    expect(events).toEqual([{ kind: 'usage', costUsd: 0.1, inputTokens: 50, outputTokens: 25 }]);
+  });
+
   it('returns null for kinds without a mapping and tolerates malformed input', () => {
     const m = new UpdateMapper();
     expect(m.map({ sessionUpdate: 'current_mode_update', currentModeId: 'x' })).toBeNull();

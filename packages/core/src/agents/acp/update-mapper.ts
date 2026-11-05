@@ -47,10 +47,15 @@ export class UpdateMapper {
   private answer = '';
   private answerMessageId: string | undefined;
   private otherSinceAnswer = false;
+  private lastKnownModel: string | undefined;
 
   /** Answer-channel text of the current turn. */
   get finalText(): string {
     return this.answer;
+  }
+
+  setKnownModel(model: string): void {
+    this.lastKnownModel = model;
   }
 
   startTurn(): void {
@@ -75,9 +80,24 @@ export class UpdateMapper {
         return this.plan(update);
       case 'usage_update':
         return this.usage(update);
+      case 'config_option_update':
+        return this.configOptionUpdate(update);
       default:
         return null;
     }
+  }
+
+  private configOptionUpdate(update: Json): AgentEvent[] | null {
+    const options = update.configOptions;
+    if (!Array.isArray(options)) return null;
+    const modelOption = options.find(
+      (o): o is Json => isRecord(o) && (o.category === 'model' || o.id === 'model'),
+    );
+    if (!modelOption) return null;
+    const current = str(modelOption.currentValue);
+    if (current === undefined || current === this.lastKnownModel) return null;
+    this.lastKnownModel = current;
+    return [{ kind: 'model_changed', model: current }];
   }
 
   private chunk(update: Json, channel: 'answer' | 'thought'): AgentEvent[] {

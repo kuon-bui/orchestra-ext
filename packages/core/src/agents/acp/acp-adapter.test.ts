@@ -12,7 +12,7 @@ import {
 } from '../../../test/helpers/mock-adapter.ts';
 import type { RecordingHooks, TempDir } from '../../../test/helpers/mock-adapter.ts';
 import { isAlive } from '../../util/process-tree.ts';
-import { AgentCrashedError, AgentRequestError, RunTimeoutError } from '../errors.ts';
+import { AgentCrashedError, AgentRequestError, ModelSelectionError, RunTimeoutError } from '../errors.ts';
 import type { AgentSession } from '../types.ts';
 import { AcpAdapter } from './acp-adapter.ts';
 import type { AcpAdapterOptions } from './acp-adapter.ts';
@@ -484,5 +484,136 @@ describe('healthCheck', () => {
       authenticated: false,
       hint: 'Install Codex CLI and run `codex login`',
     });
+  });
+});
+
+describe('model selection', () => {
+  it('startSession with model sets it and exposes session.model', async () => {
+    const hooks = recordingHooks();
+    const adapter = mockAdapter(
+      { models: ['a/x', 'b/y'], prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+    );
+    const session = await adapter.startSession(
+      { cwd: worktree.path, mode: 'edit', model: 'b/y' },
+      hooks,
+    );
+    sessions.push(session);
+    expect(session.model).toBe('b/y');
+    expect(session.models).toEqual(['a/x', 'b/y']);
+    expect(
+      hooks.stderr.some(
+        (l) => l.includes('set_config_option') && l.includes('"configId":"model"') && l.includes('"value":"b/y"'),
+      ),
+    ).toBe(true);
+  });
+
+  it('model unset sends no set_config_option and session.model is the current value', async () => {
+    const hooks = recordingHooks();
+    const adapter = mockAdapter(
+      { models: ['a/x', 'b/y'], prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+    );
+    const session = await adapter.startSession(
+      { cwd: worktree.path, mode: 'edit' },
+      hooks,
+    );
+    sessions.push(session);
+    expect(session.model).toBe('a/x');
+    expect(hooks.stderr.some((l) => l.includes('set_config_option'))).toBe(false);
+  });
+
+  it('fuzzy match ends with ModelSelectionError model_mismatch', async () => {
+    const adapter = mockAdapter(
+      { models: ['a/x', 'b/y'], fuzzyModels: { 'b/y': 'b/y-2' }, prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+    );
+    const failure = adapter.startSession(
+      { cwd: worktree.path, mode: 'edit', model: 'b/y' },
+      recordingHooks(),
+    );
+    await expect(failure).rejects.toThrow(ModelSelectionError);
+    await expect(failure).rejects.toMatchObject({
+      reason: 'model_mismatch',
+      requested: 'b/y',
+      actual: 'b/y-2',
+    });
+  });
+
+  it('set error ends with model_unavailable and carries data.details', async () => {
+    const adapter = mockAdapter(
+      { models: ['a/x', 'b/y'], failModels: ['b/y'], prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+    );
+    const failure = adapter.startSession(
+      { cwd: worktree.path, mode: 'edit', model: 'b/y' },
+      recordingHooks(),
+    );
+    await expect(failure).rejects.toThrow(ModelSelectionError);
+    await expect(failure).rejects.toMatchObject({
+      reason: 'model_unavailable',
+      requested: 'b/y',
+      details: 'model b/y failed to initialize',
+    });
+  });
+
+  it('agent without a model option and model set → model_unsupported; model unset → session opens normally', async () => {
+    const adapter = mockAdapter(
+      { prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+    );
+    const failure = adapter.startSession(
+      { cwd: worktree.path, mode: 'edit', model: 'b/y' },
+      recordingHooks(),
+    );
+    await expect(failure).rejects.toThrow(ModelSelectionError);
+    await expect(failure).rejects.toMatchObject({
+      reason: 'model_unsupported',
+      requested: 'b/y',
+    });
+
+    const session = await adapter.startSession(
+      { cwd: worktree.path, mode: 'edit' },
+      recordingHooks(),
+    );
+    sessions.push(session);
+    expect(session.model).toBeUndefined();
+    expect(session.models).toBeUndefined();
+  });
+
+  it('grouped options are flattened', async () => {
+    const adapter = mockAdapter(
+      { models: ['a/x', 'b/y'], groupModels: true, prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+    );
+    const session = await adapter.startSession(
+      { cwd: worktree.path, mode: 'edit' },
+      recordingHooks(),
+    );
+    sessions.push(session);
+    expect(session.models).toEqual(['a/x', 'b/y']);
+  });
+
+  it('healthCheck reports models', async () => {
+    const adapter = mockAdapter(
+      { models: ['a/x', 'b/y'], prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+    );
+    const health = await adapter.healthCheck();
+    expect(health.models).toEqual(['a/x', 'b/y']);
+  });
+
+  it('the echo of our own set_config_option does not yield model_changed', async () => {
+    const adapter = mockAdapter(
+      { models: ['a/x', 'b/y'], prompts: [[{ say: 'done' }]] },
+      scratch.path,
+    );
+    const session = await adapter.startSession(
+      { cwd: worktree.path, mode: 'edit', model: 'b/y' },
+      recordingHooks(),
+    );
+    sessions.push(session);
+    const { events } = await run(session);
+    expect(events.map((e) => e.kind)).not.toContain('model_changed');
   });
 });

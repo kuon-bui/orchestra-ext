@@ -173,6 +173,20 @@ async function execute(step: Step, ctx: StepContext): Promise<StopReason | undef
   } else if ('error' in step) {
     log({ dir: 'step', step: 'error', message: step.error.message });
     throw new RequestError(step.error.code ?? DEFAULT_ERROR_CODE, step.error.message);
+  } else if ('switchModel' in step) {
+    await update(ctx, {
+      sessionUpdate: 'config_option_update',
+      configOptions: [
+        {
+          id: 'model',
+          category: 'model',
+          name: 'Model',
+          type: 'select',
+          currentValue: step.switchModel,
+          options: [],
+        } as unknown as any,
+      ],
+    });
   } else {
     return step.stop;
   }

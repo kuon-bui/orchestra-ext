@@ -14,7 +14,7 @@ import type { AgentEvent, McpServerConfig, PermissionOption, PromptInput } from 
 import { newId } from '../../util/ids.ts';
 import { ensureInside, PathOutsideRootError } from '../../util/path-guard.ts';
 import { killTree } from '../../util/process-tree.ts';
-import { AgentCrashedError, AgentRequestError, RunTimeoutError } from '../errors.ts';
+import { AgentCrashedError, AgentRequestError, ModelSelectionError, RunTimeoutError } from '../errors.ts';
 import type { RunTimeoutKind } from '../errors.ts';
 import type { AgentSession, PolicyVerdict, SessionHooks } from '../types.ts';
 import type { AgentProcess } from './agent-process.ts';
@@ -82,6 +82,9 @@ function toMcpServer(s: McpServerConfig): McpServer {
 export class AcpSession implements AgentSession {
   sessionId = '';
   readonly pid: number;
+  model?: string;
+  models?: string[];
+  private modelConfigId?: string;
   private readonly proc: AgentProcess;
   private readonly config: AcpSessionConfig;
   private readonly conn: ClientConnection;
@@ -142,18 +145,102 @@ export class AcpSession implements AgentSession {
       this.conn.agent.request(methods.agent.session.new, { cwd, mcpServers: mcpServers.map(toMcpServer) }),
     );
     this.sessionId = res.sessionId;
+    this.extractModelOptions((res as Record<string, unknown>).configOptions as unknown[]);
   }
 
   async loadSession(sessionId: string, cwd: string, mcpServers: McpServerConfig[]): Promise<void> {
     // Set first: the agent replays history as session/update for this id while the request runs.
     this.sessionId = sessionId;
-    await this.startupCall(methods.agent.session.load, () =>
+    const res = await this.startupCall(methods.agent.session.load, () =>
       this.conn.agent.request(methods.agent.session.load, {
         sessionId,
         cwd,
         mcpServers: mcpServers.map(toMcpServer),
       }),
     );
+    if (res && isRecord(res)) {
+      this.extractModelOptions(res.configOptions as unknown[]);
+    }
+  }
+
+  private findModelOption(options?: unknown[]): Record<string, unknown> | undefined {
+    if (!Array.isArray(options)) return undefined;
+    return options.find(
+      (o): o is Record<string, unknown> =>
+        isRecord(o) && (o['category'] === 'model' || o['id'] === 'model'),
+    );
+  }
+
+  private extractModelOptions(options?: unknown[]): void {
+    const option = this.findModelOption(options);
+    if (!option) {
+      this.model = undefined;
+      this.models = undefined;
+      this.modelConfigId = undefined;
+      return;
+    }
+    this.modelConfigId = typeof option['id'] === 'string' ? option['id'] : 'model';
+    const val = typeof option['currentValue'] === 'string' ? option['currentValue'] : undefined;
+    this.model = val && val !== 'default' ? val : undefined;
+    if (this.model) {
+      this.mapper.setKnownModel(this.model);
+    }
+
+    const rawOptions = option['options'];
+    if (Array.isArray(rawOptions)) {
+      const flattened: string[] = [];
+      for (const item of rawOptions) {
+        if (!isRecord(item)) continue;
+        if (Array.isArray(item['options'])) {
+          for (const sub of item['options']) {
+            if (isRecord(sub) && typeof sub['value'] === 'string' && sub['value'] !== 'default') {
+              flattened.push(sub['value']);
+            }
+          }
+        } else if (typeof item['value'] === 'string' && item['value'] !== 'default') {
+          flattened.push(item['value']);
+        }
+      }
+      this.models = flattened;
+    } else {
+      this.models = undefined;
+    }
+  }
+
+  async applyModel(model: string): Promise<void> {
+    if (!this.modelConfigId) {
+      throw new ModelSelectionError('model_unsupported', model);
+    }
+    this.mapper.setKnownModel(model);
+    let res: Record<string, unknown>;
+    try {
+      res = (await this.startupCall(methods.agent.session.setConfigOption, () =>
+        this.conn.agent.request(methods.agent.session.setConfigOption, {
+          sessionId: this.sessionId,
+          configId: this.modelConfigId!,
+          value: model,
+        }),
+      )) as Record<string, unknown>;
+    } catch (err) {
+      if (err instanceof ModelSelectionError) throw err;
+      if (err instanceof RequestError || err instanceof AgentRequestError) {
+        const data = (err as { data?: unknown }).data;
+        const details = isRecord(data) ? data['details'] : data;
+        throw new ModelSelectionError('model_unavailable', model, undefined, details);
+      }
+      throw err;
+    }
+    const configOptions = res?.['configOptions'];
+    const modelOption = this.findModelOption(Array.isArray(configOptions) ? configOptions : undefined);
+    const actual = typeof modelOption?.['currentValue'] === 'string' ? modelOption['currentValue'] : undefined;
+    if (actual !== model) {
+      throw new ModelSelectionError('model_mismatch', model, actual);
+    }
+    if (modelOption && Array.isArray(configOptions)) {
+      this.extractModelOptions(configOptions);
+    } else {
+      this.model = model;
+    }
   }
 
   /**
