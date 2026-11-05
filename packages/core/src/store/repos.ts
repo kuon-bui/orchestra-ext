@@ -42,6 +42,7 @@ const TASK_FIELDS: Fields<TaskRow> = {
   pausedFrom: plain('paused_from'),
   plannerAgent: plain('planner_agent'),
   integration: json('integration_json'),
+  models: json('models_json'),
 };
 
 const PLAN_FIELDS: Fields<PlanRecord> = {
@@ -80,6 +81,9 @@ const RUN_FIELDS: Fields<RunRow> = {
   sessionId: plain('session_id'),
   pid: plain('pid'),
   state: plain('state'),
+  model: plain('model'),
+  modelRequested: plain('model_requested'),
+  modelSource: plain('model_source'),
   stopReason: plain('stop_reason'),
   finalText: plain('final_text'),
   inputTokens: plain('input_tokens'),

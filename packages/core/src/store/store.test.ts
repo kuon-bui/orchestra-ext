@@ -53,8 +53,8 @@ describe('migrate', () => {
     const db = openDb(path.join(tmp, 'm.db'));
     try {
       expect(currentVersion(db)).toBe(0);
-      expect(migrate(db)).toBe(6);
-      expect(migrate(db)).toBe(6);
+      expect(migrate(db)).toBe(7);
+      expect(migrate(db)).toBe(7);
       const tables = db.sqlite
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -114,10 +114,10 @@ describe('migrate', () => {
     try {
       const v1 = migrate(db1);
       const v2 = migrate(db2);
-      expect(v1).toBe(6);
-      expect(v2).toBe(6);
-      expect(currentVersion(db1)).toBe(6);
-      expect(currentVersion(db2)).toBe(6);
+      expect(v1).toBe(7);
+      expect(v2).toBe(7);
+      expect(currentVersion(db1)).toBe(7);
+      expect(currentVersion(db2)).toBe(7);
     } finally {
       db1.close();
       db2.close();
@@ -142,6 +142,7 @@ describe('readMigrations', () => {
     const builtin = readMigrations(path.join(import.meta.dirname, 'migrations'));
     expect(builtin.length).toBeGreaterThan(0);
     expect(builtin[0]?.sql).toContain('CREATE TABLE');
+    expect(builtin.map((m) => m.version)).toContain(7);
   });
 });
 
@@ -408,6 +409,36 @@ describe('repos', () => {
     expect(s.permissions.listByTask(t.id)).toHaveLength(1);
   });
 
+  it('runs round-trip model, modelRequested, modelSource', () => {
+    const s = open();
+    const { t, s1 } = seed(s);
+    const run: RunRecord = {
+      id: newId(),
+      taskId: t.id,
+      subtaskId: s1.id,
+      kind: 'implement',
+      agentId: '9router',
+      state: 'queued',
+      model: 'ds/deepseek-v4-flash',
+      modelRequested: 'ds/deepseek-v4-flash',
+      modelSource: 'auto',
+    };
+    s.runs.insert(run);
+    expect(s.runs.get(run.id)).toEqual(run);
+  });
+
+  it('tasks round-trip models', () => {
+    const s = open();
+    const t = task({
+      models: {
+        plan: { agent: '9router', model: 'cx/gpt-6-luna' },
+        implement: { model: 'ds/deepseek-v4-flash' },
+      },
+    });
+    s.tasks.insert(t);
+    expect(s.tasks.get(t.id)).toEqual(t);
+  });
+
   it('enforces foreign keys', () => {
     const s = open();
     expect(() =>
@@ -433,6 +464,6 @@ describe('openStore', () => {
     store = undefined;
     const again = open();
     expect(again.tasks.get(t.id)?.id).toBe(t.id);
-    expect(currentVersion(again.db)).toBe(6);
+    expect(currentVersion(again.db)).toBe(7);
   });
 });

@@ -137,6 +137,15 @@ describe('validatePlan', () => {
   it('rejects non-object input', () => {
     expect(errorsOf(validatePlan('nope'))).toEqual(['/ must be object']);
   });
+
+  it('accepts complexity and preferredModel, rejects complexity "huge"', () => {
+    const valid = planWith({ complexity: 'medium', preferredModel: 'ds/deepseek-v4-flash' });
+    expect(validatePlan(valid).ok).toBe(true);
+    const bad = planWith({ complexity: 'huge' as unknown as 'high' });
+    expect(errorsOf(validatePlan(bad))).toContain(
+      '/subtasks/0/complexity must be equal to one of the allowed values: "low", "medium", "high"',
+    );
+  });
 });
 
 describe('validateReport', () => {
@@ -247,5 +256,41 @@ describe('validateConfig', () => {
     const errors = errorsOf(validateConfig({ version: 2, agents: { x: { transport: 'acp' } } }));
     expect(errors).toContain("/agents/x must have required property 'command'");
     expect(errors).toContain('/version must be equal to constant');
+  });
+
+  it('accepts modelTiers, modelByKind, and limits.modelCooldownSec', () => {
+    const cfg = {
+      version: 1,
+      agents: {
+        r: {
+          transport: 'acp',
+          command: 'x',
+          model: 'ds/deepseek-v4-flash',
+          modelTiers: { 'cx/gpt-6-luna': { tier: 'quality', provider: 'openai' } },
+          modelByKind: { plan: 'cx/gpt-6-luna' },
+        },
+      },
+      limits: { modelCooldownSec: 60 },
+    };
+    expect(validateConfig(cfg).ok).toBe(true);
+  });
+
+  it('rejects an unknown tier and an unknown run kind in modelByKind', () => {
+    const bad = {
+      version: 1,
+      agents: {
+        r: {
+          transport: 'acp',
+          command: 'x',
+          modelTiers: { 'cx/gpt-6-luna': { tier: 'best' as unknown as 'quality' } },
+          modelByKind: { deploy: 'x' as unknown as string },
+        },
+      },
+    };
+    const errors = errorsOf(validateConfig(bad));
+    expect(errors).toContain(
+      '/agents/r/modelTiers/cx~1gpt-6-luna/tier must be equal to one of the allowed values: "quality", "balanced", "fast"',
+    );
+    expect(errors.some((e) => e.includes('modelByKind') || e.includes('deploy'))).toBe(true);
   });
 });

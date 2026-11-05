@@ -1,6 +1,9 @@
 import type { AgentCapabilities, HealthStatus } from './agent.ts';
-import type { ReviewDecision, RunKind, RunState, SubtaskState, TaskMode, TaskState } from './states.ts';
+import type { ModelSource, ModelTier, ReviewDecision, RunKind, RunState, SubtaskState, TaskMode, TaskState } from './states.ts';
 import type { AgentRole, ConfigV1, PlanV1, ReportV1, ReviewV1 } from './types.ts';
+
+export type ModelPin = { agent?: string; model: string };
+export type ModelPins = Partial<Record<RunKind, ModelPin>>;
 
 /** Bumped only on breaking changes to this file. */
 export const PROTOCOL_VERSION = 1;
@@ -62,6 +65,7 @@ export type TaskRecord = {
   budget?: TaskBudget;
   /** Set when the task reached `awaiting_user_review` with verification failed or blocked. */
   integration?: TaskIntegration;
+  models?: ModelPins;
   createdAt: number;
   updatedAt: number;
 };
@@ -104,6 +108,9 @@ export type RunRecord = {
   agentId: string;
   sessionId?: string;
   state: RunState;
+  model?: string;
+  modelRequested?: string;
+  modelSource?: ModelSource;
   stopReason?: string;
   finalText?: string;
   inputTokens?: number;
@@ -130,6 +137,13 @@ export type TaskDetail = {
   reviews: ReviewRecord[];
 };
 
+export type AgentModelInfo = {
+  id: string;
+  tier?: ModelTier;
+  provider: string;
+  cooldownUntil?: number;
+};
+
 export type AgentInfo = {
   id: string;
   transport: 'acp' | 'headless';
@@ -137,6 +151,7 @@ export type AgentInfo = {
   health: HealthStatus;
   capabilities?: AgentCapabilities;
   version?: string;
+  models?: AgentModelInfo[];
 };
 
 export type DiffEntry = {
@@ -170,6 +185,7 @@ export type RpcMethods = {
       scope?: string[];
       budget?: TaskBudget;
       plannerAgent?: string;
+      models?: ModelPins;
       /** Idempotency key: a retry with the same value returns the original taskId. */
       clientRequestId?: string;
     };

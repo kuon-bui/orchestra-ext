@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AgentInfo, AgentRole, HealthStatus } from '@orchestra/protocol';
+import type { AgentConfigV1, AgentInfo, AgentRole, HealthStatus } from '@orchestra/protocol';
 import type { EventPublisher } from '../store/event-publisher.ts';
 import { systemClock } from '../util/clock.ts';
 import type { Logger } from '../util/log.ts';
@@ -19,6 +19,9 @@ export type AgentConfig = {
   env?: Record<string, string>;
   roles: AgentRole[];
   maxConcurrent: number;
+  model?: string;
+  modelTiers?: AgentConfigV1['modelTiers'];
+  modelByKind?: AgentConfigV1['modelByKind'];
   /** Shown with a failed health check when the agent is installed but did not answer `initialize`. */
   hint?: string;
   /** True when repo layer configured command/args/env without trust approval. */

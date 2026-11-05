@@ -27,6 +27,7 @@ export type HealthStatus = {
   version?: string;
   detail?: string;
   hint?: string;
+  models?: string[];
 };
 
 export type SessionMode = 'read_only' | 'edit' | 'full';
@@ -50,4 +51,5 @@ export type AgentEvent =
   | { kind: 'plan'; entries: { content: string; status: string }[] }
   | { kind: 'permission_request'; id: string; tool: string; detail: unknown; options: PermissionOption[] }
   | { kind: 'usage'; inputTokens?: number; outputTokens?: number; costUsd?: number }
+  | { kind: 'model_changed'; model: string }
   | { kind: 'done'; stopReason: StopReason; finalText: string };

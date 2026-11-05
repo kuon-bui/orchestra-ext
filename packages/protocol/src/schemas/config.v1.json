@@ -20,6 +20,29 @@
           "roles": { "type": "array", "items": { "enum": ["planner", "implementer", "reviewer"] } },
           "maxConcurrent": { "type": "integer", "minimum": 1 },
           "model": { "type": "string" },
+          "modelTiers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["tier"],
+              "additionalProperties": false,
+              "properties": {
+                "tier": { "enum": ["quality", "balanced", "fast"] },
+                "provider": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          "modelByKind": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "plan": { "type": "string", "minLength": 1 },
+              "implement": { "type": "string", "minLength": 1 },
+              "review": { "type": "string", "minLength": 1 },
+              "fix": { "type": "string", "minLength": 1 },
+              "integrate_fix": { "type": "string", "minLength": 1 }
+            }
+          },
           "idleTimeoutSec": { "type": "integer", "minimum": 1 },
           "hardTimeoutSec": { "type": "integer", "minimum": 1 }
         }
@@ -53,7 +76,8 @@
         "runHardTimeoutSec": { "type": "integer", "minimum": 1 },
         "runIdleTimeoutSec": { "type": "integer", "minimum": 1 },
         "taskBudgetUsd": { "type": "number", "minimum": 0 },
-        "taskMaxTokens": { "type": "integer", "minimum": 1 }
+        "taskMaxTokens": { "type": "integer", "minimum": 1 },
+        "modelCooldownSec": { "type": "integer", "minimum": 1 }
       }
     },
     "permissions": {

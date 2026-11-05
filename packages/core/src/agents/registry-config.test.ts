@@ -9,6 +9,7 @@ import { ConfigService } from '../config/watch.ts';
 import { createEventPublisher } from '../store/event-publisher.ts';
 import { createEventBus } from '../util/event-bus.ts';
 import { createConfiguredRegistry } from './from-config.ts';
+import { buildRegistryAgentConfigs } from '../config/load.ts';
 import { AgentRegistry } from './registry.ts';
 import type { AgentConfig } from './registry.ts';
 
@@ -396,5 +397,42 @@ describe('createConfiguredRegistry', () => {
     writeHome({ mine: { transport: 'acp', command: 'my-agent', roles: ['reviewer'], maxConcurrent: 1 } });
     service.reload();
     expect(registry.ids()).toEqual(['claude', 'codex']);
+  });
+
+  it('buildRegistryAgentConfigs copies model, modelTiers, and modelByKind to AgentConfig', () => {
+    const configs = buildRegistryAgentConfigs({
+      config: {
+        version: 1,
+        agents: {
+          custom: {
+            transport: 'acp',
+            command: 'my-agent',
+            roles: ['planner'],
+            maxConcurrent: 1,
+            model: 'ds/deepseek-v4-flash',
+            modelTiers: {
+              'cx/gpt-6-luna': { tier: 'quality', provider: 'openai' },
+            },
+            modelByKind: {
+              plan: 'cx/gpt-6-luna',
+            },
+          },
+        },
+      } as unknown as any,
+      errors: [],
+      warnings: [],
+      sources: [],
+      untrustedAgents: [],
+      untrustedVerify: false,
+    });
+    const custom = configs.find((c) => c.id === 'custom');
+    expect(custom).toBeDefined();
+    expect(custom?.model).toBe('ds/deepseek-v4-flash');
+    expect(custom?.modelTiers).toEqual({
+      'cx/gpt-6-luna': { tier: 'quality', provider: 'openai' },
+    });
+    expect(custom?.modelByKind).toEqual({
+      plan: 'cx/gpt-6-luna',
+    });
   });
 });

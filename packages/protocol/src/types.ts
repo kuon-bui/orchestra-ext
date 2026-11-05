@@ -1,3 +1,5 @@
+import type { Complexity, ModelTier, RunKind } from './states.ts';
+
 export type PlanSubtaskV1 = {
   /** `S1`, `S2`, ... */
   key: string;
@@ -7,6 +9,8 @@ export type PlanSubtaskV1 = {
   acceptance: string[];
   dependsOn: string[];
   preferredAgent?: string;
+  complexity?: Complexity;
+  preferredModel?: string;
   size?: 'S' | 'M' | 'L';
 };
 
@@ -51,6 +55,8 @@ export type AgentConfigV1 = {
   roles?: AgentRole[];
   maxConcurrent?: number;
   model?: string;
+  modelTiers?: Record<string, { tier: ModelTier; provider?: string }>;
+  modelByKind?: Partial<Record<RunKind, string>>;
   idleTimeoutSec?: number;
   hardTimeoutSec?: number;
 };
@@ -72,6 +78,7 @@ export type ConfigV1 = {
     runIdleTimeoutSec?: number;
     taskBudgetUsd?: number;
     taskMaxTokens?: number;
+    modelCooldownSec?: number;
   };
   permissions?: {
     defaultMode?: 'ask' | 'allow_listed' | 'read_only';

@@ -412,6 +412,17 @@ JSON object in a \`\`\`json block.
           "preferredAgent": {
             "type": "string"
           },
+          "complexity": {
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "preferredModel": {
+            "type": "string",
+            "minLength": 1
+          },
           "size": {
             "enum": [
               "S",

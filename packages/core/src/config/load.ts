@@ -217,6 +217,9 @@ export function buildRegistryAgentConfigs(loaded: LoadedConfig): AgentConfig[] {
       env: agent.env,
       roles: (agent.roles as AgentRole[]) ?? ['implementer'],
       maxConcurrent: agent.maxConcurrent ?? 1,
+      model: agent.model,
+      modelTiers: agent.modelTiers,
+      modelByKind: agent.modelByKind,
       hint: builtin?.hint,
       untrusted: untrustedSet.has(id),
     });
