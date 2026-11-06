@@ -14,7 +14,9 @@ import type {
   AgentRole,
   ConfigV1,
   CoreEvent,
+  ModelTier,
   PlanV1,
+  RunKind,
   RunRecord,
   SubtaskRecord,
   TaskRecord,
@@ -113,7 +115,14 @@ const check = (...files: string[]) => verify('check', checkLog(), ...files);
 
 type Scenario = string | object;
 /** `stateful`: one prompt counter across the agent's processes, so `prompts[n]` is its n-th run. */
-type AgentSpec = { scenario: Scenario; maxConcurrent?: number; stateful?: string };
+type AgentSpec = {
+  scenario: Scenario;
+  maxConcurrent?: number;
+  stateful?: string;
+  model?: string;
+  modelTiers?: Record<string, { tier: ModelTier; provider?: string }>;
+  modelByKind?: Partial<Record<RunKind, string>>;
+};
 
 let scenarioCount = 0;
 function scenarioFile(scenario: Scenario): string {
@@ -134,6 +143,9 @@ function mockAgent(spec: AgentSpec, roles: AgentRole[]) {
     },
     roles,
     maxConcurrent: spec.maxConcurrent ?? 2,
+    model: spec.model,
+    modelTiers: spec.modelTiers,
+    modelByKind: spec.modelByKind,
   };
 }
 
@@ -609,6 +621,39 @@ describe('merge conflicts', () => {
     expect(runsOf(task.id).filter((r) => r.kind === 'fix')).toHaveLength(MAX_CONFLICT_FIXES);
     expect(taskOf(task.id).state).toBe('running');
   });
+
+  it('keeps the model for the first conflict fix and escalates one tier for the second', async () => {
+    const h = start({
+      agents: {
+        alpha: {
+          scenario: {
+            ...(JSON.parse(readFileSync(scenarioPath('implement-shared-file'), 'utf8')) as object),
+            models: ['gemini/balanced', 'cx/quality'],
+          },
+          modelTiers: {
+            'gemini/balanced': { tier: 'balanced', provider: 'google' },
+            'cx/quality': { tier: 'quality', provider: 'openai' },
+          },
+        },
+      },
+      plan: planOf([subtask('S1'), subtask('S2')]),
+      maxParallelRuns: 2,
+    });
+    const merge = h.workspace.checkMerge.bind(h.workspace);
+    let calls = 0;
+    vi.spyOn(h.workspace, 'checkMerge').mockImplementation(async (target, source) => {
+      const result = await merge(target, source);
+      return ++calls > 1 ? { clean: false, conflicts: ['shared.txt'] } : result;
+    });
+    const task = await runTask(h);
+
+    const blocked = store.subtasks.listByTask(task.id).find((s) => s.state === 'blocked')!;
+    const fixes = runsOf(task.id).filter((r) => r.kind === 'fix' && r.subtaskId === blocked.id);
+    expect(fixes.map((r) => [r.modelRequested, r.modelSource])).toEqual([
+      ['gemini/balanced', 'auto'],
+      ['cx/quality', 'auto'],
+    ]);
+  });
 });
 
 describe('integration fixes', () => {
@@ -907,5 +952,48 @@ describe('verify command policy', () => {
     expect(existsSync(planMarker)).toBe(true);
     expect(taskOf(task.id).state).toBe('awaiting_user_review');
     expect(taskOf(task.id).integration).toBeUndefined();
+  });
+
+  it('integrate_fix uses quality tier and records modelSource', async () => {
+    const report = (file: string) => ({ status: 'done', summary: 'done', changedFiles: [file] });
+    const write = (file: string) => ({ writeFile: { path: file, content: 'x\n', via: 'direct' } });
+    const h = start({
+      agents: {
+        alpha: {
+          scenario: {
+            models: ['gemini/flash', 'cx/quality'],
+            prompts: [
+              [write('src/S1.txt'), { result: report('src/S1.txt') }],
+              [write('src/fixed.txt'), { result: report('src/fixed.txt') }],
+            ],
+          },
+          stateful: 'alpha',
+          modelTiers: {
+            'gemini/flash': { tier: 'balanced', provider: 'google' },
+            'cx/quality': { tier: 'quality', provider: 'openai' },
+          },
+        },
+      },
+      plan: planOf([subtask('S1')]),
+      verify: [check('src/S1.txt', 'src/fixed.txt')],
+    });
+    const task = await runTask(h);
+
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    const [implement, fix] = runsOf(task.id);
+    expect(implement).toMatchObject({
+      kind: 'implement',
+      modelRequested: 'gemini/flash',
+      modelSource: 'auto',
+    });
+    expect(fix).toMatchObject({
+      kind: 'integrate_fix',
+      modelRequested: 'cx/quality',
+      model: 'cx/quality',
+      modelSource: 'auto',
+    });
+    expect(payloads(task.id, 'run.started').filter((p) => p.kind === 'integrate_fix')).toEqual([
+      expect.objectContaining({ model: 'cx/quality', modelSource: 'auto' }),
+    ]);
   });
 });

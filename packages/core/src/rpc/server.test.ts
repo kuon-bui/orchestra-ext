@@ -627,7 +627,7 @@ describe('RpcServer', () => {
         }
         return { id, transport: 'acp', roles: ['implementer'] };
       },
-      cachedHealth: (id: string) => ({
+      cachedHealth: () => ({
         ready: true,
         installed: true,
         authenticated: true,

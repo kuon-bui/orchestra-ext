@@ -44,7 +44,7 @@ describe('@orchestra/protocol constants', () => {
     expect(RPC_METHODS).toEqual(
       expect.arrayContaining(['hello', 'task.create', 'ui.reveal', 'config.reload']),
     );
-    expect(EVENT_TYPES).toHaveLength(16);
+    expect(EVENT_TYPES).toHaveLength(17);
     expect(EVENT_TYPES).toContain('ui.reveal_requested');
   });
 

@@ -7,10 +7,13 @@ import type { Logger } from '../util/log.ts';
 import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { TASK_FILE } from './context-builder.ts';
 import type { buildTaskFile } from './context-builder.ts';
+import { classifyFailure, nextStep, NO_RETRIES, RATE_LIMIT_DELAYS_MS } from './failure-policy.ts';
+import type { ModelSelector } from './model-selector.ts';
 import { buildPrompt } from './prompts.ts';
 import { RESULT_FILE, buildCorrectionPrompt, extractResult } from './result-extractor.ts';
 import { runTimeouts } from './run-manager.ts';
 import type { RunManager } from './run-manager.ts';
+import type { RunOutcome } from './run-outcome.ts';
 import type { TaskService } from './task-service.ts';
 import { validatePlanSemantics } from './plan-validate.ts';
 import type { PlanSemantics } from './plan-validate.ts';
@@ -26,9 +29,10 @@ export type PlannerOptions = {
   runManager: Pick<RunManager, 'start'>;
   workspace: Pick<WorkspaceManager, 'createWorktree' | 'removeWorktree' | 'deleteBranch' | 'branchExists'>;
   contextBuilder: { buildTaskFile: typeof buildTaskFile };
-  registry: Pick<AgentRegistry, 'config'>;
+  registry: Pick<AgentRegistry, 'config' | 'models'>;
   /** A getter picks up config reloads. */
   config: ConfigV1 | (() => ConfigV1);
+  selector?: ModelSelector;
   /**
    * Checked after every planner run; false stops planning (the guard has already failed the task, e.g.
    * because the main repo was modified).
@@ -224,8 +228,7 @@ export class Planner {
     round: number,
     correction: string[] | undefined,
   ): Promise<Attempt> {
-    const { runManager, contextBuilder } = this.options;
-    const config = this.config();
+    const { contextBuilder } = this.options;
     rmSync(path.join(worktree, RESULT_FILE), { force: true });
     writeFileSync(
       path.join(worktree, TASK_FILE),
@@ -242,28 +245,8 @@ export class Planner {
       `The user requested changes on the previous plan with the following feedback:\n${userFeedback}\n\nProduce an updated plan adhering to orchestra/plan.v1. Retain the existing subtasks (especially those already completed or in progress) and add new subtasks or dependencies necessary to address the feedback.`,
       ...(correction ? [buildCorrectionPrompt(correction, 'plan.v1')] : []),
     ];
-    const { done } = runManager.start({
-      taskId: task.id,
-      kind: 'plan',
-      agentId,
-      cwd: worktree,
-      mode: 'read_only',
-      prompt: prompt.join('\n\n'),
-      timeouts: runTimeouts(config),
-    });
-    const outcome = await done;
-    if (this.options.guard && !(await this.options.guard(task.id))) {
-      return { ok: false, errors: ['stopped by the guard after the planner run'], answered: false };
-    }
-    if (outcome.state !== 'succeeded') {
-      const why = outcome.error?.message ?? outcome.stopReason ?? 'no reason given';
-      return { ok: false, errors: [`the planner run ${outcome.state}: ${why}`], answered: false };
-    }
-    const extracted = extractResult(worktree, outcome.finalText, 'plan.v1');
-    if (!extracted.ok) return { ok: false, errors: extracted.errors, answered: true };
-    const { errors, warnings } = validatePlanSemantics(extracted.value);
-    if (errors.length > 0) return { ok: false, errors, answered: true };
-    return { ok: true, plan: extracted.value, warnings };
+    const ran = await this.runPlanner(task, agentId, worktree, prompt.join('\n\n'));
+    return ran.ok ? this.readPlan(worktree, ran.outcome) : ran;
   }
 
   /** One planner run followed by extraction and validation of what it produced. */
@@ -274,8 +257,7 @@ export class Planner {
     round: number,
     feedback: string[] | undefined,
   ): Promise<Attempt> {
-    const { runManager, contextBuilder } = this.options;
-    const config = this.config();
+    const { contextBuilder } = this.options;
     // A result left behind by a failed run must not be mistaken for this run's answer.
     rmSync(path.join(worktree, RESULT_FILE), { force: true });
     writeFileSync(
@@ -283,23 +265,75 @@ export class Planner {
       contextBuilder.buildTaskFile({ task, depSummaries: [], runKind: 'plan', round }),
     );
     const prompt = [buildPrompt('plan'), ...(feedback ? [buildCorrectionPrompt(feedback, 'plan.v1')] : [])];
-    const { done } = runManager.start({
-      taskId: task.id,
-      kind: 'plan',
-      agentId,
-      cwd: worktree,
-      mode: 'read_only',
-      prompt: prompt.join('\n\n'),
-      timeouts: runTimeouts(config),
-    });
-    const outcome = await done;
-    if (this.options.guard && !(await this.options.guard(task.id))) {
-      return { ok: false, errors: ['stopped by the guard after the planner run'], answered: false };
-    }
-    if (outcome.state !== 'succeeded') {
+    const ran = await this.runPlanner(task, agentId, worktree, prompt.join('\n\n'));
+    return ran.ok ? this.readPlan(worktree, ran.outcome) : ran;
+  }
+
+  /**
+   * Starts the plan run and, when it fails on its model (or upstream), starts it again on another model
+   * of the same agent (spec section 6.3). Fails the attempt for any other failure.
+   */
+  private async runPlanner(
+    task: TaskRecord,
+    agentId: string,
+    worktree: string,
+    prompt: string,
+  ): Promise<{ ok: true; outcome: RunOutcome } | Extract<Attempt, { ok: false }>> {
+    const { runManager, registry, selector } = this.options;
+    const config = this.config();
+    const switchKey = { taskId: task.id, subtaskId: null, kind: 'plan' } as const;
+    const failedModels: string[] = [];
+    let fallbackFrom: string | undefined;
+    // Ends: every switch spends one of the key's few switches, and no switch is offered without one left.
+    for (;;) {
+      const agentCfg = registry.config(agentId);
+      const sel =
+        selector && agentCfg
+          ? selector.select({
+              kind: 'plan',
+              agentId,
+              agent: agentCfg,
+              available: registry.models(agentId),
+              pins: task.models,
+              exclude: failedModels,
+            })
+          : undefined;
+      const model = sel?.ok ? (sel.model ?? undefined) : undefined;
+      const modelSource = sel?.ok ? sel.source : 'default';
+      const handle = runManager.start({
+        taskId: task.id,
+        kind: 'plan',
+        agentId,
+        cwd: worktree,
+        mode: 'read_only',
+        prompt,
+        model,
+        modelSource,
+        fallbackFrom,
+        timeouts: runTimeouts(config),
+      });
+      const outcome = await handle.done;
+      if (this.options.guard && !(await this.options.guard(task.id))) {
+        return { ok: false, errors: ['stopped by the guard after the planner run'], answered: false };
+      }
+      if (outcome.state === 'succeeded') return { ok: true, outcome };
+      const { step } = nextStep(classifyFailure(outcome), outcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
+        modelSource,
+        switchAvailable: model !== undefined && (selector?.canSwitch(switchKey) ?? false),
+      });
+      if (step.kind === 'switch_model' && model !== undefined && selector) {
+        selector.coolDown(agentId, model);
+        selector.consumeSwitch(switchKey);
+        failedModels.push(model);
+        fallbackFrom = handle.runId;
+        continue;
+      }
       const why = outcome.error?.message ?? outcome.stopReason ?? 'no reason given';
       return { ok: false, errors: [`the planner run ${outcome.state}: ${why}`], answered: false };
     }
+  }
+
+  private readPlan(worktree: string, outcome: RunOutcome): Attempt {
     const extracted = extractResult(worktree, outcome.finalText, 'plan.v1');
     if (!extracted.ok) return { ok: false, errors: extracted.errors, answered: true };
     const { errors, warnings } = validatePlanSemantics(extracted.value);

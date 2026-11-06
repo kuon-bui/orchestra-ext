@@ -1,16 +1,17 @@
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
-import type { SubtaskRecord, TaskIntegration, TaskRecord } from '@orchestra/protocol';
+import type { ModelSource, SubtaskRecord, TaskIntegration, TaskRecord } from '@orchestra/protocol';
 import { DEFAULT_CONFIG } from '../config/defaults.ts';
 import { newId } from '../util/ids.ts';
 import { createKeyedMutex } from '../util/mutex.ts';
 import { TASK_FILE, buildTaskFile } from './context-builder.ts';
 import type { EngineModules, Integrator, MergeOutcome } from './engine.ts';
-import { classifyFailure } from './failure-policy.ts';
+import { classifyFailure, nextStep, NO_RETRIES, RATE_LIMIT_DELAYS_MS } from './failure-policy.ts';
 import { buildPrompt } from './prompts.ts';
 import { RESULT_FILE } from './result-extractor.ts';
 import { runTimeouts } from './run-manager.ts';
+import type { RunHandle } from './run-manager.ts';
 import type { RunOutcome } from './run-outcome.ts';
 import { TERMINAL_TASK_STATES } from './state-machine.ts';
 import { createVerifyRunner } from './verify-runner.ts';
@@ -350,15 +351,13 @@ class DefaultIntegrator implements Integrator {
       return false;
     }
 
-    let runId: string;
-    let outcome: RunOutcome;
+    let ran: { runId: string; outcome: RunOutcome };
     try {
-      const handle = this.startFixRun(taskId, worktree, agentId, failure, round);
-      runId = handle.runId;
-      outcome = await handle.done;
+      ran = await this.runFix(taskId, worktree, agentId, failure, round);
     } finally {
       registry.release(agentId);
     }
+    const { runId, outcome } = ran;
 
     if (TERMINAL_TASK_STATES.includes(taskService.getTask(taskId).task.state)) return false;
     if (!(await this.modules.guardMainRepo(taskId))) return false;
@@ -405,8 +404,55 @@ class DefaultIntegrator implements Integrator {
     return true;
   }
 
-  private startFixRun(taskId: string, worktree: string, agentId: string, failure: Failure, round: number) {
-    const { taskService, runManager, config } = this.modules;
+  /** The fix run, started again on another model of the agent while it fails on its model (spec section 6.3). */
+  private async runFix(
+    taskId: string,
+    worktree: string,
+    agentId: string,
+    failure: Failure,
+    round: number,
+  ): Promise<{ runId: string; outcome: RunOutcome }> {
+    const { selector } = this.modules;
+    const switchKey = { taskId, subtaskId: null, kind: 'integrate_fix' } as const;
+    const failedModels: string[] = [];
+    let fallbackFrom: string | undefined;
+    // Ends: every switch spends one of the key's few switches, and no switch is offered without one left.
+    for (;;) {
+      const { handle, model, modelSource } = this.startFixRun(
+        taskId,
+        worktree,
+        agentId,
+        failure,
+        round,
+        failedModels,
+        fallbackFrom,
+      );
+      const outcome = await handle.done;
+      if (outcome.state === 'succeeded') return { runId: handle.runId, outcome };
+      const { step } = nextStep(classifyFailure(outcome), outcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
+        modelSource,
+        switchAvailable: model !== undefined && (selector?.canSwitch(switchKey) ?? false),
+      });
+      if (step.kind !== 'switch_model' || model === undefined || !selector) {
+        return { runId: handle.runId, outcome };
+      }
+      selector.coolDown(agentId, model);
+      selector.consumeSwitch(switchKey);
+      failedModels.push(model);
+      fallbackFrom = handle.runId;
+    }
+  }
+
+  private startFixRun(
+    taskId: string,
+    worktree: string,
+    agentId: string,
+    failure: Failure,
+    round: number,
+    excludeModels: readonly string[],
+    fallbackFrom: string | undefined,
+  ): { handle: RunHandle; model: string | undefined; modelSource: ModelSource } {
+    const { taskService, runManager, config, selector, registry } = this.modules;
     const detail = taskService.getTask(taskId);
     rmSync(path.join(worktree, RESULT_FILE), { force: true });
     writeFileSync(
@@ -424,15 +470,34 @@ class DefaultIntegrator implements Integrator {
       failure.tail.trim(),
       failure.timedOut ? '[timed out]' : `[exit code ${failure.exitCode}]`,
     ].join('\n');
-    return runManager.start({
+
+    const agentCfg = registry.config(agentId);
+    const sel =
+      selector && agentCfg
+        ? selector.select({
+            kind: 'integrate_fix',
+            agentId,
+            agent: agentCfg,
+            available: registry.models(agentId),
+            pins: detail.task.models,
+            exclude: excludeModels,
+          })
+        : undefined;
+    const model = sel?.ok ? (sel.model ?? undefined) : undefined;
+    const modelSource = sel?.ok ? sel.source : 'default';
+    const handle = runManager.start({
       taskId,
       kind: 'integrate_fix',
       agentId,
       cwd: worktree,
       mode: 'edit',
       prompt: buildPrompt('integrate_fix', { failingLog }),
+      model,
+      modelSource,
+      fallbackFrom,
       timeouts: runTimeouts(config()),
     });
+    return { handle, model, modelSource };
   }
 
   /** From `running` (an integrate_fix that could not go ahead) back to `integrating`, then to the user. */

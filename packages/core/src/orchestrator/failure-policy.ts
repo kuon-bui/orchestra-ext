@@ -1,7 +1,9 @@
+import type { ModelSource } from '@orchestra/protocol';
 import type { RunOutcome } from './run-outcome.ts';
 
 /** Spec section 13: what an agent's stop reason or error text says when it hit a rate limit or quota. */
-export const RATE_LIMIT_RE = /rate limit|429|quota/i;
+export const UPSTREAM_RE = /rate limit|429|quota|503|overloaded/i;
+export const RATE_LIMIT_RE = UPSTREAM_RE;
 
 /** Spec section 13: waits before each retry of a rate-limited agent; after the last one it is replaced. */
 export const RATE_LIMIT_DELAYS_MS: readonly number[] = [30_000, 60_000, 120_000];
@@ -14,9 +16,16 @@ export type RunFailure =
   | 'timed_out'
   | 'cancelled'
   | 'rate_limited'
+  | 'model_failed'
   | 'failed';
 
 export function classifyFailure(outcome: RunOutcome): RunFailure {
+  if (outcome.error?.kind === 'model') {
+    if (outcome.error.message === 'model_unavailable' || outcome.error.message === 'model_mismatch') {
+      return 'model_failed';
+    }
+    return 'failed';
+  }
   if (outcome.error?.kind === 'auth') return 'not_authenticated';
   if (outcome.error?.kind === 'unavailable') return 'unavailable';
   // Checked before the text: a timeout message carries its duration in ms, which may well contain "429".
@@ -24,7 +33,7 @@ export function classifyFailure(outcome: RunOutcome): RunFailure {
   if (outcome.state === 'cancelled') return 'cancelled';
   if (outcome.error?.kind !== 'crash') {
     const text = `${outcome.stopReason ?? ''}\n${outcome.error?.message ?? ''}`;
-    if (RATE_LIMIT_RE.test(text)) return 'rate_limited';
+    if (UPSTREAM_RE.test(text)) return 'rate_limited';
   }
   return 'failed';
 }
@@ -43,7 +52,8 @@ export type NextStep =
   /** Pause the task until the user signs the agent in. */
   | { kind: 'pause' }
   /** Mark the agent not ready and give the subtask to another implementer. */
-  | { kind: 'unavailable'; detail: string };
+  | { kind: 'unavailable'; detail: string }
+  | { kind: 'switch_model' };
 
 /** A crashed or otherwise failed run is retried this many times on the same agent (spec section 13). */
 const FAILED_RETRIES = 1;
@@ -54,8 +64,18 @@ export function nextStep(
   outcome: RunOutcome,
   counters: RetryCounters,
   rateLimitDelaysMs: readonly number[] = RATE_LIMIT_DELAYS_MS,
+  ctx?: { modelSource?: ModelSource; switchAvailable: boolean },
 ): { step: NextStep; counters: RetryCounters } {
   switch (failure) {
+    case 'model_failed': {
+      if (ctx?.modelSource === 'task') {
+        return { step: { kind: 'fail', reason: 'model_unavailable' }, counters };
+      }
+      if (ctx?.switchAvailable) {
+        return { step: { kind: 'switch_model' }, counters };
+      }
+      return { step: { kind: 'fail', reason: 'model_unavailable' }, counters };
+    }
     case 'not_authenticated':
       return { step: { kind: 'pause' }, counters };
     case 'unavailable':
@@ -68,6 +88,9 @@ export function nextStep(
     case 'cancelled':
       return { step: { kind: 'fail', reason: 'run_cancelled' }, counters };
     case 'rate_limited': {
+      if (ctx?.modelSource !== 'task' && ctx?.switchAvailable) {
+        return { step: { kind: 'switch_model' }, counters };
+      }
       const delayMs = rateLimitDelaysMs[counters.rateLimitWaits];
       if (delayMs === undefined) return { step: { kind: 'reassign', reason: 'rate_limited' }, counters };
       return {

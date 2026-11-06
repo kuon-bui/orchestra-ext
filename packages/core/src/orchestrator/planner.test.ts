@@ -20,6 +20,7 @@ import { createTestLogger } from '../util/log.ts';
 import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { buildTaskFile } from './context-builder.ts';
+import { ModelSelector } from './model-selector.ts';
 import { MAX_PLAN_ATTEMPTS, Planner } from './planner.ts';
 import { RunManager } from './run-manager.ts';
 import { TaskService } from './task-service.ts';
@@ -60,7 +61,12 @@ afterEach(() => {
 type Harness = { planner: Planner; rounds: number[]; start: ReturnType<typeof vi.fn> };
 
 /** A planner wired to the mock agent; `scenario` is a mock-agent scenario name or an inline scenario. */
-function harness(scenario: string | object, config: ConfigV1 = withPlanner('mock')): Harness {
+function harness(
+  scenario: string | object,
+  config: ConfigV1 = withPlanner('mock'),
+  selector?: ModelSelector,
+  agentConfigPatch?: Record<string, unknown>,
+): Harness {
   const file =
     typeof scenario === 'string' ? scenarioPath(scenario) : path.join(home, `scenario-${Date.now()}.json`);
   if (typeof scenario !== 'string') writeFileSync(file, JSON.stringify(scenario));
@@ -74,6 +80,7 @@ function harness(scenario: string | object, config: ConfigV1 = withPlanner('mock
       env: { ORCHESTRA_MOCK_SCENARIO: file, ORCHESTRA_MOCK_STATE_FILE: path.join(home, 'mock-state') },
       roles: ['planner'],
       maxConcurrent: 1,
+      ...agentConfigPatch,
     },
   ]);
   const bus = createEventBus();
@@ -107,6 +114,7 @@ function harness(scenario: string | object, config: ConfigV1 = withPlanner('mock
     },
     registry,
     config,
+    selector,
     logger,
   });
   return { planner, rounds, start };
@@ -389,5 +397,44 @@ describe('Planner', () => {
         startPoint: task.integrationBranch,
       }),
     );
+  });
+
+  it('plan run uses quality tier; switches model once on model_unavailable', async () => {
+    const selector = new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 });
+    const ok = JSON.parse(readFileSync(scenarioPath('plan-ok'), 'utf8')) as { prompts: unknown[] };
+    const { planner } = harness(
+      {
+        models: ['cx/fail-quality', 'gemini/ok-quality', 'ds/fast'],
+        failModels: ['cx/fail-quality'],
+        prompts: [ok.prompts[0]],
+      },
+      withPlanner('mock'),
+      selector,
+      {
+        modelTiers: {
+          'cx/fail-quality': { tier: 'quality', provider: 'openai' },
+          'gemini/ok-quality': { tier: 'quality', provider: 'google' },
+          'ds/fast': { tier: 'fast', provider: 'deepseek' },
+        },
+      },
+    );
+    const task = await newTask();
+    const result = await planner.plan(task.id);
+    expect(result.state).toBe('awaiting_plan_approval');
+    const planRuns = runs(task.id);
+    expect(planRuns).toHaveLength(2);
+    expect(planRuns[0]).toMatchObject({
+      kind: 'plan',
+      modelRequested: 'cx/fail-quality',
+      modelSource: 'auto',
+      state: 'failed',
+    });
+    expect(planRuns[1]).toMatchObject({
+      kind: 'plan',
+      modelRequested: 'gemini/ok-quality',
+      model: 'gemini/ok-quality',
+      modelSource: 'auto',
+      state: 'succeeded',
+    });
   });
 });

@@ -62,6 +62,7 @@ export type EngineModules = {
   registry: AgentRegistry;
   runManager: RunManager;
   scheduler: Scheduler;
+  selector?: ModelSelector;
   workspace: WorkspaceManager;
   config: () => ConfigV1;
   /** The config with its trust state (`untrustedVerify`). */
@@ -158,6 +159,7 @@ export class Engine {
   readonly runManager: RunManager;
   readonly planner: Planner;
   readonly scheduler: Scheduler;
+  readonly selector: ModelSelector;
   readonly budgetTracker: BudgetTracker;
   private readonly options: EngineOptions;
   private readonly store: Store;
@@ -229,6 +231,11 @@ export class Engine {
       clock,
       budgetTracker: this.budgetTracker,
     });
+    this.selector = new ModelSelector({
+      clock,
+      cooldownMs: () => (config().limits?.modelCooldownSec ?? 600) * 1000,
+    });
+    this.registry.setCooldownView((agentId, model) => this.selector.cooldownUntil(agentId, model));
     this.planner = new Planner({
       taskService: this.taskService,
       runManager: this.runManager,
@@ -236,18 +243,15 @@ export class Engine {
       contextBuilder: { buildTaskFile },
       registry: this.registry,
       config,
+      selector: this.selector,
       guard: (taskId) => this.guardMainRepo(taskId),
       logger,
-    });
-    const selector = new ModelSelector({
-      clock,
-      cooldownMs: () => (config().limits?.modelCooldownSec ?? 600) * 1000,
     });
     this.scheduler = new Scheduler({
       taskService: this.taskService,
       registry: this.registry,
       config,
-      selector,
+      selector: this.selector,
       taskModels: (taskId) => store.tasks.get(taskId)?.models,
       startSubtask: (subtaskId, agentId) => this.startSubtask(subtaskId, agentId),
       excludedAgents: (subtaskId) => [...(this.excluded.get(subtaskId) ?? [])],
@@ -260,6 +264,7 @@ export class Engine {
       registry: this.registry,
       runManager: this.runManager,
       scheduler: this.scheduler,
+      selector: this.selector,
       workspace,
       config,
       loadedConfig: () => configService.get(),
@@ -337,7 +342,7 @@ export class Engine {
   async startSubtask(
     subtaskId: string,
     agentId: string,
-    options: { conflictFix?: { conflicts: string[] } } = {},
+    options: { conflictFix?: { conflicts: string[]; round: number } } = {},
   ): Promise<void> {
     const subtask = this.store.subtasks.get(subtaskId);
     if (!subtask) throw new OrchestraError(ErrorCodes.NotFound, `subtask ${subtaskId} not found`);
@@ -359,6 +364,9 @@ export class Engine {
         workspace: this.options.workspace,
         contextBuilder: { buildTaskFile },
         config: () => this.options.configService.get().config,
+        selector: this.selector,
+        registry: this.registry,
+        taskModels: (id) => this.store.tasks.get(id)?.models,
         mainRepoUnchanged: (id) => this.mainRepoUnchanged(id),
         sleep: (ms) => this.sleepWhileRunning(taskId, ms),
         rateLimitDelaysMs: this.options.rateLimitDelaysMs,
@@ -817,6 +825,10 @@ export class Engine {
         await this.replaceUnavailable(taskId, subtaskId, agentId, end.detail, payload);
         return;
       case 'failed':
+        if (end.reason === 'model_unavailable') {
+          await settle('blocked', 'model_unavailable');
+          return;
+        }
         await settle('failed', end.reason);
         return;
       case 'not_authenticated':
@@ -884,7 +896,7 @@ export class Engine {
       return;
     }
     this.conflictRounds.set(subtaskId, rounds + 1);
-    await this.startFix(taskId, subtaskId, 'approved', { conflicts });
+    await this.startFix(taskId, subtaskId, 'approved', { conflicts, round: rounds + 1 });
   }
 
   /**
@@ -897,7 +909,7 @@ export class Engine {
     taskId: string,
     subtaskId: string,
     from: 'changes_requested' | 'approved',
-    conflictFix?: { conflicts: string[] },
+    conflictFix?: { conflicts: string[]; round: number },
   ): Promise<void> {
     const waiting = () => this.store.subtasks.get(subtaskId)?.state === from;
     const agentId = this.store.subtasks.get(subtaskId)?.assignedAgent;

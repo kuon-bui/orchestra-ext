@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   autoModelsEnabled,
-  DEFAULT_TIER_PATTERNS,
   providerOf,
   tierOf,
 } from './model-catalog.ts';

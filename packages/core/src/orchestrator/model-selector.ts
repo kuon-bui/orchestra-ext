@@ -57,6 +57,13 @@ function tierOrder(target: ModelTier): ModelTier[] {
   }
 }
 
+/** Spec section 6.3: model switches allowed per `(taskId, subtaskId | null, kind)`. */
+export const MAX_MODEL_SWITCHES = 3;
+
+export type SwitchKey = { taskId: string; subtaskId: string | null; kind: RunKind };
+
+const switchKeyOf = (key: SwitchKey) => `${key.taskId}:${key.subtaskId ?? 'task'}:${key.kind}`;
+
 export class ModelSelector {
   private readonly clock: Pick<Clock, 'now'>;
   private readonly cooldownMsFn: () => number;
@@ -88,10 +95,15 @@ export class ModelSelector {
     return this.cooldownUntil(agentId, model) !== undefined;
   }
 
-  consumeSwitch(key: { taskId: string; subtaskId: string | null; kind: RunKind }): boolean {
-    const k = `${key.taskId}:${key.subtaskId ?? 'task'}:${key.kind}`;
+  /** Whether the key still has a model switch left; `consumeSwitch` spends one. */
+  canSwitch(key: SwitchKey): boolean {
+    return (this.switchCounts.get(switchKeyOf(key)) ?? 0) < MAX_MODEL_SWITCHES;
+  }
+
+  consumeSwitch(key: SwitchKey): boolean {
+    const k = switchKeyOf(key);
     const count = this.switchCounts.get(k) ?? 0;
-    if (count >= 3) {
+    if (count >= MAX_MODEL_SWITCHES) {
       return false;
     }
     this.switchCounts.set(k, count + 1);

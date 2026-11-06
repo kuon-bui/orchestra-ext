@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { ModelSelector, targetTier } from './model-selector.ts';
-import type { SelectInput } from './model-selector.ts';
 
 describe('targetTier', () => {
   it('plan and integrate_fix are always quality', () => {

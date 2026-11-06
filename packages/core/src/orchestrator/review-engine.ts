@@ -5,7 +5,7 @@ import type { ReviewV1, SubtaskRecord, SubtaskState } from '@orchestra/protocol'
 import { DEFAULT_CONFIG } from '../config/defaults.ts';
 import { TASK_FILE, buildTaskFile } from './context-builder.ts';
 import type { EngineModules, ReviewEngine } from './engine.ts';
-import { classifyFailure } from './failure-policy.ts';
+import { classifyFailure, nextStep, NO_RETRIES, RATE_LIMIT_DELAYS_MS } from './failure-policy.ts';
 import { buildPrompt } from './prompts.ts';
 import { RESULT_FILE, buildCorrectionPrompt, extractResult } from './result-extractor.ts';
 import { runTimeouts } from './run-manager.ts';
@@ -43,6 +43,8 @@ type Attempt =
   | { kind: 'reviewed'; review: ReviewV1; runId: string; reviewer: string }
   /** This reviewer could not deliver a review; the next one may. */
   | { kind: 'failed'; reason: string }
+  /** The model failed (spec section 6.3): the same agent is asked again on another model. */
+  | { kind: 'switch_model'; runId: string }
   /** The task stopped running or was failed by the main-repo guard: nothing more is started. */
   | { kind: 'stopped' };
 
@@ -85,12 +87,25 @@ class DefaultReviewEngine implements ReviewEngine {
     };
 
     const tried: { agentId: string; model: string | null }[] = [];
-    while (tried.length < MAX_REVIEWERS) {
+    for (let reviewers = 0; reviewers < MAX_REVIEWERS; reviewers++) {
       if (!this.running(taskId)) return;
-      const reviewer = scheduler.pickReviewer(subtask, implementer, { exclude: tried });
+      let reviewer = scheduler.pickReviewer(subtask, implementer, { exclude: tried });
       if (reviewer === undefined) break;
-      tried.push({ agentId: reviewer.agentId, model: reviewer.model });
-      const attempt = await this.attempt(subtaskId, reviewer);
+      let fallbackFrom: string | undefined;
+      let attempt: Attempt;
+      for (;;) {
+        tried.push({ agentId: reviewer.agentId, model: reviewer.model });
+        attempt = await this.attempt(subtaskId, reviewer, fallbackFrom);
+        if (attempt.kind !== 'switch_model') break;
+        // Another model of the same reviewer agent; none left means the next reviewer takes over.
+        const next = scheduler.pickReviewer(subtask, implementer, {
+          exclude: tried,
+          agentId: reviewer.agentId,
+        });
+        if (next === undefined) break;
+        reviewer = next;
+        fallbackFrom = attempt.runId;
+      }
       if (attempt.kind === 'stopped') return;
       if (attempt.kind === 'reviewed') {
         await this.apply(subtaskId, attempt.review, attempt.runId, attempt.reviewer);
@@ -99,7 +114,7 @@ class DefaultReviewEngine implements ReviewEngine {
       logger.warn('review: reviewer failed', {
         subtaskId,
         reviewer: reviewer.agentId,
-        reason: attempt.reason,
+        reason: attempt.kind === 'failed' ? attempt.reason : 'model_failed',
       });
     }
     // A paused task keeps the subtask in review: the review starts again when the task resumes.
@@ -109,7 +124,11 @@ class DefaultReviewEngine implements ReviewEngine {
   }
 
   /** One reviewer's attempt, holding its slot for the runs of the attempt; the slot is released exactly once. */
-  private async attempt(subtaskId: string, reviewer: ReviewerChoice): Promise<Attempt> {
+  private async attempt(
+    subtaskId: string,
+    reviewer: ReviewerChoice,
+    fallbackFrom: string | undefined,
+  ): Promise<Attempt> {
     const { registry } = this.modules;
     const taskId = this.subtask(subtaskId).taskId;
     const inReview = () => this.modules.store.subtasks.get(subtaskId)?.state === 'in_review';
@@ -117,13 +136,17 @@ class DefaultReviewEngine implements ReviewEngine {
       return this.running(taskId) ? { kind: 'failed', reason: 'no_slot' } : { kind: 'stopped' };
     }
     try {
-      return await this.runReview(subtaskId, reviewer);
+      return await this.runReview(subtaskId, reviewer, fallbackFrom);
     } finally {
       registry.release(reviewer.agentId);
     }
   }
 
-  private async runReview(subtaskId: string, reviewer: ReviewerChoice): Promise<Attempt> {
+  private async runReview(
+    subtaskId: string,
+    reviewer: ReviewerChoice,
+    fallbackFrom: string | undefined,
+  ): Promise<Attempt> {
     const { workspace, runManager, taskService, config } = this.modules;
     const initial = this.subtask(subtaskId);
     const { taskId } = initial;
@@ -150,6 +173,8 @@ class DefaultReviewEngine implements ReviewEngine {
         agentId: reviewer.agentId,
         model: reviewer.model ?? undefined,
         modelSource: reviewer.source,
+        // Only the run right after a model switch is a fallback; a correction run is not.
+        fallbackFrom: run === 0 ? fallbackFrom : undefined,
         cwd: worktree,
         mode: 'read_only',
         prompt,
@@ -174,7 +199,9 @@ class DefaultReviewEngine implements ReviewEngine {
         await this.settle(subtaskId, 'failed', 'main_repo_modified');
         return { kind: 'stopped' };
       }
-      if (outcome.state !== 'succeeded') return this.failed(reviewer.agentId, handle.runId, outcome);
+      if (outcome.state !== 'succeeded') {
+        return this.failed(reviewer, handle.runId, outcome, subtaskId);
+      }
 
       const extracted = extractResult(worktree, outcome.finalText, 'review.v1');
       if (extracted.ok) {
@@ -191,12 +218,26 @@ class DefaultReviewEngine implements ReviewEngine {
     return { kind: 'failed', reason: `invalid_review: ${(correction ?? []).slice(0, 5).join('; ')}` };
   }
 
-  private failed(reviewer: string, runId: string, outcome: RunOutcome): Attempt {
+  private failed(reviewer: ReviewerChoice, runId: string, outcome: RunOutcome, subtaskId: string): Attempt {
+    const { selector, logger } = this.modules;
     const failure = classifyFailure(outcome);
     const detail = outcome.error?.message ?? outcome.stopReason ?? outcome.state;
+    if (selector && reviewer.model !== null) {
+      const switchKey = { taskId: this.subtask(subtaskId).taskId, subtaskId, kind: 'review' } as const;
+      const { step } = nextStep(failure, outcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
+        modelSource: reviewer.source,
+        switchAvailable: selector.canSwitch(switchKey),
+      });
+      if (step.kind === 'switch_model') {
+        selector.coolDown(reviewer.agentId, reviewer.model);
+        selector.consumeSwitch(switchKey);
+        logger.warn('review: switching model', { runId, reviewer: reviewer.agentId, model: reviewer.model });
+        return { kind: 'switch_model', runId };
+      }
+    }
     // An agent that cannot start is not asked again until its health is probed anew (spec section 13).
-    if (failure === 'unavailable') this.modules.registry.markUnavailable(reviewer, detail);
-    this.modules.logger.warn('review run did not succeed', { runId, reviewer, failure, detail });
+    if (failure === 'unavailable') this.modules.registry.markUnavailable(reviewer.agentId, detail);
+    logger.warn('review run did not succeed', { runId, reviewer: reviewer.agentId, failure, detail });
     return { kind: 'failed', reason: `${failure}: ${detail}` };
   }
 

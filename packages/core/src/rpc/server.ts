@@ -5,11 +5,9 @@ import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { ErrorCodes, OrchestraError, PROTOCOL_VERSION, RPC_METHODS } from '@orchestra/protocol';
 import type {
-  AgentInfo,
   ConfigV1,
   CoreEvent,
   DiffEntry,
-  HealthStatus,
   PlanV1,
   ReviewDecision,
   RpcMethodName,

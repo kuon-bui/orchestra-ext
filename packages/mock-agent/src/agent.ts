@@ -67,7 +67,7 @@ export function createMockAgent(scenario: Scenario | null, options: MockAgentOpt
         throw RequestError.invalidParams(undefined, msg);
       }
       const sessionId = `mock-session-${++sessionCount}`;
-      let configOptions: any[] | undefined;
+      let configOptions: unknown[] | undefined;
       if (sessionScenario.models && sessionScenario.models.length > 0) {
         const selectOptions = sessionScenario.models.map((m) => ({
           value: m,
@@ -92,7 +92,7 @@ export function createMockAgent(scenario: Scenario | null, options: MockAgentOpt
         scenario: sessionScenario,
         currentModel: sessionScenario.models?.[0],
       });
-      return { sessionId, ...(configOptions ? { configOptions: configOptions as any } : {}) };
+      return { sessionId, ...(configOptions ? { configOptions: configOptions as never } : {}) };
     })
     .onRequest(methods.agent.session.setConfigOption, async ({ params, client }) => {
       log({ dir: 'in', method: methods.agent.session.setConfigOption, params });
@@ -136,10 +136,10 @@ export function createMockAgent(scenario: Scenario | null, options: MockAgentOpt
         update: {
           sessionUpdate: 'config_option_update',
           configOptions: [modelOption],
-        } as any,
+        } as never,
       });
 
-      return { configOptions: [modelOption] as any };
+      return { configOptions: [modelOption] as never };
     })
     .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
       log({ dir: 'in', method: methods.agent.session.prompt, params });

@@ -184,7 +184,7 @@ async function execute(step: Step, ctx: StepContext): Promise<StopReason | undef
           type: 'select',
           currentValue: step.switchModel,
           options: [],
-        } as unknown as any,
+        } as never,
       ],
     });
   } else {

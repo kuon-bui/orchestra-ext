@@ -15,7 +15,9 @@ import type {
   AgentRole,
   ConfigV1,
   CoreEvent,
+  ModelTier,
   PlanV1,
+  RunKind,
   RunRecord,
   SubtaskRecord,
   TaskRecord,
@@ -73,6 +75,9 @@ type Scenario = string | object;
 type AgentSpec = {
   scenario: Scenario;
   maxConcurrent?: number;
+  model?: string;
+  modelTiers?: Record<string, { tier: ModelTier; provider?: string }>;
+  modelByKind?: Partial<Record<RunKind, string>>;
   /** Shares one prompt counter across the agent's processes, so `prompts[n]` is its n-th run. */
   stateful?: boolean;
   /** Replaces the mock agent's executable (an agent that cannot be started). */
@@ -100,16 +105,20 @@ function mockAgent(id: string, spec: AgentSpec, roles: AgentRole[]) {
     },
     roles,
     maxConcurrent: spec.maxConcurrent ?? 2,
+    model: spec.model,
+    modelTiers: spec.modelTiers,
+    modelByKind: spec.modelByKind,
   };
 }
 
-const subtask = (key: string, dependsOn: string[] = []) => ({
+const subtask = (key: string, dependsOn: string[] = [], extra: Partial<PlanV1['subtasks'][number]> = {}) => ({
   key,
   title: `Subtask ${key}`,
   description: `Write src/${key}.txt.`,
   paths: [`src/${key}.txt`],
   acceptance: [`src/${key}.txt exists`],
   dependsOn,
+  ...extra,
 });
 
 const planOf = (...subtasks: ReturnType<typeof subtask>[]): PlanV1 => ({ summary: 'test plan', subtasks });
@@ -921,5 +930,202 @@ describe('fix-round 2 findings', () => {
       ),
       savedChanges: [{ runId: runsOf(task.id)[0]!.id, ...saved }],
     });
+  });
+});
+
+describe('model selection', () => {
+  /** implement-per-subtask, offering `models` to the session. */
+  const implementOn = (models: string[]) => ({
+    ...(JSON.parse(readFileSync(scenarioPath(IMPLEMENT), 'utf8')) as object),
+    models,
+  });
+  const rateLimited = [{ error: { message: 'rate limit exceeded (HTTP 429), retry later' } }];
+  const doneSteps = [
+    { writeFile: { path: 'src/{{subtaskKey}}.txt', content: '{{subtaskKey}} done\n', via: 'direct' } },
+    { result: { status: 'done', summary: 'done', changedFiles: ['src'] } },
+  ];
+  const tiers = {
+    'ds/fast': { tier: 'fast', provider: 'deepseek' },
+    'gemini/balanced': { tier: 'balanced', provider: 'google' },
+    'cx/quality': { tier: 'quality', provider: 'openai' },
+  } as const;
+  const startedOf = (taskId: string, runId: string) =>
+    events(taskId, 'run.started').find((e) => e.runId === runId)?.payload as Record<string, unknown>;
+
+  it('implement run gets the auto model for complexity high (quality) on an agent with modelTiers', async () => {
+    const h = start({
+      agents: { alpha: { scenario: implementOn(Object.keys(tiers)), modelTiers: tiers } },
+      plan: planOf(subtask('S1', [], { complexity: 'high' })),
+    });
+    const task = await runTask(h);
+
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    const [run] = runsOf(task.id);
+    expect(run).toMatchObject({ kind: 'implement', modelRequested: 'cx/quality', modelSource: 'auto' });
+    expect(run?.model).toBe('cx/quality');
+    expect(startedOf(task.id, run!.id)).toMatchObject({ model: 'cx/quality', modelSource: 'auto' });
+  });
+
+  it('rate-limited soft model → cooled down, next run on another model with fallbackFrom; RetryCounters untouched', async () => {
+    const balanced = {
+      'gemini/a': { tier: 'balanced', provider: 'google' },
+      'ds/b': { tier: 'balanced', provider: 'deepseek' },
+    } as const;
+    const h = start({
+      agents: {
+        alpha: {
+          scenario: { models: Object.keys(balanced), prompts: [[...rateLimited], [...doneSteps]] },
+          stateful: true,
+          modelTiers: balanced,
+        },
+      },
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    const [first, second] = runsOf(task.id);
+    expect(runsOf(task.id)).toHaveLength(2);
+    expect(first).toMatchObject({ state: 'failed', modelRequested: 'gemini/a', modelSource: 'auto' });
+    expect(second).toMatchObject({ state: 'succeeded', modelRequested: 'ds/b', modelSource: 'auto' });
+    expect(startedOf(task.id, first!.id)).not.toHaveProperty('fallbackFrom');
+    expect(startedOf(task.id, second!.id)).toMatchObject({ fallbackFrom: first!.id });
+    expect(h.engine.selector.cooldownUntil('alpha', 'gemini/a')).toBeGreaterThan(Date.now());
+    // No rate-limit wait: the switch is not a retry, and the retry counters stay at zero.
+    expect(h.sleeps).toEqual([]);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('three switches exhausted → existing reassign path; new agent gets a fresh selection but the counter stays exhausted', async () => {
+    const four = Object.fromEntries(
+      ['m1', 'm2', 'm3', 'm4'].map((m) => [`p/${m}`, { tier: 'balanced', provider: 'p' }]),
+    ) as Record<string, { tier: ModelTier; provider: string }>;
+    const h = start({
+      agents: {
+        alpha: {
+          scenario: { models: Object.keys(four), prompts: [[...rateLimited]] },
+          modelTiers: four,
+        },
+        beta: {
+          scenario: implementOn(['q/beta']),
+          modelTiers: { 'q/beta': { tier: 'balanced', provider: 'q' } },
+        },
+      },
+      plan: planOf(subtask('S1')),
+      rateLimitDelaysMs: [1, 2, 3],
+    });
+    const task = await runTask(h);
+
+    expect(subtaskOf(task.id, 'S1')).toMatchObject({ state: 'merged', assignedAgent: 'beta' });
+    const runs = runsOf(task.id);
+    const alpha = runs.filter((r) => r.agentId === 'alpha');
+    // Three switches (four models), then the existing flow: three waits and retries on the same agent and model.
+    expect(alpha.map((r) => r.modelRequested)).toEqual([
+      'p/m1',
+      'p/m2',
+      'p/m3',
+      'p/m4',
+      'p/m4',
+      'p/m4',
+      'p/m4',
+    ]);
+    expect(h.sleeps).toEqual([1, 2, 3]);
+    expect(alpha.slice(1, 4).map((r) => startedOf(task.id, r.id)?.fallbackFrom)).toEqual([
+      alpha[0]!.id,
+      alpha[1]!.id,
+      alpha[2]!.id,
+    ]);
+    expect(startedOf(task.id, alpha[4]!.id)).not.toHaveProperty('fallbackFrom');
+    expect(runs.at(-1)).toMatchObject({
+      agentId: 'beta',
+      modelRequested: 'q/beta',
+      modelSource: 'auto',
+      state: 'succeeded',
+    });
+    const key = { taskId: task.id, subtaskId: subtaskOf(task.id, 'S1').id, kind: 'implement' } as const;
+    expect(h.engine.selector.canSwitch(key)).toBe(false);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('pinned implement model fails to set → subtask blocked model_unavailable', async () => {
+    const h = start({
+      agents: {
+        alpha: {
+          scenario: { ...implementOn(['cx/bad', 'cx/ok']), failModels: ['cx/bad'] },
+          modelTiers: {
+            'cx/bad': { tier: 'balanced', provider: 'openai' },
+            'cx/ok': { tier: 'balanced', provider: 'openai' },
+          },
+        },
+      },
+      plan: planOf(subtask('S1')),
+    });
+    const task = await newTask(h, 'step');
+    await h.engine.settled();
+    store.tasks.update(task.id, { models: { implement: { model: 'cx/bad' } } });
+    await h.engine.taskService.approvePlan(task.id, 1);
+    await h.engine.settled();
+
+    expect(subtaskOf(task.id, 'S1').state).toBe('blocked');
+    expect(lastReason(task.id, 'subtask.state_changed', 'blocked')).toBe('model_unavailable');
+    expect(runsOf(task.id)).toHaveLength(1);
+    expect(runsOf(task.id)[0]).toMatchObject({
+      state: 'failed',
+      modelRequested: 'cx/bad',
+      modelSource: 'task',
+    });
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('fix keeps the previous model; review_round 2 escalates one tier', async () => {
+    const ref: { engine?: Engine } = {};
+    const requestChangesTwice = (m: EngineModules): ReviewEngine => {
+      let reviews = 0;
+      return {
+        review: async (id) => {
+          if (reviews >= 2) {
+            await m.taskService.transitionSubtask(id, 'approved', 'stub review: approve');
+            return;
+          }
+          const sub = m.store.subtasks.get(id)!;
+          const run = m.store.runs
+            .listByTask(sub.taskId)
+            .filter((r) => r.subtaskId === id)
+            .at(-1)!;
+          m.store.reviews.insert({
+            id: newId(),
+            subtaskId: id,
+            runId: run.id,
+            round: reviews,
+            verdict: 'request_changes',
+            body: {
+              verdict: 'request_changes',
+              summary: 'Please add a header line.',
+              issues: [{ severity: 'major', message: 'The file has no header.' }],
+              acceptanceCheck: [],
+            },
+          });
+          await m.taskService.transitionSubtask(id, 'changes_requested', 'stub review: changes');
+          m.store.subtasks.update(id, { reviewRound: ++reviews });
+          if (!m.registry.acquire(sub.assignedAgent!)) throw new Error('no slot for the fix run');
+          await ref.engine!.startSubtask(id, sub.assignedAgent!);
+        },
+      };
+    };
+    const h = start({
+      agents: { alpha: { scenario: implementOn(Object.keys(tiers)), modelTiers: tiers } },
+      plan: planOf(subtask('S1', [], { complexity: 'low' })),
+      reviewEngine: requestChangesTwice,
+    });
+    ref.engine = h.engine;
+    const task = await runTask(h);
+
+    expect(subtaskOf(task.id, 'S1')).toMatchObject({ state: 'merged', reviewRound: 2 });
+    expect(runsOf(task.id).map((r) => [r.kind, r.modelRequested, r.modelSource])).toEqual([
+      ['implement', 'ds/fast', 'auto'],
+      ['fix', 'ds/fast', 'auto'],
+      ['fix', 'gemini/balanced', 'auto'],
+    ]);
+    expectSlotsBalanced(h, task.id);
   });
 });

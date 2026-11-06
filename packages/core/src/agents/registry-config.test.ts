@@ -418,7 +418,7 @@ describe('createConfiguredRegistry', () => {
             },
           },
         },
-      } as unknown as any,
+      } as never,
       errors: [],
       warnings: [],
       sources: [],

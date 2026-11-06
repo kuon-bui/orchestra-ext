@@ -1,5 +1,13 @@
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
-import type { ConfigV1, ModelPins, ModelSource, RunState, SubtaskRecord, TaskDetail } from '@orchestra/protocol';
+import type {
+  Complexity,
+  ConfigV1,
+  ModelPins,
+  ModelSource,
+  RunState,
+  SubtaskRecord,
+  TaskDetail,
+} from '@orchestra/protocol';
 import type { AgentRegistry } from '../agents/registry.ts';
 import { DEFAULT_CONFIG } from '../config/defaults.ts';
 import { systemClock } from '../util/clock.ts';
@@ -29,7 +37,15 @@ export type ReviewerChoice = {
 
 export type SchedulerRegistry = Pick<
   AgentRegistry,
-  'config' | 'ids' | 'ensureHealth' | 'healthState' | 'isHealthy' | 'activeRuns' | 'acquire' | 'release'
+  | 'config'
+  | 'ids'
+  | 'models'
+  | 'ensureHealth'
+  | 'healthState'
+  | 'isHealthy'
+  | 'activeRuns'
+  | 'acquire'
+  | 'release'
 >;
 
 /**
@@ -94,13 +110,17 @@ export class Scheduler {
   /**
    * The reviewer for a subtask implemented by `implementer`: the first healthy `roles.reviewers` agent
    * with the reviewer role, never the implementer pair when `requireDifferentReviewer` (default true), and
-   * preferring one of another provider. `options.exclude` lists reviewer pairs already tried. Undefined
-   * when there is none. Reads cached health only.
+   * preferring one of another provider. `options.exclude` lists reviewer pairs already tried; `options.agentId`
+   * limits the pick to that agent. Undefined when there is none. Reads cached health only.
    */
   pickReviewer(
     subtask: Pick<SubtaskRecord, 'id'> & Partial<Pick<SubtaskRecord, 'taskId'>>,
     implementer: { agentId: string; model: string | null } | string,
-    options: { exclude?: readonly ({ agentId: string; model: string | null } | string)[] } = {},
+    options: {
+      exclude?: readonly ({ agentId: string; model: string | null } | string)[];
+      /** Only this agent's models are considered (a model switch stays with the agent). */
+      agentId?: string;
+    } = {},
   ): ReviewerChoice | undefined {
     const { registry } = this.options;
     const selector = this.selector;
@@ -112,12 +132,12 @@ export class Scheduler {
     const excludePairs =
       options.exclude?.map((e) => (typeof e === 'string' ? { agentId: e, model: null } : e)) ?? [];
 
-    const candidates = this.candidates(config.roles?.reviewers, 'reviewer').filter((id) =>
-      registry.isHealthy(id),
+    const candidates = this.candidates(config.roles?.reviewers, 'reviewer').filter(
+      (id) => registry.isHealthy(id) && (options.agentId === undefined || id === options.agentId),
     );
 
     const taskPins = subtask.taskId ? this.options.taskModels?.(subtask.taskId) : undefined;
-    let subtaskInfo: { complexity?: any; reviewRound: number } | undefined;
+    let subtaskInfo: { complexity?: Complexity; reviewRound: number } | undefined;
     if (subtask.taskId) {
       try {
         const taskDetail = this.options.taskService.getTask(subtask.taskId);
@@ -160,7 +180,7 @@ export class Scheduler {
         kind: 'review',
         agentId,
         agent: cfg,
-        available: (registry as any).models?.(agentId),
+        available: registry.models(agentId),
         pins: taskPins,
         subtask: subtaskInfo,
         avoidProvider: implProvider,

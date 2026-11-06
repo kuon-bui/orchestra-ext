@@ -697,6 +697,13 @@ describe('pickReviewer', () => {
     expect(s.pickReviewer(sub, 'claude', { exclude: ['codex', 'agy'] })).toBeUndefined();
   });
 
+  it('limits the pick to the agent named in agentId', async () => {
+    const s = make(await registryWith(all), config({}, { reviewers: ['claude', 'codex', 'agy'] }));
+    expect(s.pickReviewer(sub, 'claude', { agentId: 'agy' })?.agentId).toBe('agy');
+    expect(s.pickReviewer(sub, 'claude', { agentId: 'agy', exclude: ['agy'] })).toBeUndefined();
+    expect(s.pickReviewer(sub, 'claude', { agentId: 'nobody' })).toBeUndefined();
+  });
+
   it('falls back to the same provider when it is all there is', async () => {
     const agents = [agent('claude', ['reviewer']), agent('claude-2', ['reviewer'])];
     const s = make(await registryWith(agents), config({}, { reviewers: ['claude-2'] }));

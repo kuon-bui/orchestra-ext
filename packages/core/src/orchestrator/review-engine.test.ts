@@ -6,8 +6,10 @@ import type {
   AgentRole,
   ConfigV1,
   CoreEvent,
+  ModelTier,
   PlanV1,
   ReviewV1,
+  RunKind,
   RunRecord,
   SubtaskRecord,
   TaskRecord,
@@ -67,8 +69,8 @@ type AgentSpec = {
   roles?: AgentRole[];
   maxConcurrent?: number;
   model?: string;
-  modelTiers?: Record<string, { tier: any; provider?: string }>;
-  modelByKind?: Record<string, string>;
+  modelTiers?: Record<string, { tier: ModelTier; provider?: string }>;
+  modelByKind?: Partial<Record<RunKind, string>>;
   /** Shares one prompt counter across the agent's processes, so `prompts[n]` is its n-th run. */
   stateful?: boolean;
   /** Replaces the mock agent's executable (an agent that cannot be started). */
@@ -849,8 +851,79 @@ describe('choice of the reviewer', () => {
       (e) => (e.payload as { to?: string })?.to === 'blocked',
     );
     expect(blockedEvent).toBeDefined();
-    expect((blockedEvent?.payload as any)?.reason).toBe('no_reviewer');
-    expect((blockedEvent?.payload as any)?.tried).toEqual([{ agentId: 'rev1', model: null }]);
+    expect(blockedEvent?.payload).toMatchObject({
+      reason: 'no_reviewer',
+      tried: [{ agentId: 'rev1', model: null }],
+    });
+  });
+});
+
+describe('model failures of a review', () => {
+  const balanced = (...models: string[]) =>
+    Object.fromEntries(models.map((m) => [m, { tier: 'balanced', provider: 'openai' }])) as Record<
+      string,
+      { tier: ModelTier; provider: string }
+    >;
+  const reviewerOn = (models: string[], failModels: string[]) => ({
+    scenario: { models, failModels, prompts: [[{ result: review('approve') }]] },
+    roles: ['reviewer'] as AgentRole[],
+    modelTiers: balanced(...models),
+  });
+  const startedOf = (taskId: string, runId: string) =>
+    events(taskId, 'run.started').find((e) => e.runId === runId)?.payload as Record<string, unknown>;
+
+  it('asks the same reviewer agent again on another model, with fallbackFrom', async () => {
+    const h = start({
+      agents: {
+        alpha: { scenario: IMPLEMENT, roles: ['implementer'] },
+        rev1: reviewerOn(['cx/bad', 'gemini/ok'], ['cx/bad']),
+        rev2: { scenario: 'review-approve', roles: ['reviewer'] },
+      },
+      reviewers: ['rev1', 'rev2'],
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    const reviews = runsOf(task.id).filter((r) => r.kind === 'review');
+    expect(reviews.map((r) => [r.agentId, r.modelRequested, r.state])).toEqual([
+      ['rev1', 'cx/bad', 'failed'],
+      ['rev1', 'gemini/ok', 'succeeded'],
+    ]);
+    expect(startedOf(task.id, reviews[0]!.id)).not.toHaveProperty('fallbackFrom');
+    expect(startedOf(task.id, reviews[1]!.id)).toMatchObject({
+      fallbackFrom: reviews[0]!.id,
+      modelSource: 'auto',
+    });
+    expect(h.engine.selector.cooldownUntil('rev1', 'cx/bad')).toBeGreaterThan(Date.now());
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    expectSlotsBalanced(h);
+  });
+
+  it('moves on to the next reviewer pair once the switches of the review are used up', async () => {
+    const h = start({
+      agents: {
+        alpha: { scenario: IMPLEMENT, roles: ['implementer'] },
+        rev1: reviewerOn(['b/1', 'b/2', 'b/3', 'b/4', 'b/5'], ['b/1', 'b/2', 'b/3', 'b/4']),
+      },
+      reviewers: ['rev1'],
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    // Three switches, so four models in a row; the fourth failure makes the next pair (b/5) a new attempt.
+    expect(runsOf(task.id).map((r) => [r.agentId, r.modelRequested])).toEqual([
+      ['alpha', undefined],
+      ['rev1', 'b/1'],
+      ['rev1', 'b/2'],
+      ['rev1', 'b/3'],
+      ['rev1', 'b/4'],
+      ['rev1', 'b/5'],
+    ]);
+    const reviews = runsOf(task.id).filter((r) => r.kind === 'review');
+    expect(startedOf(task.id, reviews[3]!.id)).toMatchObject({ fallbackFrom: reviews[2]!.id });
+    expect(startedOf(task.id, reviews[4]!.id)).not.toHaveProperty('fallbackFrom');
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    expectSlotsBalanced(h);
   });
 });
 

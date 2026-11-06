@@ -1,7 +1,17 @@
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
-import type { ConfigV1, ReportV1, ReviewV1, RunKind, SubtaskRecord, TaskDetail } from '@orchestra/protocol';
+import type {
+  ConfigV1,
+  ModelPins,
+  ModelSource,
+  ReportV1,
+  ReviewV1,
+  RunKind,
+  SubtaskRecord,
+  TaskDetail,
+} from '@orchestra/protocol';
+import type { AgentRegistry } from '../agents/registry.ts';
 import type { Logger } from '../util/log.ts';
 import { WorktreeResetError } from '../workspace/workspace-manager.ts';
 import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
@@ -9,6 +19,7 @@ import { TASK_FILE } from './context-builder.ts';
 import type { DependencySummary, buildTaskFile } from './context-builder.ts';
 import { NO_RETRIES, classifyFailure, nextStep } from './failure-policy.ts';
 import type { RetryCounters } from './failure-policy.ts';
+import type { ModelSelector } from './model-selector.ts';
 import { MERGE_CONFLICT_PROMPT, buildPrompt } from './prompts.ts';
 import { RESULT_FILE, buildCorrectionPrompt, extractResult } from './result-extractor.ts';
 import { runTimeouts } from './run-manager.ts';
@@ -26,6 +37,9 @@ export type ImplementFlowDeps = {
   >;
   contextBuilder: { buildTaskFile: typeof buildTaskFile };
   config: () => ConfigV1;
+  selector?: ModelSelector;
+  registry?: Pick<AgentRegistry, 'config' | 'models'>;
+  taskModels?: (taskId: string) => ModelPins | undefined;
   /** Whether the main repo still matches the snapshot taken when the task started. */
   mainRepoUnchanged: (taskId: string) => Promise<boolean>;
   sleep: (ms: number) => Promise<void>;
@@ -43,9 +57,9 @@ export type ImplementFlowInput = {
   /**
    * The subtask comes back from a merge conflict (Task 18): a `fix` run even in review round 0, which resolves
    * the conflicts of merging the integration branch into the subtask's branch. `conflicts` are the paths the
-   * merge check reported.
+   * merge check reported; `round` counts the conflict fixes of the subtask so far, this one included.
    */
-  conflictFix?: { conflicts: string[] };
+  conflictFix?: { conflicts: string[]; round: number };
 };
 
 /** How one agent's attempt at a subtask ended; the Engine applies the state changes. */
@@ -80,6 +94,12 @@ export class ImplementFlow {
   private kind: RunKind = 'implement';
   private current: RunHandle | undefined;
   private counters: RetryCounters = NO_RETRIES;
+  /** The model and source of the run in flight; no model when the agent's own default is used. */
+  private currentModel: string | undefined;
+  private currentModelSource: ModelSource = 'default';
+  /** Models of this flow's runs that failed (and were switched away from), and the run to credit the switch to. */
+  private readonly failedModels: string[] = [];
+  private fallbackFrom: string | undefined;
   /** Errors of the invalid report the next run must correct; set once at most. */
   private correction: string[] | undefined;
   /** What the failed runs of this flow left uncommitted, oldest first. */
@@ -164,7 +184,13 @@ export class ImplementFlow {
     // Whoever runs next (a retry, another agent, a resume) would commit the failed run's partial files.
     if (unsaved) return { kind: 'failed', reason: `workspace_dirty: ${unsaved}` };
     const failure = classifyFailure(outcome);
-    const { step, counters } = nextStep(failure, outcome, this.counters, this.deps.rateLimitDelaysMs);
+    const switchKey = { taskId: this.taskId, subtaskId: this.input.subtaskId, kind: this.kind };
+    const { selector } = this.deps;
+    const switchAvailable = this.currentModel !== undefined && (selector?.canSwitch(switchKey) ?? false);
+    const { step, counters } = nextStep(failure, outcome, this.counters, this.deps.rateLimitDelaysMs, {
+      modelSource: this.currentModelSource,
+      switchAvailable,
+    });
     this.counters = counters;
     this.deps.logger?.warn('implement run did not succeed', {
       runId,
@@ -174,6 +200,15 @@ export class ImplementFlow {
       next: step.kind,
     });
     switch (step.kind) {
+      case 'switch_model':
+        // Not a retry: the counters are untouched and the next run is on another model.
+        if (this.currentModel !== undefined && selector) {
+          selector.coolDown(this.input.agentId, this.currentModel);
+          selector.consumeSwitch(switchKey);
+          this.failedModels.push(this.currentModel);
+          this.fallbackFrom = runId;
+        }
+        return this.next(0);
       case 'retry':
         return this.next(step.delayMs);
       case 'reassign':
@@ -197,6 +232,51 @@ export class ImplementFlow {
     return undefined;
   }
 
+  /** The model for the next run of this flow (spec sections 4 and 5); the models that failed are left out. */
+  private selectModel(
+    detail: TaskDetail,
+    subtask: SubtaskRecord,
+    plan: TaskDetail['plans'][number] | undefined,
+  ): { model: string | undefined; modelSource: ModelSource; ignoredPreferredModel?: string } {
+    const { selector, registry } = this.deps;
+    const agentId = this.input.agentId;
+    const agent = registry?.config(agentId);
+    if (!selector || !agent) return { model: undefined, modelSource: 'default' };
+    const planSubtask = plan?.body.subtasks.find((s) => s.key === subtask.key);
+    // A fix keeps the model of the work it fixes, which is the last successful run of this agent.
+    const previous = detail.runs
+      .filter(
+        (r) =>
+          r.subtaskId === subtask.id &&
+          r.agentId === agentId &&
+          (r.kind === 'implement' || r.kind === 'fix') &&
+          r.state === 'succeeded',
+      )
+      .at(-1);
+    const selection = selector.select({
+      kind: this.kind,
+      agentId,
+      agent,
+      available: registry?.models(agentId),
+      pins: this.deps.taskModels?.(this.taskId),
+      subtask: {
+        complexity: planSubtask?.complexity,
+        preferredModel: planSubtask?.preferredModel,
+        reviewRound: subtask.reviewRound,
+      },
+      previousModel: previous ? (previous.model ?? null) : undefined,
+      previousModelSource: previous?.modelSource,
+      escalate: subtask.reviewRound >= 2 || (this.input.conflictFix?.round ?? 0) >= 2,
+      exclude: this.failedModels,
+    });
+    if (!selection.ok) return { model: undefined, modelSource: 'default' };
+    return {
+      model: selection.model ?? undefined,
+      modelSource: selection.source,
+      ignoredPreferredModel: selection.ignoredPreferredModel,
+    };
+  }
+
   /** Writes the task file and starts a run; refuses (throws) unless the task is `running`. */
   private startRun(): RunHandle {
     const { taskService, runManager, contextBuilder } = this.deps;
@@ -205,13 +285,18 @@ export class ImplementFlow {
       throw new OrchestraError(ErrorCodes.InvalidState, `task ${this.taskId} is ${detail.task.state}`);
     }
     const subtask = this.subtask(detail);
+    const plan = detail.plans.find((p) => p.id === subtask.planId);
+    const { model, modelSource, ignoredPreferredModel } = this.selectModel(detail, subtask, plan);
+    this.currentModel = model;
+    this.currentModelSource = modelSource;
+
     // A result left behind by an earlier run must not be mistaken for this run's answer.
     rmSync(path.join(this.worktree, RESULT_FILE), { force: true });
     writeFileSync(
       path.join(this.worktree, TASK_FILE),
       contextBuilder.buildTaskFile({
         task: detail.task,
-        plan: detail.plans.find((p) => p.id === subtask.planId),
+        plan,
         subtask,
         depSummaries: dependencySummaries(detail, subtask),
         reviewFeedback:
@@ -233,6 +318,9 @@ export class ImplementFlow {
           ]
         : []),
     ];
+    const fallbackFrom = this.fallbackFrom;
+    this.fallbackFrom = undefined;
+
     return runManager.start({
       taskId: this.taskId,
       subtaskId: subtask.id,
@@ -241,6 +329,10 @@ export class ImplementFlow {
       cwd: this.worktree,
       mode: 'edit',
       prompt: prompt.join('\n\n'),
+      model,
+      modelSource,
+      fallbackFrom,
+      ignoredPreferredModel,
       timeouts: runTimeouts(this.deps.config()),
     });
   }

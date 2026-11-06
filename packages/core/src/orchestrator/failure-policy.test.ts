@@ -38,6 +38,19 @@ describe('classifyFailure', () => {
       outcome({ stopReason: 'refusal', error: { kind: 'other', message: 'agent stopped' } }),
       'failed',
     ],
+    [
+      '503 service unavailable',
+      outcome({ error: { kind: 'other', message: 'HTTP 503 Service Unavailable' } }),
+      'rate_limited',
+    ],
+    ['overloaded', outcome({ error: { kind: 'other', message: 'model is overloaded' } }), 'rate_limited'],
+    [
+      'model_unavailable',
+      outcome({ error: { kind: 'model', message: 'model_unavailable' } }),
+      'model_failed',
+    ],
+    ['model_mismatch', outcome({ error: { kind: 'model', message: 'model_mismatch' } }), 'model_failed'],
+    ['model_unsupported', outcome({ error: { kind: 'model', message: 'model_unsupported' } }), 'failed'],
   ])('%s', (_name, o, expected) => {
     expect(classifyFailure(o)).toBe(expected);
   });
@@ -92,5 +105,46 @@ describe('nextStep', () => {
   it('keeps the crash and rate-limit budgets apart', () => {
     const afterWait = nextStep('rate_limited', failed, NO_RETRIES).counters;
     expect(nextStep('failed', failed, afterWait).step).toEqual({ kind: 'retry', delayMs: 0 });
+  });
+
+  it('switch_model only for soft sources with budget left', () => {
+    const modelFailedOutcome = outcome({ error: { kind: 'model', message: 'model_unavailable' } });
+    expect(
+      nextStep('model_failed', modelFailedOutcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
+        modelSource: 'auto',
+        switchAvailable: true,
+      }).step,
+    ).toEqual({ kind: 'switch_model' });
+
+    expect(
+      nextStep('rate_limited', failed, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
+        modelSource: 'auto',
+        switchAvailable: true,
+      }).step,
+    ).toEqual({ kind: 'switch_model' });
+
+    expect(
+      nextStep('rate_limited', failed, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
+        modelSource: 'task',
+        switchAvailable: true,
+      }).step.kind,
+    ).toBe('retry');
+
+    expect(
+      nextStep('model_failed', modelFailedOutcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
+        modelSource: 'auto',
+        switchAvailable: false,
+      }).step,
+    ).toEqual({ kind: 'fail', reason: 'model_unavailable' });
+  });
+
+  it('task-pinned model failure → fail model_unavailable', () => {
+    const modelFailedOutcome = outcome({ error: { kind: 'model', message: 'model_unavailable' } });
+    expect(
+      nextStep('model_failed', modelFailedOutcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
+        modelSource: 'task',
+        switchAvailable: true,
+      }).step,
+    ).toEqual({ kind: 'fail', reason: 'model_unavailable' });
   });
 });
