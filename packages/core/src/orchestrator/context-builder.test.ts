@@ -143,6 +143,44 @@ describe('buildTaskFile', () => {
     expect(file).toMatchSnapshot();
   });
 
+  const availableModels: NonNullable<BuildTaskFileInput['availableModels']> = [
+    {
+      agentId: 'codex',
+      roles: ['implementer', 'reviewer'],
+      models: [
+        { id: 'cx/gpt-6-luna', tier: 'quality', provider: 'openai' },
+        { id: 'cx/gpt-6-mini', tier: 'fast', provider: 'openai' },
+      ],
+    },
+    {
+      agentId: 'agy',
+      roles: ['reviewer'],
+      models: [{ id: 'gemini/flash-3', tier: 'balanced', provider: 'google' }],
+    },
+  ];
+
+  it('plan task file lists available models with tier and provider', () => {
+    const file = buildTaskFile({ task, depSummaries: [], runKind: 'plan', round: 0, availableModels });
+    expect(file).toContain('## Available models');
+    expect(file).toContain('codex (implementer, reviewer)');
+    expect(file).toContain('| `cx/gpt-6-luna` | quality | openai |');
+    expect(file).toContain('| `gemini/flash-3` | balanced | google |');
+    expect(file).toMatchSnapshot();
+  });
+
+  it('plan task file omits the models section when no agent has models to offer', () => {
+    const none = [{ agentId: 'codex', roles: ['implementer' as const], models: [] }];
+    for (const availableModels of [undefined, [], none]) {
+      const file = buildTaskFile({ task, depSummaries: [], runKind: 'plan', round: 0, availableModels });
+      expect(file).not.toContain('## Available models');
+    }
+  });
+
+  it('implement task file has no models section', () => {
+    const file = buildTaskFile({ ...base, subtask: subtask('S1'), availableModels });
+    expect(file).not.toContain('## Available models');
+  });
+
   it('integrate_fix run has the plan but no subtask', () => {
     const file = buildTaskFile({ ...base, runKind: 'integrate_fix', round: 2 });
     expect(file).toMatchSnapshot();

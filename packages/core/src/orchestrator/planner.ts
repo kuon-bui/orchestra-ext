@@ -2,11 +2,12 @@ import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { ConfigV1, PlanRecord, PlanV1, TaskRecord } from '@orchestra/protocol';
+import { autoModelsEnabled, providerOf, tierOf } from '../agents/model-catalog.ts';
 import type { AgentRegistry } from '../agents/registry.ts';
 import type { Logger } from '../util/log.ts';
 import type { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { TASK_FILE } from './context-builder.ts';
-import type { buildTaskFile } from './context-builder.ts';
+import type { AvailableModels, buildTaskFile } from './context-builder.ts';
 import { classifyFailure, nextStep, NO_RETRIES, RATE_LIMIT_DELAYS_MS } from './failure-policy.ts';
 import type { ModelSelector } from './model-selector.ts';
 import { buildPrompt } from './prompts.ts';
@@ -29,7 +30,7 @@ export type PlannerOptions = {
   runManager: Pick<RunManager, 'start'>;
   workspace: Pick<WorkspaceManager, 'createWorktree' | 'removeWorktree' | 'deleteBranch' | 'branchExists'>;
   contextBuilder: { buildTaskFile: typeof buildTaskFile };
-  registry: Pick<AgentRegistry, 'config' | 'models'>;
+  registry: Pick<AgentRegistry, 'config' | 'ids' | 'models'>;
   /** A getter picks up config reloads. */
   config: ConfigV1 | (() => ConfigV1);
   selector?: ModelSelector;
@@ -236,6 +237,7 @@ export class Planner {
         task,
         plan: previousPlan,
         depSummaries: [],
+        availableModels: this.modelCatalog().available,
         runKind: 'plan',
         round,
       }),
@@ -262,7 +264,13 @@ export class Planner {
     rmSync(path.join(worktree, RESULT_FILE), { force: true });
     writeFileSync(
       path.join(worktree, TASK_FILE),
-      contextBuilder.buildTaskFile({ task, depSummaries: [], runKind: 'plan', round }),
+      contextBuilder.buildTaskFile({
+        task,
+        depSummaries: [],
+        availableModels: this.modelCatalog().available,
+        runKind: 'plan',
+        round,
+      }),
     );
     const prompt = [buildPrompt('plan'), ...(feedback ? [buildCorrectionPrompt(feedback, 'plan.v1')] : [])];
     const ran = await this.runPlanner(task, agentId, worktree, prompt.join('\n\n'));
@@ -337,9 +345,42 @@ export class Planner {
   private readPlan(worktree: string, outcome: RunOutcome): Attempt {
     const extracted = extractResult(worktree, outcome.finalText, 'plan.v1');
     if (!extracted.ok) return { ok: false, errors: extracted.errors, answered: true };
-    const { errors, warnings } = validatePlanSemantics(extracted.value);
+    const { errors, warnings, plan } = validatePlanSemantics(extracted.value, {
+      knownModels: this.modelCatalog().known,
+    });
     if (errors.length > 0) return { ok: false, errors, answered: true };
-    return { ok: true, plan: extracted.value, warnings };
+    return { ok: true, plan, warnings };
+  }
+
+  /**
+   * The models a planner may name: those of agents that choose models by themselves (have `modelTiers`)
+   * and implement or review. `available` leaves out models cooling down; `known` keeps them, since a
+   * cooldown ends. `known` is undefined when no agent qualifies, so that nothing is removed from a plan.
+   */
+  private modelCatalog(): { available: AvailableModels[]; known: ReadonlySet<string> | undefined } {
+    const { registry, selector } = this.options;
+    const available: AvailableModels[] = [];
+    const known = new Set<string>();
+    for (const agentId of registry.ids()) {
+      const agent = registry.config(agentId);
+      if (!agent || !autoModelsEnabled(agent)) continue;
+      if (!agent.roles.some((r) => r === 'implementer' || r === 'reviewer')) continue;
+      // Same candidates as the ModelSelector: what the agent reports, else what the config names.
+      const ids = registry.models(agentId) ?? [
+        ...Object.keys(agent.modelTiers ?? {}),
+        ...(agent.model ? [agent.model] : []),
+      ];
+      const models: AvailableModels['models'] = [];
+      for (const id of new Set(ids)) {
+        const tier = tierOf(agent, id);
+        if (!tier) continue;
+        known.add(id);
+        if (selector?.cooldownUntil(agentId, id) !== undefined) continue;
+        models.push({ id, tier, provider: providerOf(agentId, id, agent) });
+      }
+      available.push({ agentId, roles: agent.roles, models });
+    }
+    return { available, known: available.length > 0 ? known : undefined };
   }
 
   private config(): ConfigV1 {

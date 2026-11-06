@@ -1,5 +1,7 @@
 import {
   RESULT_SCHEMAS,
+  type AgentRole,
+  type ModelTier,
   type PlanRecord,
   type ReportV1,
   type ReviewV1,
@@ -14,6 +16,12 @@ export const TASK_FILE = 'ORCHESTRA_TASK.md';
 /** What a finished dependency subtask reported, for the subtasks that build on it. */
 export type DependencySummary = { key: string; title: string; report: ReportV1 };
 
+export type AvailableModels = {
+  agentId: string;
+  roles: AgentRole[];
+  models: { id: string; tier: ModelTier; provider: string }[];
+};
+
 export type BuildTaskFileInput = {
   task: TaskRecord;
   /** Absent while the plan is being made. */
@@ -27,6 +35,11 @@ export type BuildTaskFileInput = {
   reviewFeedback?: ReviewV1;
   /** A fix run after a merge conflict: the integration branch being merged in and the conflicted files. */
   mergeConflicts?: { branch: string; files: string[] };
+  /**
+   * Models the planner may name in `preferredModel`, per agent: only agents that auto-select models and
+   * implement or review, without models cooling down. Shown to `plan` runs only.
+   */
+  availableModels?: AvailableModels[];
   runKind: RunKind;
   /** 0 for the first attempt, then the review round (or retry) number. */
   round: number;
@@ -53,6 +66,27 @@ function taskSection({ task }: BuildTaskFileInput): string[] {
   const lines = ['## Task', '', `**${task.title}**`, '', task.description.trim()];
   if (task.scope && task.scope.length > 0) {
     lines.push('', 'Task scope (paths the task is limited to):', ...list(task.scope.map(code)));
+  }
+  return lines;
+}
+
+function modelsSection({ runKind, availableModels }: BuildTaskFileInput): string[] {
+  const agents = (availableModels ?? []).filter((a) => a.models.length > 0);
+  if (runKind !== 'plan' || agents.length === 0) return [];
+  const lines = [
+    '## Available models',
+    '',
+    'The only models `preferredModel` may name (models cooling down after a failure are left out).',
+  ];
+  for (const { agentId, roles, models } of agents) {
+    lines.push(
+      '',
+      `### ${agentId} (${roles.join(', ')})`,
+      '',
+      '| Model | Tier | Provider |',
+      '| --- | --- | --- |',
+      ...models.map((m) => `| ${code(m.id)} | ${m.tier} | ${cell(m.provider)} |`),
+    );
   }
   return lines;
 }
@@ -207,6 +241,7 @@ export function buildTaskFile(input: BuildTaskFileInput): string {
     frontMatter(input),
     ['# Orchestra task file'],
     taskSection(input),
+    modelsSection(input),
     planSection(input),
     subtaskSection(input),
     editAreaSection(input),

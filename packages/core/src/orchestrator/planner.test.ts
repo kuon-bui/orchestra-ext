@@ -20,6 +20,7 @@ import { createTestLogger } from '../util/log.ts';
 import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { buildTaskFile } from './context-builder.ts';
+import type { BuildTaskFileInput } from './context-builder.ts';
 import { ModelSelector } from './model-selector.ts';
 import { MAX_PLAN_ATTEMPTS, Planner } from './planner.ts';
 import { RunManager } from './run-manager.ts';
@@ -58,7 +59,12 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-type Harness = { planner: Planner; rounds: number[]; start: ReturnType<typeof vi.fn> };
+type Harness = {
+  planner: Planner;
+  rounds: number[];
+  inputs: BuildTaskFileInput[];
+  start: ReturnType<typeof vi.fn>;
+};
 
 /** A planner wired to the mock agent; `scenario` is a mock-agent scenario name or an inline scenario. */
 function harness(
@@ -101,6 +107,7 @@ function harness(
     clock: systemClock,
   });
   const rounds: number[] = [];
+  const inputs: BuildTaskFileInput[] = [];
   const start = vi.spyOn(runManager, 'start');
   const planner = new Planner({
     taskService: service,
@@ -109,6 +116,7 @@ function harness(
     contextBuilder: {
       buildTaskFile: (input) => {
         rounds.push(input.round);
+        inputs.push(input);
         return buildTaskFile(input);
       },
     },
@@ -117,7 +125,7 @@ function harness(
     selector,
     logger,
   });
-  return { planner, rounds, start };
+  return { planner, rounds, inputs, start };
 }
 
 const withPlanner = (planner: string): ConfigV1 => ({ ...DEFAULT_CONFIG, roles: { planner } });
@@ -158,7 +166,10 @@ describe('Planner', () => {
         planId: detail.plans[0]?.id,
         version: 1,
         authorAgent: 'mock',
-        warnings: { overlaps: [{ a: 'S1', b: 'S2', paths: ['src/lib/**', 'src/lib/helper.ts'] }] },
+        warnings: {
+          overlaps: [{ a: 'S1', b: 'S2', paths: ['src/lib/**', 'src/lib/helper.ts'] }],
+          models: [],
+        },
       },
     ]);
     expect(eventsOf(task.id, 'task.state_changed').map((e) => [(e.payload as { to: string }).to])).toEqual([
@@ -435,6 +446,95 @@ describe('Planner', () => {
       model: 'gemini/ok-quality',
       modelSource: 'auto',
       state: 'succeeded',
+    });
+  });
+
+  describe('model awareness', () => {
+    const modelTiers = {
+      'cx/big': { tier: 'quality', provider: 'openai' },
+      'ds/fast': { tier: 'fast', provider: 'deepseek' },
+      'gemini/mid': { tier: 'balanced', provider: 'google' },
+    };
+    const planWithModels = (models: Record<string, string | undefined>) => ({
+      models: Object.keys(modelTiers),
+      prompts: [
+        [
+          {
+            result: {
+              summary: 'Pick models',
+              subtasks: Object.entries(models).map(([key, preferredModel]) => ({
+                key,
+                title: key,
+                description: 'd',
+                paths: [`src/${key}/**`],
+                acceptance: ['done'],
+                dependsOn: [],
+                complexity: 'low',
+                ...(preferredModel ? { preferredModel } : {}),
+              })),
+            },
+          },
+        ],
+      ],
+    });
+    const patch = { roles: ['planner', 'implementer'], modelTiers };
+
+    it('plan.proposed payload carries warnings.models and the saved plan drops the unknown model', async () => {
+      const { planner } = harness(
+        planWithModels({ S1: 'zz/nope', S2: 'ds/fast', S3: undefined }),
+        withPlanner('mock'),
+        new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 }),
+        patch,
+      );
+      const task = await newTask();
+
+      expect((await planner.plan(task.id)).state).toBe('awaiting_plan_approval');
+
+      const saved = service.getTask(task.id).plans[0]?.body.subtasks;
+      expect(saved?.map((s) => s.preferredModel)).toEqual([undefined, 'ds/fast', undefined]);
+      expect(saved?.map((s) => s.complexity)).toEqual(['low', 'low', 'low']);
+      expect(eventsOf(task.id, 'plan.proposed')[0]?.payload).toMatchObject({
+        warnings: { models: [{ key: 'S1', preferredModel: 'zz/nope', reason: 'unknown_model' }] },
+      });
+    });
+
+    it('lists models that are not cooling down, yet keeps a cooling model as a known one', async () => {
+      const selector = new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 });
+      selector.noteFailure('model_failed', 'mock', 'ds/fast');
+      const { planner, inputs } = harness(
+        planWithModels({ S1: 'ds/fast' }),
+        withPlanner('mock'),
+        selector,
+        patch,
+      );
+      const task = await newTask();
+
+      await planner.plan(task.id);
+
+      expect(inputs[0]?.availableModels).toEqual([
+        {
+          agentId: 'mock',
+          roles: ['planner', 'implementer'],
+          models: [
+            { id: 'cx/big', tier: 'quality', provider: 'openai' },
+            { id: 'gemini/mid', tier: 'balanced', provider: 'google' },
+          ],
+        },
+      ]);
+      expect(service.getTask(task.id).plans[0]?.body.subtasks[0]?.preferredModel).toBe('ds/fast');
+      expect(eventsOf(task.id, 'plan.proposed')[0]?.payload).toMatchObject({ warnings: { models: [] } });
+    });
+
+    it('offers no models and removes nothing when no agent has modelTiers', async () => {
+      const { planner, inputs } = harness(planWithModels({ S1: 'zz/nope' }), withPlanner('mock'), undefined, {
+        roles: ['planner', 'implementer'],
+      });
+      const task = await newTask();
+
+      await planner.plan(task.id);
+
+      expect(inputs[0]?.availableModels ?? []).toEqual([]);
+      expect(service.getTask(task.id).plans[0]?.body.subtasks[0]?.preferredModel).toBe('zz/nope');
     });
   });
 });

@@ -2,7 +2,7 @@ import type { PlanV1 } from '@orchestra/protocol';
 import { describe, expect, it } from 'vitest';
 import { validatePlanSemantics } from './plan-validate.ts';
 
-type Spec = { deps?: string[]; paths?: string[] };
+type Spec = { deps?: string[]; paths?: string[]; preferredModel?: string };
 const plan = (specs: Record<string, Spec | string[]>): PlanV1 => ({
   summary: 's',
   subtasks: Object.entries(specs).map(([key, spec]) => {
@@ -14,6 +14,7 @@ const plan = (specs: Record<string, Spec | string[]>): PlanV1 => ({
       paths: s.paths ?? [],
       acceptance: ['a'],
       dependsOn: s.deps ?? [],
+      ...(s.preferredModel ? { preferredModel: s.preferredModel } : {}),
     };
   }),
 });
@@ -133,5 +134,33 @@ describe('validatePlanSemantics overlap warnings', () => {
       validatePlanSemantics(plan({ S1: { deps: ['S2'], paths: ['x'] }, S2: { deps: ['S1'], paths: ['x'] } }))
         .warnings.overlaps,
     ).toEqual([]);
+  });
+});
+
+describe('validatePlanSemantics preferredModel', () => {
+  const known = new Set(['cx/gpt-6', 'ds/deepseek-v4-flash']);
+
+  it('removes an unknown preferredModel and warns', () => {
+    const input = plan({ S1: { preferredModel: 'zz/nope' }, S2: { preferredModel: 'cx/gpt-6' } });
+    const { errors, warnings, plan: cleaned } = validatePlanSemantics(input, { knownModels: known });
+    expect(errors).toEqual([]);
+    expect(warnings.models).toEqual([{ key: 'S1', preferredModel: 'zz/nope', reason: 'unknown_model' }]);
+    expect(cleaned.subtasks[0]).not.toHaveProperty('preferredModel');
+    expect(cleaned.subtasks[1]?.preferredModel).toBe('cx/gpt-6');
+    expect(input.subtasks[0]?.preferredModel).toBe('zz/nope');
+  });
+
+  it('keeps a known one', () => {
+    const input = plan({ S1: { preferredModel: 'ds/deepseek-v4-flash' } });
+    const { warnings, plan: cleaned } = validatePlanSemantics(input, { knownModels: known });
+    expect(warnings.models).toEqual([]);
+    expect(cleaned.subtasks[0]?.preferredModel).toBe('ds/deepseek-v4-flash');
+  });
+
+  it('removes nothing without knownModels', () => {
+    const input = plan({ S1: { preferredModel: 'zz/nope' } });
+    const { warnings, plan: cleaned } = validatePlanSemantics(input);
+    expect(warnings.models).toEqual([]);
+    expect(cleaned.subtasks[0]?.preferredModel).toBe('zz/nope');
   });
 });

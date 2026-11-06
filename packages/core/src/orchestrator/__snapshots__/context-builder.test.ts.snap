@@ -445,6 +445,148 @@ JSON object in a \`\`\`json block.
 "
 `;
 
+exports[`buildTaskFile > plan task file lists available models with tier and provider 1`] = `
+"---
+kind: plan
+taskId: T1
+round: 0
+---
+
+# Orchestra task file
+
+## Task
+
+**Add a greeting module**
+
+Create src/greet.ts exporting greet(name).
+It must be covered by tests.
+
+## Available models
+
+The only models \`preferredModel\` may name (models cooling down after a failure are left out).
+
+### codex (implementer, reviewer)
+
+| Model | Tier | Provider |
+| --- | --- | --- |
+| \`cx/gpt-6-luna\` | quality | openai |
+| \`cx/gpt-6-mini\` | fast | openai |
+
+### agy (reviewer)
+
+| Model | Tier | Provider |
+| --- | --- | --- |
+| \`gemini/flash-3\` | balanced | google |
+
+## Allowed edit area
+
+This run is read-only: do not modify any file (ORCHESTRA_RESULT.json is the only file you write).
+
+## Output contract
+
+Write ORCHESTRA_RESULT.json in the worktree root: one JSON object conforming to \`orchestra/plan.v1\`, with no
+text around it. Do not commit it. If you cannot write files, end your final message with the same
+JSON object in a \`\`\`json block.
+
+\`\`\`json
+{
+  "$id": "orchestra/plan.v1",
+  "type": "object",
+  "required": [
+    "summary",
+    "subtasks"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string"
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "subtasks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "description",
+          "paths",
+          "acceptance",
+          "dependsOn"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^S[0-9]+$"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "description": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "acceptance": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "dependsOn": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "preferredAgent": {
+            "type": "string"
+          },
+          "complexity": {
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "preferredModel": {
+            "type": "string",
+            "minLength": 1
+          },
+          "size": {
+            "enum": [
+              "S",
+              "M",
+              "L"
+            ]
+          }
+        }
+      }
+    },
+    "verify": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
+\`\`\`
+"
+`;
+
 exports[`buildTaskFile > review run is read-only and asks for review.v1 1`] = `
 "---
 kind: review

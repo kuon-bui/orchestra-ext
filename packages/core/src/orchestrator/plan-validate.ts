@@ -7,11 +7,21 @@ export type PlanOverlap = {
   /** The distinct globs of both subtasks that intersect. */ paths: string[];
 };
 
+/** A `preferredModel` that names no model the planner was offered; it is removed from the plan. */
+export type PlanModelWarning = { key: string; preferredModel: string; reason: 'unknown_model' };
+
 export type PlanSemantics = {
   /** Make the plan unusable: duplicate or unknown keys, self dependencies, cycles. */
   errors: string[];
   /** Advice only; the plan stays valid. */
-  warnings: { overlaps: PlanOverlap[] };
+  warnings: { overlaps: PlanOverlap[]; models: PlanModelWarning[] };
+  /** The input plan without the `preferredModel` values that were warned about (the same object if none). */
+  plan: PlanV1;
+};
+
+export type PlanValidationOptions = {
+  /** Every model id the planner could have chosen; without it no `preferredModel` is checked. */
+  knownModels?: ReadonlySet<string>;
 };
 
 const GLOB_CHARS = /[*?[\]{}()!+@]/;
@@ -112,11 +122,28 @@ function findOverlaps(plan: PlanV1, deps: Map<string, string[]>): PlanOverlap[] 
   return overlaps;
 }
 
+function dropUnknownModels(
+  plan: PlanV1,
+  knownModels: ReadonlySet<string> | undefined,
+): { plan: PlanV1; warnings: PlanModelWarning[] } {
+  const warnings: PlanModelWarning[] = [];
+  if (!knownModels) return { plan, warnings };
+  const subtasks = plan.subtasks.map((s) => {
+    if (s.preferredModel === undefined || knownModels.has(s.preferredModel)) return s;
+    warnings.push({ key: s.key, preferredModel: s.preferredModel, reason: 'unknown_model' });
+    const rest = { ...s };
+    delete rest.preferredModel;
+    return rest;
+  });
+  return warnings.length > 0 ? { plan: { ...plan, subtasks }, warnings } : { plan, warnings };
+}
+
 /**
  * Checks what the JSON schema cannot: the dependency graph (duplicate keys, unknown and self dependencies,
- * cycles) and, as warnings, subtasks that could run in parallel yet declare overlapping paths.
+ * cycles) and, as warnings, subtasks that could run in parallel yet declare overlapping paths. A
+ * `preferredModel` outside `knownModels` is removed from the returned plan and reported as a warning.
  */
-export function validatePlanSemantics(plan: PlanV1): PlanSemantics {
+export function validatePlanSemantics(plan: PlanV1, opts: PlanValidationOptions = {}): PlanSemantics {
   const errors: string[] = [];
   const known = new Set<string>();
   for (const s of plan.subtasks) {
@@ -135,5 +162,10 @@ export function validatePlanSemantics(plan: PlanV1): PlanSemantics {
     deps.set(s.key, edges);
   }
   for (const cycle of findCycles(deps)) errors.push(`dependency cycle: ${cycle.join(' -> ')}`);
-  return { errors, warnings: { overlaps: findOverlaps(plan, deps) } };
+  const cleaned = dropUnknownModels(plan, opts.knownModels);
+  return {
+    errors,
+    warnings: { overlaps: findOverlaps(plan, deps), models: cleaned.warnings },
+    plan: cleaned.plan,
+  };
 }
