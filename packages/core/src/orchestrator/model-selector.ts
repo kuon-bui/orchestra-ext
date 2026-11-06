@@ -1,5 +1,6 @@
 import type { Complexity, ModelPins, ModelSource, ModelTier, RunKind } from '@orchestra/protocol';
 import type { AgentConfig } from '../agents/registry.ts';
+import type { RunFailure } from './failure-policy.ts';
 import { autoModelsEnabled, providerOf, tierOf } from '../agents/model-catalog.ts';
 import type { Clock } from '../util/clock.ts';
 
@@ -93,6 +94,15 @@ export class ModelSelector {
 
   private isCoolingDown(agentId: string, model: string): boolean {
     return this.cooldownUntil(agentId, model) !== undefined;
+  }
+
+  /**
+   * Spec section 6.3: a run with a model that failed on it (`model_failed`) or upstream (`rate_limited`)
+   * puts the pair into cooldown, whether or not a switch follows and whatever the model's source. Other
+   * failures (`model_unsupported` is one) never do.
+   */
+  noteFailure(failure: RunFailure, agentId: string, model: string | null | undefined): void {
+    if (model && (failure === 'model_failed' || failure === 'rate_limited')) this.coolDown(agentId, model);
   }
 
   /** Whether the key still has a model switch left; `consumeSwitch` spends one. */

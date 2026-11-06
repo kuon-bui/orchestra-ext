@@ -129,13 +129,44 @@ describe('nextStep', () => {
         switchAvailable: true,
       }).step.kind,
     ).toBe('retry');
+  });
 
-    expect(
-      nextStep('model_failed', modelFailedOutcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
-        modelSource: 'auto',
+  /** Runs `failure` until the step stops being a retry; the delays waited and the step that ended it. */
+  const untilSpent = (
+    failure: 'rate_limited' | 'model_failed',
+    outcomeOf: RunOutcome,
+    modelSource: 'auto' | 'task',
+  ) => {
+    let counters = NO_RETRIES;
+    const delays: number[] = [];
+    for (;;) {
+      const next = nextStep(failure, outcomeOf, counters, RATE_LIMIT_DELAYS_MS, {
+        modelSource,
         switchAvailable: false,
-      }).step,
-    ).toEqual({ kind: 'fail', reason: 'model_unavailable' });
+      });
+      counters = next.counters;
+      if (next.step.kind !== 'retry') return { delays, step: next.step };
+      delays.push(next.step.delayMs);
+    }
+  };
+
+  it('soft source with no switch left: model_failed and rate_limited wait 30/60/120 s, then reassign', () => {
+    const modelFailedOutcome = outcome({ error: { kind: 'model', message: 'model_unavailable' } });
+    expect(untilSpent('model_failed', modelFailedOutcome, 'auto')).toEqual({
+      delays: [30_000, 60_000, 120_000],
+      step: { kind: 'reassign', reason: 'model_unavailable' },
+    });
+    expect(untilSpent('rate_limited', failed, 'auto')).toEqual({
+      delays: [30_000, 60_000, 120_000],
+      step: { kind: 'reassign', reason: 'rate_limited' },
+    });
+  });
+
+  it('pinned source: a rate limit is waited out, then ends as model_unavailable instead of a reassign', () => {
+    expect(untilSpent('rate_limited', failed, 'task')).toEqual({
+      delays: [30_000, 60_000, 120_000],
+      step: { kind: 'fail', reason: 'model_unavailable' },
+    });
   });
 
   it('task-pinned model failure → fail model_unavailable', () => {

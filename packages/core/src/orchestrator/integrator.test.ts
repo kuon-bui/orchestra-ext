@@ -996,4 +996,70 @@ describe('verify command policy', () => {
       expect.objectContaining({ model: 'cx/quality', modelSource: 'auto' }),
     ]);
   });
+  describe('switching the model of an integrate_fix run', () => {
+    const report = (file: string) => ({ status: 'done', summary: 'done', changedFiles: [file] });
+    const write = (file: string) => ({ writeFile: { path: file, content: 'x\n', via: 'direct' } });
+    /** Implements S1; the first integrate_fix leaves src/partial.txt and hits an upstream limit; the next fixes. */
+    const switching = (maxIntegrationFixes?: number) =>
+      start({
+        agents: {
+          alpha: {
+            scenario: {
+              models: ['gemini/flash', 'cx/q1', 'cx/q2'],
+              prompts: [
+                [write('src/S1.txt'), { result: report('src/S1.txt') }],
+                [write('src/partial.txt'), { error: { message: 'rate limit exceeded (HTTP 429)' } }],
+                [write('src/fixed.txt'), { result: report('src/fixed.txt') }],
+              ],
+            },
+            stateful: 'alpha',
+            modelTiers: {
+              'gemini/flash': { tier: 'balanced', provider: 'google' },
+              'cx/q1': { tier: 'quality', provider: 'openai' },
+              'cx/q2': { tier: 'quality', provider: 'anthropic' },
+            },
+          },
+        },
+        plan: planOf([subtask('S1')]),
+        verify: [check('src/S1.txt', 'src/fixed.txt')],
+        ...(maxIntegrationFixes === undefined ? {} : { maxIntegrationFixes }),
+      });
+
+    it('keeps the failed run partial edits aside, so the next model run does not commit them', async () => {
+      const h = switching();
+      const task = await runTask(h);
+
+      const fixes = runsOf(task.id).filter((r) => r.kind === 'integrate_fix');
+      expect(fixes.map((r) => [r.modelRequested, r.state])).toEqual([
+        ['cx/q1', 'failed'],
+        ['cx/q2', 'succeeded'],
+      ]);
+      expect(payloads(task.id, 'run.started').filter((p) => p.kind === 'integrate_fix')[1]).toMatchObject({
+        fallbackFrom: fixes[0]!.id,
+      });
+      expect(taskOf(task.id).state).toBe('awaiting_user_review');
+      const committed = files(taskOf(task.id).integrationBranch);
+      expect(committed).toContain('src/fixed.txt');
+      expect(committed).not.toContain('src/partial.txt');
+      expect(repo.git(['show', 'refs/orchestra/stash/' + fixes[0]!.id + ':src/partial.txt'])).toBe('x');
+      expect(h.engine.selector.cooldownUntil('alpha', 'cx/q1')).toBeGreaterThan(Date.now());
+    });
+
+    it('does not switch when the failed run edits cannot be saved: the existing failure path takes over', async () => {
+      const h = switching(1);
+      const save = h.workspace.saveUncommitted.bind(h.workspace);
+      let calls = 0;
+      vi.spyOn(h.workspace, 'saveUncommitted').mockImplementation(async (...args) => {
+        if (++calls === 1) throw new Error('disk full');
+        return save(...args);
+      });
+      const task = await runTask(h);
+
+      const fixes = runsOf(task.id).filter((r) => r.kind === 'integrate_fix');
+      expect(fixes.map((r) => [r.modelRequested, r.state])).toEqual([['cx/q1', 'failed']]);
+      expect(files(taskOf(task.id).integrationBranch)).not.toContain('src/partial.txt');
+      expect(taskOf(task.id).state).toBe('awaiting_user_review');
+      expect(taskOf(task.id).integration).toEqual({ verifyFailed: true });
+    });
+  });
 });

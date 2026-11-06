@@ -1019,15 +1019,16 @@ describe('model selection', () => {
     expect(subtaskOf(task.id, 'S1')).toMatchObject({ state: 'merged', assignedAgent: 'beta' });
     const runs = runsOf(task.id);
     const alpha = runs.filter((r) => r.agentId === 'alpha');
-    // Three switches (four models), then the existing flow: three waits and retries on the same agent and model.
+    // Three switches (four models), then the existing flow: three waits and retries on the same agent. All
+    // four models are cooling down by then, so the retries use the agent's own default.
     expect(alpha.map((r) => r.modelRequested)).toEqual([
       'p/m1',
       'p/m2',
       'p/m3',
       'p/m4',
-      'p/m4',
-      'p/m4',
-      'p/m4',
+      undefined,
+      undefined,
+      undefined,
     ]);
     expect(h.sleeps).toEqual([1, 2, 3]);
     expect(alpha.slice(1, 4).map((r) => startedOf(task.id, r.id)?.fallbackFrom)).toEqual([
@@ -1044,6 +1045,78 @@ describe('model selection', () => {
     });
     const key = { taskId: task.id, subtaskId: subtaskOf(task.id, 'S1').id, kind: 'implement' } as const;
     expect(h.engine.selector.canSwitch(key)).toBe(false);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('soft model that cannot be set, switches spent → wait 30/60/120 s on the agent, then reassign', async () => {
+    const four = Object.fromEntries(
+      ['m1', 'm2', 'm3', 'm4'].map((m) => [`p/${m}`, { tier: 'balanced', provider: 'p' }]),
+    ) as Record<string, { tier: ModelTier; provider: string }>;
+    const h = start({
+      agents: {
+        alpha: {
+          // Setting any model fails; a run without a model gets as far as the (rate-limited) prompt.
+          scenario: { models: Object.keys(four), failModels: Object.keys(four), prompts: [[...rateLimited]] },
+          modelTiers: four,
+        },
+        beta: { scenario: IMPLEMENT },
+      },
+      plan: planOf(subtask('S1')),
+      rateLimitDelaysMs: [1, 2, 3],
+    });
+    const task = await runTask(h);
+
+    expect(subtaskOf(task.id, 'S1')).toMatchObject({ state: 'merged', assignedAgent: 'beta' });
+    const alpha = runsOf(task.id).filter((r) => r.agentId === 'alpha');
+    expect(alpha.map((r) => r.modelRequested)).toEqual([
+      'p/m1',
+      'p/m2',
+      'p/m3',
+      'p/m4',
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    // The fourth model failure had no switch left: it started the waits instead of blocking the subtask.
+    expect(h.sleeps).toEqual([1, 2, 3]);
+    expect(runsOf(task.id).at(-1)).toMatchObject({ agentId: 'beta', state: 'succeeded' });
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('pinned model that is rate limited: waits, never switches or reassigns, ends blocked model_unavailable', async () => {
+    const h = start({
+      agents: {
+        alpha: {
+          scenario: { models: ['cx/pin', 'cx/other'], prompts: [[...rateLimited]] },
+          modelTiers: {
+            'cx/pin': { tier: 'balanced', provider: 'openai' },
+            'cx/other': { tier: 'balanced', provider: 'openai' },
+          },
+        },
+        beta: { scenario: IMPLEMENT },
+      },
+      plan: planOf(subtask('S1')),
+      rateLimitDelaysMs: [1, 2, 3],
+    });
+    const task = await newTask(h, 'step');
+    await h.engine.settled();
+    store.tasks.update(task.id, { models: { implement: { model: 'cx/pin' } } });
+    await h.engine.taskService.approvePlan(task.id, 1);
+    await h.engine.settled();
+
+    expect(subtaskOf(task.id, 'S1').state).toBe('blocked');
+    expect(lastReason(task.id, 'subtask.state_changed', 'blocked')).toBe('model_unavailable');
+    // Every retry kept the pinned model although its pair was cooling down from the first failure.
+    expect(runsOf(task.id).map((r) => [r.agentId, r.modelRequested, r.modelSource])).toEqual([
+      ['alpha', 'cx/pin', 'task'],
+      ['alpha', 'cx/pin', 'task'],
+      ['alpha', 'cx/pin', 'task'],
+      ['alpha', 'cx/pin', 'task'],
+    ]);
+    expect(h.sleeps).toEqual([1, 2, 3]);
+    // A failure that does not switch cools the pair down all the same.
+    expect(h.engine.selector.cooldownUntil('alpha', 'cx/pin')).toBeGreaterThan(Date.now());
+    expect(h.engine.selector.cooldownUntil('alpha', 'cx/other')).toBeUndefined();
     expectSlotsBalanced(h, task.id);
   });
 

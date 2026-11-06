@@ -948,7 +948,7 @@ export class Engine {
     taskId: string,
     subtaskId: string,
     agentId: string,
-    reason: 'timed_out' | 'rate_limited',
+    reason: 'timed_out' | 'rate_limited' | 'model_unavailable',
     payload: Record<string, unknown>,
   ): Promise<void> {
     // A timeout is retried once with another agent; a second one fails the subtask.

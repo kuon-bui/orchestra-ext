@@ -47,7 +47,7 @@ export type NextStep =
   /** Run again on the same agent, from the last commit, after `delayMs`. */
   | { kind: 'retry'; delayMs: number }
   /** Give the subtask to another implementer. */
-  | { kind: 'reassign'; reason: 'timed_out' | 'rate_limited' }
+  | { kind: 'reassign'; reason: 'timed_out' | 'rate_limited' | 'model_unavailable' }
   | { kind: 'fail'; reason: string }
   /** Pause the task until the user signs the agent in. */
   | { kind: 'pause' }
@@ -66,15 +66,32 @@ export function nextStep(
   rateLimitDelaysMs: readonly number[] = RATE_LIMIT_DELAYS_MS,
   ctx?: { modelSource?: ModelSource; switchAvailable: boolean },
 ): { step: NextStep; counters: RetryCounters } {
+  // Spec section 6.3: the existing rate-limit flow is waiting 30/60/120 s, then giving the subtask to another
+  // agent; a model the user pinned is never left, so there the flow ends as `model_unavailable` instead.
+  const waitThenGiveUp = (
+    reason: 'rate_limited' | 'model_unavailable',
+  ): { step: NextStep; counters: RetryCounters } => {
+    const delayMs = rateLimitDelaysMs[counters.rateLimitWaits];
+    if (delayMs === undefined) {
+      const step: NextStep =
+        ctx?.modelSource === 'task'
+          ? { kind: 'fail', reason: 'model_unavailable' }
+          : { kind: 'reassign', reason };
+      return { step, counters };
+    }
+    return {
+      step: { kind: 'retry', delayMs },
+      counters: { ...counters, rateLimitWaits: counters.rateLimitWaits + 1 },
+    };
+  };
   switch (failure) {
     case 'model_failed': {
+      // A pinned model that cannot be set is not waited for: the user decides (retry or reassign).
       if (ctx?.modelSource === 'task') {
         return { step: { kind: 'fail', reason: 'model_unavailable' }, counters };
       }
-      if (ctx?.switchAvailable) {
-        return { step: { kind: 'switch_model' }, counters };
-      }
-      return { step: { kind: 'fail', reason: 'model_unavailable' }, counters };
+      if (ctx?.switchAvailable) return { step: { kind: 'switch_model' }, counters };
+      return waitThenGiveUp('model_unavailable');
     }
     case 'not_authenticated':
       return { step: { kind: 'pause' }, counters };
@@ -91,12 +108,7 @@ export function nextStep(
       if (ctx?.modelSource !== 'task' && ctx?.switchAvailable) {
         return { step: { kind: 'switch_model' }, counters };
       }
-      const delayMs = rateLimitDelaysMs[counters.rateLimitWaits];
-      if (delayMs === undefined) return { step: { kind: 'reassign', reason: 'rate_limited' }, counters };
-      return {
-        step: { kind: 'retry', delayMs },
-        counters: { ...counters, rateLimitWaits: counters.rateLimitWaits + 1 },
-      };
+      return waitThenGiveUp('rate_limited');
     }
     case 'failed': {
       if (counters.failedRetries < FAILED_RETRIES) {

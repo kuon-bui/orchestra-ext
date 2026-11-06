@@ -210,4 +210,29 @@ describe('ModelSelector', () => {
     // Different kind has its own budget
     expect(s.consumeSwitch(k2)).toBe(true);
   });
+
+  it('noteFailure cools a pair down for model and upstream failures only', () => {
+    const s = selector();
+    s.noteFailure('model_failed', '9router', 'cx/a');
+    s.noteFailure('rate_limited', '9router', 'cx/b');
+    s.noteFailure('failed', '9router', 'cx/c');
+    s.noteFailure('timed_out', '9router', 'cx/d');
+    s.noteFailure('rate_limited', '9router', undefined);
+    expect(s.cooldownUntil('9router', 'cx/a')).toBeDefined();
+    expect(s.cooldownUntil('9router', 'cx/b')).toBeDefined();
+    expect(s.cooldownUntil('9router', 'cx/c')).toBeUndefined();
+    expect(s.cooldownUntil('9router', 'cx/d')).toBeUndefined();
+  });
+
+  it('a pinned model is still chosen while its pair is cooling down', () => {
+    const s = selector();
+    s.noteFailure('rate_limited', '9router', 'cx/pinned');
+    const res = s.select({
+      kind: 'implement',
+      agentId: '9router',
+      agent: { modelTiers: { 'cx/pinned': { tier: 'balanced' }, 'cx/other': { tier: 'balanced' } } },
+      pins: { implement: { model: 'cx/pinned' } },
+    });
+    expect(res).toEqual({ ok: true, model: 'cx/pinned', source: 'task' });
+  });
 });

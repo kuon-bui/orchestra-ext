@@ -317,12 +317,13 @@ export class Planner {
         return { ok: false, errors: ['stopped by the guard after the planner run'], answered: false };
       }
       if (outcome.state === 'succeeded') return { ok: true, outcome };
-      const { step } = nextStep(classifyFailure(outcome), outcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
+      const failure = classifyFailure(outcome);
+      selector?.noteFailure(failure, agentId, model);
+      const { step } = nextStep(failure, outcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
         modelSource,
         switchAvailable: model !== undefined && (selector?.canSwitch(switchKey) ?? false),
       });
       if (step.kind === 'switch_model' && model !== undefined && selector) {
-        selector.coolDown(agentId, model);
         selector.consumeSwitch(switchKey);
         failedModels.push(model);
         fallbackFrom = handle.runId;

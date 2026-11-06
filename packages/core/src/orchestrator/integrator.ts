@@ -429,14 +429,31 @@ class DefaultIntegrator implements Integrator {
       );
       const outcome = await handle.done;
       if (outcome.state === 'succeeded') return { runId: handle.runId, outcome };
-      const { step } = nextStep(classifyFailure(outcome), outcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
+      const failureKind = classifyFailure(outcome);
+      selector?.noteFailure(failureKind, agentId, model);
+      const { step } = nextStep(failureKind, outcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
         modelSource,
         switchAvailable: model !== undefined && (selector?.canSwitch(switchKey) ?? false),
       });
       if (step.kind !== 'switch_model' || model === undefined || !selector) {
         return { runId: handle.runId, outcome };
       }
-      selector.coolDown(agentId, model);
+      // The failed run's partial edits must not be committed with the next run's: keep them aside first, and
+      // stop switching (the existing failure path) when that is not possible.
+      try {
+        await this.modules.workspace.saveUncommitted(
+          worktree,
+          `refs/orchestra/stash/${handle.runId}`,
+          `[orchestra] uncommitted changes of run ${handle.runId}`,
+        );
+      } catch (error) {
+        this.modules.logger.warn('integrator: could not save a failed integrate_fix run; not switching', {
+          taskId,
+          runId: handle.runId,
+          error: messageOf(error),
+        });
+        return { runId: handle.runId, outcome };
+      }
       selector.consumeSwitch(switchKey);
       failedModels.push(model);
       fallbackFrom = handle.runId;

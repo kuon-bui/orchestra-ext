@@ -922,6 +922,8 @@ describe('model failures of a review', () => {
     const reviews = runsOf(task.id).filter((r) => r.kind === 'review');
     expect(startedOf(task.id, reviews[3]!.id)).toMatchObject({ fallbackFrom: reviews[2]!.id });
     expect(startedOf(task.id, reviews[4]!.id)).not.toHaveProperty('fallbackFrom');
+    // The fourth failure had no switch left and still cooled its pair down.
+    expect(h.engine.selector.cooldownUntil('rev1', 'b/4')).toBeGreaterThan(Date.now());
     expect(subtaskOf(task.id, 'S1').state).toBe('merged');
     expectSlotsBalanced(h);
   });

@@ -222,6 +222,7 @@ class DefaultReviewEngine implements ReviewEngine {
     const { selector, logger } = this.modules;
     const failure = classifyFailure(outcome);
     const detail = outcome.error?.message ?? outcome.stopReason ?? outcome.state;
+    selector?.noteFailure(failure, reviewer.agentId, reviewer.model);
     if (selector && reviewer.model !== null) {
       const switchKey = { taskId: this.subtask(subtaskId).taskId, subtaskId, kind: 'review' } as const;
       const { step } = nextStep(failure, outcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
@@ -229,7 +230,6 @@ class DefaultReviewEngine implements ReviewEngine {
         switchAvailable: selector.canSwitch(switchKey),
       });
       if (step.kind === 'switch_model') {
-        selector.coolDown(reviewer.agentId, reviewer.model);
         selector.consumeSwitch(switchKey);
         logger.warn('review: switching model', { runId, reviewer: reviewer.agentId, model: reviewer.model });
         return { kind: 'switch_model', runId };

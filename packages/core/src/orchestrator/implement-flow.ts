@@ -65,7 +65,7 @@ export type ImplementFlowInput = {
 /** How one agent's attempt at a subtask ended; the Engine applies the state changes. */
 export type FlowEnd =
   | { kind: 'reported'; report: ReportV1; runId: string }
-  | { kind: 'reassign'; reason: 'timed_out' | 'rate_limited' }
+  | { kind: 'reassign'; reason: 'timed_out' | 'rate_limited' | 'model_unavailable' }
   | { kind: 'failed'; reason: string }
   | { kind: 'not_authenticated' }
   /** The agent could not be started at all (not installed, spawn failed). */
@@ -186,6 +186,7 @@ export class ImplementFlow {
     const failure = classifyFailure(outcome);
     const switchKey = { taskId: this.taskId, subtaskId: this.input.subtaskId, kind: this.kind };
     const { selector } = this.deps;
+    selector?.noteFailure(failure, this.input.agentId, this.currentModel);
     const switchAvailable = this.currentModel !== undefined && (selector?.canSwitch(switchKey) ?? false);
     const { step, counters } = nextStep(failure, outcome, this.counters, this.deps.rateLimitDelaysMs, {
       modelSource: this.currentModelSource,
@@ -203,7 +204,6 @@ export class ImplementFlow {
       case 'switch_model':
         // Not a retry: the counters are untouched and the next run is on another model.
         if (this.currentModel !== undefined && selector) {
-          selector.coolDown(this.input.agentId, this.currentModel);
           selector.consumeSwitch(switchKey);
           this.failedModels.push(this.currentModel);
           this.fallbackFrom = runId;
