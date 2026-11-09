@@ -4,9 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { REVIEW_DECISIONS } from '@orchestra/protocol';
-import type { ReviewDecision, TaskMode, TaskState } from '@orchestra/protocol';
+import { RUN_KINDS } from '@orchestra/protocol';
+import type { ReviewDecision, RunKind, TaskMode, TaskState } from '@orchestra/protocol';
 import { connectOrSpawn } from '../rpc/client.ts';
 import type { RpcClient } from '../rpc/client.ts';
+import type { RawPins } from '../orchestrator/model-pins.ts';
 import { newId } from '../util/ids.ts';
 import type { CliIo } from './io.ts';
 import { askPermissionOption, promptLine } from './prompt.ts';
@@ -27,13 +29,59 @@ Options:
   --title <text>         Task title (default: first line of description)
   --mode <step|auto>     Task mode (default: step)
   --planner <id>         Planner agent id
+  --model <kind>=[<agent>:]<model>  Pin a model for a run kind (repeatable)
   --scope <dir>          Scope path (repeatable)
   --budget-usd <n>       Task budget in USD
   --yes                  Auto-approve plan and use default final decision (keep_branch)
   -h, --help             Show this help
 
-Exit codes: 0 completed, 1 failed, 2 cancelled / usage error.
+Exit codes: 0 completed, 1 failed, 2 cancelled / usage error, 64 invalid model argument.
 `;
+
+export class ModelFlagError extends Error {
+  readonly exitCode = 64;
+  constructor(message: string) {
+    super(message);
+    this.name = 'ModelFlagError';
+  }
+}
+
+const VALID_KINDS = [...RUN_KINDS, 'all'] as const;
+
+export function parseModelFlag(values: string[], agentIds: readonly string[]): RawPins {
+  const pins: RawPins = {};
+  for (const value of values) {
+    const eqIdx = value.indexOf('=');
+    if (eqIdx === -1) {
+      throw new ModelFlagError(`invalid --model format "${value}"; expected <kind>=[<agent>:]<model>`);
+    }
+    const kind = value.slice(0, eqIdx);
+    const rest = value.slice(eqIdx + 1);
+    if (!VALID_KINDS.includes(kind as (typeof VALID_KINDS)[number])) {
+      throw new ModelFlagError(
+        `unknown model kind "${kind}"; valid kinds are ${VALID_KINDS.join(', ')}`,
+      );
+    }
+    if (pins[kind as keyof RawPins] !== undefined) {
+      throw new ModelFlagError(`duplicate model pin for "${kind}"`);
+    }
+    if (!rest) {
+      throw new ModelFlagError(`invalid --model format "${value}"; model cannot be empty`);
+    }
+    let agent: string | undefined;
+    let model = rest;
+    const colonIdx = rest.indexOf(':');
+    if (colonIdx !== -1) {
+      const candidate = rest.slice(0, colonIdx);
+      if (agentIds.includes(candidate)) {
+        agent = candidate;
+        model = rest.slice(colonIdx + 1);
+      }
+    }
+    pins[kind as keyof RawPins] = agent !== undefined ? { agent, model } : { model };
+  }
+  return pins;
+}
 
 class UsageError extends Error {}
 
@@ -46,6 +94,7 @@ type RunArgs = {
   scope: string[];
   budgetUsd?: number;
   yes: boolean;
+  model?: string[];
 };
 
 function parseRunArgs(argv: string[]): RunArgs | 'help' {
@@ -59,6 +108,7 @@ function parseRunArgs(argv: string[]): RunArgs | 'help' {
         title: { type: 'string' },
         mode: { type: 'string' },
         planner: { type: 'string' },
+        model: { type: 'string', multiple: true },
         scope: { type: 'string', multiple: true },
         'budget-usd': { type: 'string' },
         yes: { type: 'boolean' },
@@ -94,6 +144,7 @@ function parseRunArgs(argv: string[]): RunArgs | 'help' {
     scope: (values.scope as string[] | undefined) ?? [],
     budgetUsd,
     yes: values.yes === true,
+    model: values.model as string[] | undefined,
   };
 }
 
@@ -145,7 +196,7 @@ export async function approvePlanFlow(
     if (detail.task.state !== 'awaiting_plan_approval') return;
     const proposed = detail.plans.filter((p) => p.status === 'proposed').at(-1);
     if (!proposed) return;
-    for (const line of renderPlanTable(proposed.body)) io.stdout.write(`${line}\n`);
+    for (const line of renderPlanTable(proposed.body, { pins: detail.task.models })) io.stdout.write(`${line}\n`);
     const answer = (
       await promptLine(
         { input: io.stdin, output: io.stdout },
@@ -370,6 +421,21 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
       return 2;
     }
 
+    let models: RawPins | undefined;
+    if (args.model && args.model.length > 0) {
+      try {
+        const agentList = (await client.call('agents.list', {})) as Array<{ id: string }>;
+        const agentIds = agentList.map((a) => a.id);
+        models = parseModelFlag(args.model, agentIds);
+      } catch (e) {
+        if (e instanceof ModelFlagError) {
+          io.stderr.write(`orchestra run: ${e.message}\n`);
+          return e.exitCode;
+        }
+        throw e;
+      }
+    }
+
     const { taskId } = await client.call('task.create', {
       title: args.title,
       description: args.description,
@@ -377,6 +443,7 @@ export async function runRun(argv: string[], io: CliIo): Promise<number> {
       scope: args.scope.length > 0 ? args.scope : undefined,
       budget: args.budgetUsd !== undefined ? { maxUsd: args.budgetUsd } : undefined,
       plannerAgent: args.planner,
+      models,
       clientRequestId: newId(),
     });
     say(`task ${taskId}`);

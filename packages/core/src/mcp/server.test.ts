@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { TaskDetail } from '@orchestra/protocol';
+import type { AgentInfo, TaskDetail } from '@orchestra/protocol';
 import type { RpcClient } from '../rpc/client.ts';
 import {
+  formatAgentsSummary,
   formatPlanSummary,
   formatResultSummary,
   formatReviewSummary,
@@ -121,21 +122,74 @@ const sampleDetail: TaskDetail = {
 describe('formatters', () => {
 
   it('formats status summary with state, subtasks, runs, and cost', () => {
-    const summary = formatStatusSummary(sampleDetail);
+    const detailWithModel: TaskDetail = {
+      ...sampleDetail,
+      runs: sampleDetail.runs.map((r) => (r.state === 'running' ? { ...r, model: 'cx/gpt-6-luna' } : r)),
+    };
+    const summary = formatStatusSummary(detailWithModel);
     expect(summary).toContain('task-123');
     expect(summary).toContain('running');
     expect(summary).toContain('S1: [merged] (mock-claude)');
     expect(summary).toContain('S2: [in_progress] (mock-codex)');
     expect(summary).toContain('Active runs: 1');
+    expect(summary).toContain('model: cx/gpt-6-luna');
     expect(summary).toContain('$0.20');
   });
 
-  it('formats plan summary with version, goal, and subtasks', () => {
-    const summary = formatPlanSummary(1, sampleDetail.plans[0]!.body);
+  it('formats plan summary with version, goal, complexity, tier and model', () => {
+    const planWithComplexity = {
+      ...sampleDetail.plans[0]!.body,
+      subtasks: [
+        {
+          ...sampleDetail.plans[0]!.body.subtasks[0]!,
+          complexity: 'low' as const,
+        },
+        {
+          ...sampleDetail.plans[0]!.body.subtasks[1]!,
+          complexity: 'high' as const,
+          preferredModel: 'cx/gpt-6-luna',
+        },
+      ],
+    };
+    const summary = formatPlanSummary(1, planWithComplexity);
     expect(summary).toContain('Plan version 1');
     expect(summary).toContain('Add search');
     expect(summary).toContain('S1: Backend search API');
+    expect(summary).toContain('complexity: low');
+    expect(summary).toContain('tier: fast');
     expect(summary).toContain('S2: Frontend search UI');
+    expect(summary).toContain('complexity: high');
+    expect(summary).toContain('tier: quality');
+    expect(summary).toContain('model: cx/gpt-6-luna (preferred)');
+  });
+
+  it('formats agents summary with model lines and cooldown', () => {
+    const agents: AgentInfo[] = [
+      {
+        id: '9router',
+        transport: 'acp',
+        roles: ['planner', 'implementer', 'reviewer'],
+        health: { ready: true, installed: true, authenticated: true },
+        models: [
+          { id: 'cx/gpt-6-luna', tier: 'quality', provider: 'openai', cooldownUntil: 1762400000000 },
+          { id: 'ds/deepseek-v4-flash', tier: 'fast', provider: 'deepseek' },
+        ],
+      },
+      {
+        id: 'claude',
+        transport: 'acp',
+        roles: ['implementer'],
+        health: { ready: true, installed: true, authenticated: 'unknown' },
+      },
+    ];
+    const summary = formatAgentsSummary(agents);
+    expect(summary).toContain('9router');
+    expect(summary).toContain('cx/gpt-6-luna');
+    expect(summary).toContain('quality');
+    expect(summary).toContain('openai');
+    expect(summary).toContain('cooldown until');
+    expect(summary).toContain('ds/deepseek-v4-flash');
+    expect(summary).toContain('claude');
   });
 
   it('formats review summary', () => {
@@ -185,6 +239,7 @@ describe('Orchestra MCP Server tools registration', () => {
       'orchestra_get_result',
       'orchestra_get_review',
       'orchestra_get_status',
+      'orchestra_list_agents',
       'orchestra_list_tasks',
       'orchestra_open_in_board',
       'orchestra_submit_plan',
@@ -196,6 +251,7 @@ describe('Orchestra MCP Server tools registration', () => {
 
     // Read-only tools have readOnlyHint: true
     const readOnlyTools = [
+      'orchestra_list_agents',
       'orchestra_list_tasks',
       'orchestra_get_status',
       'orchestra_get_plan',
@@ -243,7 +299,25 @@ describe('Orchestra MCP Server tools registration', () => {
       call: async (method: string, params: unknown) => {
         calls.push({ method, params });
         if (method === 'task.create') {
+          const { models } = (params ?? {}) as { models?: Record<string, { model: string }> };
+          if (models?.['implement']?.model === 'ambiguous') {
+            throw new (await import('@orchestra/protocol')).OrchestraError(
+              (await import('@orchestra/protocol')).ErrorCodes.InvalidParams,
+              'model "ambiguous" is offered by a, b: write <agent>:<model>',
+            );
+          }
           return { taskId: 'task-new-1' };
+        }
+        if (method === 'agents.list') {
+          return [
+            {
+              id: 'mock-agent',
+              transport: 'acp',
+              roles: ['implementer'],
+              health: { ready: true, installed: true, authenticated: 'unknown' },
+              models: [{ id: 'ds/fast', tier: 'fast', provider: 'deepseek' }],
+            },
+          ];
         }
         if (method === 'task.list') {
           return {
@@ -440,6 +514,51 @@ describe('Orchestra MCP Server tools registration', () => {
     expect(errorDataRes.isError).toBe(true);
     expect((errorDataRes.content as { type: string; text: string }[])[0]?.text).toContain('Details:');
     expect((errorDataRes.content as { type: string; text: string }[])[0]?.text).toContain('missing field');
+
+    // 18. orchestra_create_task with models passes them to task.create
+    const createWithModelsRes = await client.callTool({
+      name: 'orchestra_create_task',
+      arguments: {
+        title: 'Task with models',
+        description: 'Testing models parameter',
+        models: {
+          plan: { agent: '9router', model: 'cx/gpt-6-luna' },
+          implement: { model: 'ds/deepseek-v4-flash' },
+        },
+      },
+    });
+    expect(createWithModelsRes.isError).toBeFalsy();
+    const createCall = calls.find((c) => c.method === 'task.create' && (c.params as { title: string }).title === 'Task with models');
+    expect(createCall).toBeDefined();
+    expect((createCall?.params as { models?: unknown }).models).toEqual({
+      plan: { agent: '9router', model: 'cx/gpt-6-luna' },
+      implement: { model: 'ds/deepseek-v4-flash' },
+    });
+
+    // 19. ambiguous model returns isError with the InvalidParams message
+    const ambiguousRes = await client.callTool({
+      name: 'orchestra_create_task',
+      arguments: {
+        title: 'Task with ambiguous model',
+        description: 'Testing ambiguous model error',
+        models: {
+          implement: { model: 'ambiguous' },
+        },
+      },
+    });
+    expect(ambiguousRes.isError).toBe(true);
+    expect((ambiguousRes.content as { type: string; text: string }[])[0]?.text).toContain(
+      'model "ambiguous" is offered by a, b: write <agent>:<model>',
+    );
+
+    // 20. orchestra_list_agents returns agent list with models
+    const listAgentsRes = await client.callTool({
+      name: 'orchestra_list_agents',
+      arguments: {},
+    });
+    expect(listAgentsRes.isError).toBeFalsy();
+    expect((listAgentsRes.content as { type: string; text: string }[])[0]?.text).toContain('mock-agent');
+    expect((listAgentsRes.content as { type: string; text: string }[])[0]?.text).toContain('ds/fast');
 
     await client.close();
     await server.close();

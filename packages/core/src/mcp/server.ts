@@ -1,7 +1,8 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { ErrorCodes, OrchestraError, TASK_STATES } from '@orchestra/protocol';
+import { ErrorCodes, OrchestraError, RUN_KINDS, TASK_STATES } from '@orchestra/protocol';
 import type {
+  AgentInfo,
   DiffEntry,
   PlanV1,
   ReviewRecord,
@@ -12,6 +13,7 @@ import { CORE_VERSION } from '../index.ts';
 import { connectOrSpawn } from '../rpc/client.ts';
 import type { RpcClient } from '../rpc/client.ts';
 import {
+  formatAgentsSummary,
   formatPlanSummary,
   formatResultSummary,
   formatReviewSummary,
@@ -56,18 +58,29 @@ export async function createOrchestraMcpServer(
         mode: z.enum(['step', 'auto']).default('step').describe('Chế độ chạy: step (chờ duyệt plan) hoặc auto'),
         scope: z.array(z.string()).optional().describe('Thư mục được phép sửa'),
         plannerAgent: z.string().optional().describe('Tên agent lập kế hoạch (tuỳ chọn)'),
+        models: z
+          .record(
+            z.enum([...RUN_KINDS, 'all']),
+            z.object({ agent: z.string().optional(), model: z.string() }).optional(),
+          )
+          .optional()
+          .describe('Ghim model theo loại run (plan, implement, review, fix, integrate_fix, all)'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
     async (args) => {
       try {
         const client = await getClient();
+        const models = args.models
+          ? Object.fromEntries(Object.entries(args.models).filter(([, v]) => v !== undefined))
+          : undefined;
         const res = await client.call('task.create', {
           title: args.title,
           description: args.description,
           mode: args.mode,
           scope: args.scope,
           plannerAgent: args.plannerAgent,
+          models,
         });
         const text = `Created task ${res.taskId} (${args.title}) in mode "${args.mode ?? 'step'}".`;
         return {
@@ -459,6 +472,30 @@ export async function createOrchestraMcpServer(
             ],
           };
         }
+        return handleRpcError(err, repoPath);
+      }
+    },
+  );
+
+  // 12. orchestra_list_agents
+  server.registerTool(
+    'orchestra_list_agents',
+    {
+      description:
+        'Liệt kê danh sách các agent đã cấu hình, vai trò, trạng thái sẵn sàng và các model hỗ trợ.',
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    async () => {
+      try {
+        const client = await getClient();
+        const agents = (await client.call('agents.list', {})) as AgentInfo[];
+        const summary = formatAgentsSummary(agents);
+        return {
+          content: [{ type: 'text', text: summary }],
+          structuredContent: { agents },
+        };
+      } catch (err: unknown) {
         return handleRpcError(err, repoPath);
       }
     },

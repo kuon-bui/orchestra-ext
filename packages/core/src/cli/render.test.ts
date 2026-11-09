@@ -49,6 +49,49 @@ describe('renderCoreEvent', () => {
     ).toBe('subtask S1: ready -> in_progress');
   });
 
+  it('renders run.started with model and source', () => {
+    expect(
+      renderCoreEvent(
+        event('run.started', {
+          kind: 'implement',
+          key: 'S1',
+          agentId: '9router',
+          model: 'cx/gpt-6-luna',
+          modelSource: 'task',
+        }),
+      ),
+    ).toBe('run implement S1 · 9router · cx/gpt-6-luna (task)');
+  });
+
+  it('renders run.started with fallback switch', () => {
+    expect(
+      renderCoreEvent(
+        event('run.started', {
+          kind: 'implement',
+          key: 'S1',
+          agentId: '9router',
+          model: 'ds/deepseek-v4-flash',
+          modelSource: 'auto',
+          fallbackFrom: 'cx/gpt-6-luna',
+        }),
+      ),
+    ).toBe('run implement S1 · 9router · ds/deepseek-v4-flash (auto) · switched from cx/gpt-6-luna');
+  });
+
+  it('renders run.model_changed', () => {
+    expect(
+      renderCoreEvent(
+        event('run.model_changed', {
+          kind: 'implement',
+          key: 'S1',
+          from: 'cx/gpt-6-luna',
+          to: 'ds/deepseek-v4-flash',
+          reason: 'agent',
+        }),
+      ),
+    ).toBe('run implement S1 · model changed cx/gpt-6-luna → ds/deepseek-v4-flash (by agent)');
+  });
+
   it('renders plan and permission events', () => {
     expect(renderCoreEvent(event('plan.proposed', { version: 1 }))).toBe('plan proposed v1');
     expect(
@@ -71,7 +114,7 @@ describe('renderEvent', () => {
 });
 
 describe('renderPlanTable', () => {
-  it('formats a plan as a compact table', () => {
+  it('formats a plan as a compact table with complexity, tier, and model columns', () => {
     const plan: PlanV1 = {
       summary: 'Add greeting',
       subtasks: [
@@ -94,15 +137,71 @@ describe('renderPlanTable', () => {
       ],
       verify: ['node --version'],
     };
-    expect(renderPlanTable(plan)).toMatchInlineSnapshot(`
-      [
-        "plan: Add greeting",
-        "key  title                         deps",
-        "S1   Create greeting module       -",
-        "S2   Document it                  S1",
-        "verify: node --version",
-      ]
-    `);
+    expect(renderPlanTable(plan)).toEqual([
+      'plan: Add greeting',
+      'key  title                         complexity  tier      model                deps',
+      'S1   Create greeting module        medium      —         —                    -',
+      'S2   Document it                   medium      —         —                    S1',
+      'verify: node --version',
+    ]);
+  });
+
+  it('formats a plan with agent model tiers, preferred model, and task pins', () => {
+    const plan: PlanV1 = {
+      summary: 'Add greeting',
+      subtasks: [
+        {
+          key: 'S1',
+          title: 'Create greeting module',
+          description: 'd',
+          paths: ['src/a.txt'],
+          acceptance: ['exists'],
+          dependsOn: [],
+          complexity: 'low',
+        },
+        {
+          key: 'S2',
+          title: 'Document it',
+          description: 'd',
+          paths: ['docs/a.md'],
+          acceptance: ['exists'],
+          dependsOn: ['S1'],
+          complexity: 'high',
+          preferredModel: 'cx/gpt-6-luna',
+        },
+      ],
+      verify: ['node --version'],
+    };
+    expect(
+      renderPlanTable(plan, {
+        agent: {
+          modelTiers: { 'cx/fast': { tier: 'fast' }, 'cx/gpt-6-luna': { tier: 'quality' } },
+        },
+      }),
+    ).toEqual([
+      'plan: Add greeting',
+      'key  title                         complexity  tier      model                deps',
+      'S1   Create greeting module        low         fast      auto (fast)          -',
+      'S2   Document it                   high        quality   cx/gpt-6-luna (preferred) S1',
+      'verify: node --version',
+    ]);
+
+    expect(
+      renderPlanTable(plan, {
+        agent: {
+          modelTiers: { 'cx/fast': { tier: 'fast' } },
+        },
+        pins: {
+          implement: { agent: '9router', model: 'ds/deepseek-v4-flash' },
+        },
+      }),
+    ).toEqual([
+      'plan: Add greeting',
+      'key  title                         complexity  tier      model                deps',
+      'S1   Create greeting module        low         fast      ds/deepseek-v4-flash (task) -',
+      'S2   Document it                   high        quality   ds/deepseek-v4-flash (task) S1',
+      'verify: node --version',
+    ]);
   });
 });
 

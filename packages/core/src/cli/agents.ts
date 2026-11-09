@@ -14,6 +14,13 @@ Options:
   -h, --help      Show this help
 `;
 
+function formatHhMm(ts: number): string {
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
 export async function runAgents(argv: string[], io: CliIo): Promise<number> {
   let values: { repo?: string; check?: string; help?: boolean };
   try {
@@ -64,6 +71,16 @@ export async function runAgents(argv: string[], io: CliIo): Promise<number> {
       io.stdout.write(
         `${a.id.padEnd(16)} ${a.transport.padEnd(8)} roles=${roles.padEnd(24)} ready=${h.ready} installed=${h.installed}\n`,
       );
+      if (a.models && a.models.length > 0) {
+        for (const m of a.models) {
+          const tier = m.tier ?? '—';
+          const cooldown =
+            m.cooldownUntil !== undefined ? `  cooldown until ${formatHhMm(m.cooldownUntil)}` : '';
+          io.stdout.write(
+            `  ${m.id.padEnd(30)} ${tier.padEnd(10)} ${m.provider.padEnd(12)}${cooldown}\n`,
+          );
+        }
+      }
     }
     return 0;
   } catch (e) {

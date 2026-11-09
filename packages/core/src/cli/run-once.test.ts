@@ -93,7 +93,7 @@ describe('run-once', () => {
     expect(transcript).toContain('"kind":"run_end"');
 
     const text = cap.stdout();
-    expect(text).toContain('run started (agent mock');
+    expect(text).toContain('run implement · mock');
     expect(text).toContain('tool [done] Write src/mock-output.txt');
     expect(text).toContain('run ended: succeeded');
   });

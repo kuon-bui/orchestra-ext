@@ -1,4 +1,12 @@
-import type { DiffEntry, PlanV1, ReviewRecord, TaskDetail } from '@orchestra/protocol';
+import type { AgentInfo, DiffEntry, PlanV1, ReviewRecord, TaskDetail } from '@orchestra/protocol';
+import { targetTier } from '../orchestrator/model-selector.ts';
+
+export function formatHhMm(ts: number): string {
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
 
 export function formatStatusSummary(detail: TaskDetail): string {
   const { task, subtasks, runs } = detail;
@@ -23,7 +31,8 @@ export function formatStatusSummary(detail: TaskDetail): string {
   lines.push(`Active runs: ${runningRuns.length}`);
   if (runningRuns.length > 0) {
     for (const r of runningRuns) {
-      lines.push(`  - [${r.kind}] agent: ${r.agentId}${r.subtaskId ? ` (subtask: ${r.subtaskId})` : ''}`);
+      const modelPart = r.model ? ` (model: ${r.model})` : '';
+      lines.push(`  - [${r.kind}] agent: ${r.agentId}${modelPart}${r.subtaskId ? ` (subtask: ${r.subtaskId})` : ''}`);
     }
   }
 
@@ -41,12 +50,35 @@ export function formatPlanSummary(version: number, plan: PlanV1): string {
   for (const s of plan.subtasks) {
     const deps = s.dependsOn && s.dependsOn.length > 0 ? ` (depends on: ${s.dependsOn.join(', ')})` : '';
     const paths = s.paths && s.paths.length > 0 ? ` [paths: ${s.paths.join(', ')}]` : '';
+    const complexity = s.complexity ?? 'medium';
+    const tier = targetTier('implement', s.complexity, false);
+    const modelStr = s.preferredModel ? `${s.preferredModel} (preferred)` : `auto (${tier})`;
     lines.push(`  - ${s.key}: ${s.title}${deps}${paths}`);
+    lines.push(`    complexity: ${complexity} | tier: ${tier} | model: ${modelStr}`);
     if (s.acceptance && s.acceptance.length > 0) {
       lines.push(`    Acceptance: ${s.acceptance.join('; ')}`);
     }
   }
 
+  return lines.join('\n');
+}
+
+export function formatAgentsSummary(agents: AgentInfo[]): string {
+  if (agents.length === 0) return 'No agents configured.';
+  const lines: string[] = ['Agents:'];
+  for (const a of agents) {
+    const roles = a.roles.join(',');
+    const h = a.health;
+    lines.push(`- ${a.id} (${a.transport}) [roles: ${roles}] ready: ${h.ready}`);
+    if (a.models && a.models.length > 0) {
+      for (const m of a.models) {
+        const tier = m.tier ?? '—';
+        const cooldown =
+          m.cooldownUntil !== undefined ? ` (cooldown until ${formatHhMm(m.cooldownUntil)})` : '';
+        lines.push(`    ${m.id} [${tier}] ${m.provider}${cooldown}`);
+      }
+    }
+  }
   return lines.join('\n');
 }
 

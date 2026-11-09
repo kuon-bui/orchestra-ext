@@ -254,6 +254,9 @@ export class RunManager {
 
   private begin(runId: string, input: StartRunInput): void {
     const now = this.clock.now();
+    const subtask = input.subtaskId ? this.store.subtasks.get(input.subtaskId) : undefined;
+    const prevRun = input.fallbackFrom ? this.store.runs.get(input.fallbackFrom) : undefined;
+    const oldModel = prevRun?.model ?? prevRun?.modelRequested;
     this.publisher.transact((append) => {
       this.store.runs.update(runId, { state: 'starting', startedAt: now });
       append({
@@ -265,10 +268,12 @@ export class RunManager {
           kind: input.kind,
           agentId: input.agentId,
           subtaskId: input.subtaskId,
+          ...(subtask?.key ? { key: subtask.key } : {}),
           mode: input.mode,
           model: input.model ?? null,
           modelSource: input.modelSource,
           ...(input.fallbackFrom ? { fallbackFrom: input.fallbackFrom } : {}),
+          ...(oldModel ? { oldModel } : {}),
           ...(input.ignoredPreferredModel ? { ignoredPreferredModel: input.ignoredPreferredModel } : {}),
         },
       });
@@ -301,13 +306,20 @@ export class RunManager {
             const currentRun = this.store.runs.get(runId);
             const from = currentRun?.model ?? currentRun?.modelRequested ?? null;
             const to = event.model;
+            const subtask = currentRun?.subtaskId ? this.store.subtasks.get(currentRun.subtaskId) : undefined;
             this.store.runs.update(runId, { model: to });
             append({
               taskId,
               runId,
               type: 'run.model_changed',
               ts: this.clock.now(),
-              payload: { from, to, reason: 'agent' },
+              payload: {
+                from,
+                to,
+                reason: 'agent',
+                ...(currentRun?.kind ? { kind: currentRun.kind } : {}),
+                ...(subtask?.key ? { key: subtask.key } : {}),
+              },
             });
           }
         }

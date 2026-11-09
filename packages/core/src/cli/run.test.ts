@@ -10,6 +10,7 @@ import type { SampleRepo } from '../../../../e2e/helpers/make-sample-repo.ts';
 import { trustRepoAgent } from '../config/trust.ts';
 import { readCoreLock, releaseCoreLock } from '../rpc/lock.ts';
 import { killTree } from '../util/process-tree.ts';
+import { ModelFlagError, parseModelFlag } from './run.ts';
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -151,3 +152,49 @@ describe('orchestra run (child process)', () => {
     expect(result.stderr).toContain('--yes');
   });
 });
+
+describe('parseModelFlag', () => {
+  const agents = ['9router', 'claude', 'codex'];
+
+  it('parses <kind>=<agent>:<model> when prefix is a known agent', () => {
+    expect(parseModelFlag(['plan=9router:cx/gpt-6-luna'], agents)).toEqual({
+      plan: { agent: '9router', model: 'cx/gpt-6-luna' },
+    });
+  });
+
+  it('parses <kind>=<model> when prefix is not a known agent', () => {
+    expect(parseModelFlag(['implement=ds/deepseek-v4-flash'], agents)).toEqual({
+      implement: { model: 'ds/deepseek-v4-flash' },
+    });
+  });
+
+  it('parses all=<agent>:<model> with colon inside model', () => {
+    expect(parseModelFlag(['all=9router:ds/a:latest'], agents)).toEqual({
+      all: { agent: '9router', model: 'ds/a:latest' },
+    });
+  });
+
+  it('rejects duplicate kind', () => {
+    expect(() =>
+      parseModelFlag(['plan=9router:cx/gpt-6-luna', 'plan=9router:cx/gpt-7'], agents),
+    ).toThrowError(ModelFlagError);
+    try {
+      parseModelFlag(['plan=9router:cx/gpt-6-luna', 'plan=9router:cx/gpt-7'], agents);
+    } catch (e) {
+      expect((e as ModelFlagError).exitCode).toBe(64);
+      expect((e as Error).message).toContain('duplicate');
+    }
+  });
+
+  it('rejects unknown kind with list of valid kinds and exit code 64', () => {
+    expect(() => parseModelFlag(['deploy=9router:cx/gpt-6-luna'], agents)).toThrowError(ModelFlagError);
+    try {
+      parseModelFlag(['deploy=9router:cx/gpt-6-luna'], agents);
+    } catch (e) {
+      expect((e as ModelFlagError).exitCode).toBe(64);
+      expect((e as Error).message).toContain('unknown model kind "deploy"');
+      expect((e as Error).message).toContain('plan, implement, review, fix, integrate_fix, all');
+    }
+  });
+});
+

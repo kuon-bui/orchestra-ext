@@ -1,11 +1,14 @@
 import type {
+  AgentConfigV1,
   AgentEvent,
   CoreEvent,
   DiffEntry,
+  ModelPins,
   PlanV1,
   ReviewDecision,
   TaskDetail,
 } from '@orchestra/protocol';
+import { targetTier } from '../orchestrator/model-selector.ts';
 
 const MAX_TEXT = 300;
 
@@ -66,8 +69,27 @@ export function renderCoreEvent(event: CoreEvent): string | undefined {
       const reason = payload.reason === undefined ? '' : ` (${singleLine(String(payload.reason), 80)})`;
       return `subtask ${singleLine(key, 40)}: ${String(payload.from)} -> ${String(payload.to)}${reason}`;
     }
-    case 'run.started':
-      return `run started (agent ${String(payload.agentId)}, mode ${String(payload.mode)})`;
+    case 'run.started': {
+      if (!payload.kind) {
+        return `run started (agent ${String(payload.agentId)}, mode ${String(payload.mode)})`;
+      }
+      const kind = String(payload.kind);
+      const keyPart = payload.key ? ` ${String(payload.key)}` : '';
+      const agent = String(payload.agentId);
+      const model = payload.model ? String(payload.model) : 'default';
+      const source = payload.modelSource ? String(payload.modelSource) : 'default';
+      const oldModel = (payload.oldModel as string | undefined) ?? (payload.fallbackFrom as string | undefined);
+      const fallback = oldModel ? ` · switched from ${oldModel}` : '';
+      return `run ${kind}${keyPart} · ${agent} · ${model} (${source})${fallback}`;
+    }
+    case 'run.model_changed': {
+      const kind = payload.kind ? String(payload.kind) : 'run';
+      const keyPart = payload.key ? ` ${String(payload.key)}` : '';
+      const from = String(payload.from ?? 'default');
+      const to = String(payload.to);
+      const reason = payload.reason ? String(payload.reason) : 'agent';
+      return `run ${kind}${keyPart} · model changed ${from} → ${to} (by ${reason})`;
+    }
     case 'run.output':
       return renderAgentEvent(event.payload as AgentEvent);
     case 'run.ended': {
@@ -108,13 +130,47 @@ export function renderEvent(event: CoreEvent): string[] {
   return line === undefined ? [] : [line];
 }
 
+export type PlanRenderOptions = {
+  pins?: ModelPins;
+  agent?: Pick<AgentConfigV1, 'model' | 'modelTiers' | 'modelByKind'>;
+  agents?: (id: string) => Pick<AgentConfigV1, 'model' | 'modelTiers' | 'modelByKind'> | undefined;
+};
+
 /** Compact plan table for approve/edit prompts. */
-export function renderPlanTable(plan: PlanV1): string[] {
-  const lines = [`plan: ${singleLine(plan.summary, 200)}`, 'key  title                         deps'];
+export function renderPlanTable(plan: PlanV1, options?: PlanRenderOptions): string[] {
+  const lines = [
+    `plan: ${singleLine(plan.summary, 200)}`,
+    'key  title                         complexity  tier      model                deps',
+  ];
   for (const s of plan.subtasks) {
     const deps = s.dependsOn.length === 0 ? '-' : s.dependsOn.join(',');
     const title = singleLine(s.title, 28).padEnd(28);
-    lines.push(`${s.key.padEnd(4)} ${title} ${deps}`);
+    const complexity = (s.complexity ?? 'medium').padEnd(10);
+
+    const agent =
+      options?.agent ??
+      (s.preferredAgent && options?.agents ? options.agents(s.preferredAgent) : undefined);
+    const hasTiers = agent?.modelTiers && Object.keys(agent.modelTiers).length > 0;
+    const tier = (hasTiers ? targetTier('implement', s.complexity, false) : '—').padEnd(8);
+
+    let modelStr: string;
+    if (options?.pins?.implement?.model) {
+      modelStr = `${options.pins.implement.model} (task)`;
+    } else if (s.preferredModel) {
+      modelStr = `${s.preferredModel} (preferred)`;
+    } else if (agent?.modelByKind?.implement) {
+      modelStr = `${agent.modelByKind.implement} (configured)`;
+    } else if (hasTiers) {
+      modelStr = `auto (${targetTier('implement', s.complexity, false)})`;
+    } else if (agent?.model) {
+      modelStr = `${agent.model} (default)`;
+    } else {
+      modelStr = '—';
+    }
+
+    lines.push(
+      `${s.key.padEnd(4)} ${title}  ${complexity}  ${tier}  ${modelStr.padEnd(20)} ${deps}`,
+    );
   }
   if (plan.verify && plan.verify.length > 0) {
     lines.push(`verify: ${plan.verify.map((c) => singleLine(c, 60)).join('; ')}`);
