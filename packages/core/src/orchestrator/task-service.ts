@@ -1,6 +1,7 @@
 import { ErrorCodes, OrchestraError, validatePlan } from '@orchestra/protocol';
 import type {
   CoreEvent,
+  ModelPins,
   PlanRecord,
   PlanV1,
   ReviewRecord,
@@ -23,6 +24,8 @@ import type { Clock } from '../util/clock.ts';
 import type { EventBus } from '../util/event-bus.ts';
 import { newId } from '../util/ids.ts';
 import { createKeyedMutex } from '../util/mutex.ts';
+import { resolvePins } from './model-pins.ts';
+import type { PinContext, RawPins } from './model-pins.ts';
 import { validatePlanSemantics } from './plan-validate.ts';
 import { TERMINAL_TASK_STATES, canTransitionSubtask, canTransitionTask } from './state-machine.ts';
 
@@ -33,6 +36,8 @@ export type TaskServiceOptions = {
   workspace: Pick<WorkspaceManager, 'headCommit' | 'createBranch' | 'deleteBranch'>;
   /** Matches config `git.branchPrefix`. */
   branchPrefix?: string;
+  /** Agents and rules that model pins are checked against; without it a task cannot be created with pins. */
+  modelPins?: () => PinContext;
 };
 
 export type CreateTaskInput = {
@@ -43,6 +48,8 @@ export type CreateTaskInput = {
   budget?: TaskBudget;
   /** Plans the task instead of the configured planner role. */
   plannerAgent?: string;
+  /** Per-kind model pins as the user wrote them; validated and stored resolved. */
+  models?: RawPins;
   clientRequestId?: string;
 };
 
@@ -87,6 +94,7 @@ export class TaskService {
   private readonly clock: Clock;
   private readonly workspace: TaskServiceOptions['workspace'];
   private readonly branchPrefix: string;
+  private readonly modelPins?: () => PinContext;
   private readonly publisher: EventPublisher;
   private readonly mutex = createKeyedMutex();
 
@@ -95,6 +103,7 @@ export class TaskService {
     this.clock = options.clock;
     this.workspace = options.workspace;
     this.branchPrefix = options.branchPrefix ?? 'orchestra/';
+    this.modelPins = options.modelPins;
     this.publisher = createEventPublisher(options.store, options.bus);
   }
 
@@ -104,6 +113,8 @@ export class TaskService {
         const existing = this.store.tasks.getByClientRequestId(input.clientRequestId);
         if (existing) return toTaskRecord(existing);
       }
+      // Before any git work, so a rejected pin leaves neither a task nor a branch.
+      const models = this.resolveModels(input.models);
       const id = newId();
       const baseCommit = await this.workspace.headCommit();
       const integrationBranch = `${this.branchPrefix}${id}`;
@@ -123,6 +134,7 @@ export class TaskService {
       if (input.plannerAgent) row.plannerAgent = input.plannerAgent;
       if (input.scope) row.scope = input.scope;
       if (input.budget) row.budget = input.budget;
+      if (models) row.models = models;
       if (input.clientRequestId !== undefined) row.clientRequestId = input.clientRequestId;
       try {
         this.publisher.transact((append) => {
@@ -150,6 +162,17 @@ export class TaskService {
     return input.clientRequestId === undefined
       ? create()
       : this.mutex.run(`create:${input.clientRequestId}`, create);
+  }
+
+  private resolveModels(raw: RawPins | undefined): ModelPins | undefined {
+    if (!raw || Object.keys(raw).length === 0) return undefined;
+    if (!this.modelPins) {
+      throw new OrchestraError(
+        ErrorCodes.InvalidState,
+        'model pins need the agent registry, which is not configured',
+      );
+    }
+    return resolvePins(raw, this.modelPins());
   }
 
   transitionTask(

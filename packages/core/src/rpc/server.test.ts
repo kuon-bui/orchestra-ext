@@ -167,6 +167,65 @@ describe('RpcServer', () => {
     expect(getRes.task.title).toBe('RPC Task');
   });
 
+  it('task.create with models returns InvalidParams for an ambiguous model', async () => {
+    const bus = createEventBus();
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const agent = (id: string) => ({
+      id,
+      transport: 'acp' as const,
+      command: id,
+      roles: ['planner' as const, 'implementer' as const, 'reviewer' as const],
+      maxConcurrent: 1,
+    });
+    const taskService = new TaskService({
+      store: fx.store,
+      bus,
+      clock: systemClock,
+      workspace,
+      modelPins: () => ({
+        agents: (id) => (id === 'a' || id === 'b' ? agent(id) : undefined),
+        ids: () => ['a', 'b'],
+        models: () => ['ds/deepseek-v4-flash'],
+        requireDifferentReviewer: true,
+      }),
+    });
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      workspace,
+      logger: createTestLogger(),
+    });
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+    const base = { title: 'T', description: 'D', mode: 'auto' };
+
+    const before = fx.store.tasks.list().length;
+    await expect(
+      callRpc(ws, 2, 'task.create', { ...base, models: { implement: { model: 'ds/deepseek-v4-flash' } } }),
+    ).rejects.toMatchObject({
+      code: ErrorCodes.InvalidParams,
+      message: 'model "ds/deepseek-v4-flash" is offered by a, b: write <agent>:<model>',
+    });
+    expect(fx.store.tasks.list()).toHaveLength(before);
+
+    const { taskId } = await callRpc<{ taskId: string }>(ws, 3, 'task.create', {
+      ...base,
+      models: { implement: { agent: 'b', model: 'ds/deepseek-v4-flash' } },
+    });
+    const got = await callRpc<{ task: { models?: unknown } }>(ws, 4, 'task.get', { taskId });
+    expect(got.task.models).toEqual({ implement: { agent: 'b', model: 'ds/deepseek-v4-flash' } });
+  });
+
   it('subscribes to events, replaying missed events from sinceSeq', async () => {
     const bus = createEventBus();
     const publisher = createEventPublisher(fx.store, bus);

@@ -14,6 +14,7 @@ import { createEventBus } from '../util/event-bus.ts';
 import { newId } from '../util/ids.ts';
 import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
+import type { PinContext } from './model-pins.ts';
 import { TaskService } from './task-service.ts';
 import type { CreateTaskInput } from './task-service.ts';
 
@@ -50,6 +51,22 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
+const pinContext: PinContext = {
+  agents: (id) =>
+    id === 'router'
+      ? {
+          id,
+          transport: 'acp',
+          command: 'router',
+          roles: ['planner', 'implementer', 'reviewer'],
+          maxConcurrent: 1,
+        }
+      : undefined,
+  ids: () => ['router'],
+  models: () => ['ds/a', 'cx/b'],
+  requireDifferentReviewer: true,
+};
+
 function makeService(branchPrefix?: string): TaskService {
   const bus = createEventBus();
   bus.on('*', (e) => emitted.push(e));
@@ -64,7 +81,7 @@ function makeService(branchPrefix?: string): TaskService {
       },
     },
   };
-  return new TaskService({ store: flaky, bus, clock, workspace, branchPrefix });
+  return new TaskService({ store: flaky, bus, clock, workspace, branchPrefix, modelPins: () => pinContext });
 }
 
 const input = (over: Partial<CreateTaskInput> = {}): CreateTaskInput => ({
@@ -187,6 +204,47 @@ describe('createTask', () => {
     const a = await service.createTask(input());
     const b = await service.createTask(input());
     expect(a.id).not.toBe(b.id);
+  });
+
+  it('stores resolved pins; invalid pins create no task', async () => {
+    const task = await service.createTask(
+      input({ models: { all: { model: 'ds/a' }, review: { model: 'cx/b' } } }),
+    );
+
+    const expected = {
+      plan: { agent: 'router', model: 'ds/a' },
+      implement: { agent: 'router', model: 'ds/a' },
+      fix: { model: 'ds/a' },
+      integrate_fix: { agent: 'router', model: 'ds/a' },
+      review: { agent: 'router', model: 'cx/b' },
+    };
+    expect(task.models).toEqual(expected);
+    expect(store.tasks.get(task.id)?.models).toEqual(expected);
+    expect(service.getTask(task.id).task.models).toEqual(expected);
+
+    const branchSpy = vi.spyOn(workspace, 'createBranch');
+    const err = await rejection(service.createTask(input({ models: { implement: { model: 'ds/typo' } } })));
+    expect(err.code).toBe(ErrorCodes.InvalidParams);
+    expect(err.message).toBe('unknown model "ds/typo"');
+    expect(store.tasks.list()).toHaveLength(1);
+    expect(branchSpy).not.toHaveBeenCalled();
+    expect(repo.git(['branch', '--list', 'orchestra/*']).split('\n')).toHaveLength(1);
+  });
+
+  it('stores no pins for a task created without them', async () => {
+    const task = await service.createTask(input());
+    expect(task.models).toBeUndefined();
+    expect(service.getTask(task.id).task.models).toBeUndefined();
+  });
+
+  it('returns the existing task for a repeated clientRequestId without validating the pins again', async () => {
+    const first = await service.createTask(
+      input({ clientRequestId: 'pins-1', models: { implement: { model: 'ds/a' } } }),
+    );
+    const again = await service.createTask(
+      input({ clientRequestId: 'pins-1', models: { implement: { model: 'ds/typo' } } }),
+    );
+    expect(again).toEqual(first);
   });
 
   it('removes the branch again when the task cannot be stored', async () => {

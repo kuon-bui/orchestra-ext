@@ -19,6 +19,7 @@ import type {
 import type { AgentRegistry } from '../agents/registry.ts';
 import type { ConfigService } from '../config/watch.ts';
 import type { Engine } from '../orchestrator/engine.ts';
+import type { RawPins } from '../orchestrator/model-pins.ts';
 import type { Planner } from '../orchestrator/planner.ts';
 import type { RunManager } from '../orchestrator/run-manager.ts';
 import type { Scheduler } from '../orchestrator/scheduler.ts';
@@ -408,6 +409,7 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
           scope: params['scope'] as string[] | undefined,
           budget: params['budget'] as TaskBudget | undefined,
           plannerAgent: params['plannerAgent'] as string | undefined,
+          models: params['models'] as RawPins | undefined,
           clientRequestId: params['clientRequestId'] as string | undefined,
         });
         if (engine && (task.state === 'draft' || task.state === 'planning')) {
