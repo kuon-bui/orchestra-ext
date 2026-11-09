@@ -30,9 +30,12 @@ const knownList = (ctx: PinContext, id: string): readonly string[] | undefined =
   return list && list.length > 0 ? list : undefined;
 };
 
-// Reported models plus the catalogue the user declared for automatic choice.
-const offers = (ctx: PinContext, id: string, model: string): boolean =>
-  knownList(ctx, id)?.includes(model) === true || Object.hasOwn(ctx.agents(id)?.modelTiers ?? {}, model);
+// Reported models, or the catalogue the user declared when the agent has not reported a list yet.
+const offers = (ctx: PinContext, id: string, model: string): boolean => {
+  const list = knownList(ctx, id);
+  if (list !== undefined) return list.includes(model);
+  return Object.hasOwn(ctx.agents(id)?.modelTiers ?? {}, model);
+};
 
 /**
  * Validates the pins given at task creation (spec §4) and returns them with every agent resolved, ready to
@@ -103,7 +106,10 @@ function resolveAgentPin(kind: RunKind, pin: RawPin, ctx: PinContext): ModelPin 
 }
 
 function soleOffer(kind: RunKind, model: string, ctx: PinContext): string {
-  const agents = ctx.ids().filter((id) => offers(ctx, id, model));
+  const role = ROLE_OF[kind];
+  const agents = ctx
+    .ids()
+    .filter((id) => ctx.agents(id)?.roles.includes(role) && offers(ctx, id, model));
   if (agents.length === 0) throw invalid(`unknown model "${model}"`, { kind, model });
   if (agents.length > 1) {
     throw invalid(`model "${model}" is offered by ${agents.join(', ')}: write <agent>:<model>`, {

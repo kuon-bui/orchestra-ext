@@ -254,6 +254,25 @@ describe('createTask', () => {
     expect(repo.git(['branch', '--list', 'orchestra/*'])).toBe('');
     expect(emitted).toEqual([]);
   });
+
+  it('rejects a plan pin whose agent differs from plannerAgent', async () => {
+    const err = await rejection(
+      service.createTask(
+        input({ plannerAgent: 'other', models: { plan: { agent: 'router', model: 'ds/a' } } }),
+      ),
+    );
+    expect(err.code).toBe(ErrorCodes.InvalidParams);
+    expect(err.message).toBe('plan pin agent "router" differs from plannerAgent "other"');
+    expect(store.tasks.list()).toHaveLength(0);
+  });
+
+  it('accepts a plan pin equal to plannerAgent', async () => {
+    const task = await service.createTask(
+      input({ plannerAgent: 'router', models: { plan: { agent: 'router', model: 'ds/a' } } }),
+    );
+    expect(task.plannerAgent).toBe('router');
+    expect(task.models?.plan).toEqual({ agent: 'router', model: 'ds/a' });
+  });
 });
 
 describe('transitionTask', () => {

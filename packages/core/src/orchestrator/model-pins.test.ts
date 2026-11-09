@@ -63,6 +63,26 @@ describe('resolvePins', () => {
     expect(resolvePins({ plan: { model: 't1' } }, ctx)).toEqual({ plan: { agent: 'a', model: 't1' } });
   });
 
+  it('resolves a model offered by two agents when only one has the role for the kind', () => {
+    const ctx = context({
+      nr: { roles: ['planner', 'implementer'], models: ['ds/a'] },
+      'nr-rev': { roles: ['reviewer'], models: ['ds/a'] },
+    });
+    expect(resolvePins({ implement: { model: 'ds/a' } }, ctx)).toEqual({
+      implement: { agent: 'nr', model: 'ds/a' },
+    });
+    expect(resolvePins({ review: { model: 'ds/a' } }, ctx)).toEqual({
+      review: { agent: 'nr-rev', model: 'ds/a' },
+    });
+  });
+
+  it('rejects a modelTiers model the agent no longer reports', () => {
+    const ctx = context({ nr: { models: ['a', 'b'], tiers: ['c'] } });
+    const err = failure({ implement: { model: 'c' } }, ctx);
+    expect(err.code).toBe(ErrorCodes.InvalidParams);
+    expect(err.message).toBe('unknown model "c"');
+  });
+
   it('expands all into plan, implement, fix and integrate_fix but not review', () => {
     expect(resolvePins({ all: { model: 'ds/a' } }, solo)).toEqual({
       plan: { agent: 'router', model: 'ds/a' },

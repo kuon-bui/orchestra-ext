@@ -115,6 +115,13 @@ export class TaskService {
       }
       // Before any git work, so a rejected pin leaves neither a task nor a branch.
       const models = this.resolveModels(input.models);
+      if (input.plannerAgent && models?.plan?.agent && models.plan.agent !== input.plannerAgent) {
+        throw new OrchestraError(
+          ErrorCodes.InvalidParams,
+          `plan pin agent "${models.plan.agent}" differs from plannerAgent "${input.plannerAgent}"`,
+          { pinAgent: models.plan.agent, plannerAgent: input.plannerAgent },
+        );
+      }
       const id = newId();
       const baseCommit = await this.workspace.headCommit();
       const integrationBranch = `${this.branchPrefix}${id}`;
