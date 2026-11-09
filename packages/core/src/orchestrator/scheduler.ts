@@ -172,7 +172,7 @@ export class Scheduler {
         (e) => e.agentId === agentId && (e.model === null || !cfg.modelTiers),
       );
 
-      if (isWholeAgentExcluded && !cfg.modelTiers) {
+      if (isWholeAgentExcluded) {
         continue;
       }
 

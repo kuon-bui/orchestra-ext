@@ -191,6 +191,18 @@ describe('ModelSelector', () => {
     expect(res).toEqual({ ok: false, reason: 'pair_conflict' });
   });
 
+  it('avoidPair rejects when default model cooling down and fallback null conflicts with avoidPair', () => {
+    const s = selector();
+    s.coolDown('codex', 'o3');
+    const res = s.select({
+      kind: 'review',
+      agentId: 'codex',
+      agent: { model: 'o3' },
+      avoidPair: { agentId: 'codex', model: null },
+    });
+    expect(res).toEqual({ ok: false, reason: 'pair_conflict' });
+  });
+
   it('cooldown expires after cooldownMs', () => {
     const s = selector();
     s.coolDown('9router', 'cx/m1');

@@ -774,6 +774,26 @@ describe('pickReviewer', () => {
     );
     expect(r1).toEqual({ agentId: '9router', model: 'gemini/z', source: 'auto' });
   });
+
+  it('excludes whole agent when excluded by agentId or model null even with modelTiers', async () => {
+    const routerAgent = {
+      ...agent('9router', ['implementer', 'reviewer']),
+      modelTiers: {
+        'cx/y': { tier: 'quality' as const, provider: 'openai' },
+        'gemini/z': { tier: 'quality' as const, provider: 'google' },
+      },
+    };
+    const s = make(await registryWith([routerAgent]), config({}, { reviewers: ['9router'] }));
+    const byId = s.pickReviewer(sub, { agentId: 'other', model: null }, { exclude: ['9router'] });
+    expect(byId).toBeUndefined();
+
+    const byNullModel = s.pickReviewer(
+      sub,
+      { agentId: 'other', model: null },
+      { exclude: [{ agentId: '9router', model: null }] },
+    );
+    expect(byNullModel).toBeUndefined();
+  });
 });
 
 describe('excluded agents', () => {

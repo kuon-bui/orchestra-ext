@@ -258,6 +258,9 @@ export class ModelSelector {
     const defaultModel = input.agent.model ?? null;
     if (defaultModel !== null) {
       if (isExcluded(defaultModel) || isCooling(defaultModel)) {
+        if (conflictsWithAvoidPair(null)) {
+          return { ok: false, reason: 'pair_conflict' };
+        }
         return {
           ok: true,
           model: null,
