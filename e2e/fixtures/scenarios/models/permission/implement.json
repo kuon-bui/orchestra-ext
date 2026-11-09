@@ -1,0 +1,30 @@
+{
+  "models": ["b/fast-model"],
+  "prompts": [
+    [
+      {
+        "permission": {
+          "tool": "write_file",
+          "options": [
+            { "optionId": "allow_once_1", "name": "Allow once", "kind": "allow_once" },
+            { "optionId": "allow_always_1", "name": "Allow always", "kind": "allow_always" }
+          ]
+        }
+      },
+      {
+        "writeFile": {
+          "path": "src/note.txt",
+          "content": "permission granted\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Done after permission",
+          "changedFiles": ["src/note.txt"]
+        }
+      }
+    ]
+  ]
+}

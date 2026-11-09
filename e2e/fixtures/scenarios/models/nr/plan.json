@@ -1,0 +1,24 @@
+{
+  "models": ["a/quality-model", "b/fast-model"],
+  "prompts": [
+    [
+      {
+        "result": {
+          "summary": "One low complexity subtask",
+          "subtasks": [
+            {
+              "key": "S1",
+              "title": "Add note",
+              "description": "Write src/note.txt",
+              "paths": ["src/note.txt"],
+              "acceptance": ["src/note.txt exists"],
+              "dependsOn": [],
+              "complexity": "low"
+            }
+          ],
+          "verify": ["node --test"]
+        }
+      }
+    ]
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "models": ["a/quality-model", "b/fast-model"],
+  "prompts": [
+    [
+      {
+        "result": {
+          "verdict": "approve",
+          "summary": "Approved by nr",
+          "issues": [],
+          "acceptanceCheck": [
+            {
+              "criterion": "src/note.txt exists",
+              "met": true
+            }
+          ]
+        }
+      }
+    ]
+  ]
+}

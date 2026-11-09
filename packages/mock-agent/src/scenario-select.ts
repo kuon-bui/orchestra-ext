@@ -48,7 +48,18 @@ export function readTaskFrontMatter(cwd: string): TaskFrontMatter {
  * SubtaskKey omitted for plan (and similar) runs.
  */
 export function resolveScenarioFile(scenarioDir: string, cwd: string): string {
-  const fm = readTaskFrontMatter(cwd);
+  let fm: TaskFrontMatter | undefined;
+  try {
+    fm = readTaskFrontMatter(cwd);
+  } catch {
+    for (const name of ['models.json', 'plan.json', 'implement.json', 'review.json']) {
+      const full = path.join(scenarioDir, name);
+      if (existsSync(full)) return full;
+    }
+  }
+  if (!fm) {
+    throw new ScenarioError(`cannot read ORCHESTRA_TASK.md in ${cwd} and no fallback found in ${scenarioDir}`);
+  }
   const candidates: string[] = [];
   const roundSuffix = fm.round !== undefined ? `-r${fm.round}` : undefined;
   if (fm.subtaskKey) {

@@ -390,7 +390,7 @@ describe('e2e/core', () => {
 
     try {
       const tools = await mcpClient.listTools();
-      expect(tools.tools.length).toBe(11);
+      expect(tools.tools.length).toBe(12);
 
       // 1. Create task
       const createRes = await mcpClient.callTool({

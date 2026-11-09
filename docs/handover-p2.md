@@ -30,13 +30,15 @@ Tài liệu này nối tiếp `docs/handover-p1r.md` (dừng ở Task 24, HEAD `
 | SEA + e2e "G1" qua MCP (mock) | `40a0dde`, `1480e6f` | — |
 | P2.1 `packages/web-ui` | `249c6eb`, `873f13d`, `8e84632`, `559b0a5`, `a7140e1` | `2026-11-02-p2-web-ui.md` |
 | P2.2 `packages/vscode` | `eff177e`, `a587828`, `c97cbb0`, `4500327`, `3a6f271` | `2026-11-02-p2-vscode-extension.md` (chưa commit) |
+| Model Selection MS.1–MS.11 | `a09558d`..HEAD | `2026-11-05-model-selection-9router.md` |
 
-`docs/plan.md`, `docs/roadmap.md`, `docs/spec.md` **không đổi** kể từ `214df3f` (2026-10-26). `docs/decisions.md` không có mục mới nào sau P1.14.
+`docs/plan.md`, `docs/roadmap.md`, `docs/spec.md` **không đổi** kể từ `214df3f` (2026-10-26). `docs/decisions.md` có thêm mục MS.
 
 ---
 
 ## 2. Những gì đã làm (tóm tắt)
 
+- **Model selection (MS.1–MS.11):** Tính năng chọn model theo từng loại việc (`plan`, `implement`, `review`, `fix`, `integrate_fix`), tự gợi ý theo độ phức tạp công việc, hỗ trợ agent tự viết `9router-acp`, chuyển model khi gặp lỗi upstream/rate-limit, quy tắc cặp reviewer chéo `(agent, model)`, cờ `--model` trong CLI, hỗ trợ `models` và `orchestra_list_agents` trong MCP, và kịch bản E2E kiểm chứng.
 - **Task 25 — orchestra-mcp:** `packages/core/src/mcp/` (`server.ts`, `formatters.ts`, `cli.ts`), subcommand `mcp` qua stdio, 11 tool theo spec §11, `orchestra_decide` không nhận `merge`, test in-process bằng MCP SDK client, hướng dẫn `docs/usage-mcp.md`.
 - **Nợ Minor (`handover-p1r` §3.1–§3.4):** gỡ mã chết broker, dọn `core.lock.tmp.*` mồ côi, validate `clientKind`, tiền điều kiện `reassignSubtask`, `skipSubtask` tôn trọng `paused`, recovery dùng clock/prefix inject, CLI kiểm tra `signal.aborted` sau prompt, non-TTY step mode thoát sớm, chờ lock `port: 0` tới 10 s; `clientKind` đưa vào `hello` params của protocol.
 - **SEA:** `pnpm run build:sea` → `dist/sea/orchestra-core.exe`, kiểm tra tay `version`, `--help`, `mcp --help`.
@@ -49,6 +51,8 @@ Tài liệu này nối tiếp `docs/handover-p1r.md` (dừng ở Task 24, HEAD `
 ## 3. Điểm lệch cần xử lý
 
 ### 3.1. [Cần người dùng quyết định] Phạm vi & cổng G1
+
+> **Đính chính ngày 2026-11-04:** Kết quả rà soát độc lập dựa trên DB và transcript thật cho thấy **G1 chưa đạt** (Claude làm tuần tự S1 và S2, không có vòng sửa chéo, Codex bỏ qua PermissionBroker, verify bị chặn do repo config chưa trust). Chi tiết xem `docs/handover-ms.md` §2. Nội dung bên dưới giữ lại để đối chiếu lịch sử.
 
 - `roadmap.md` §HANDOVER: phạm vi giao là **P0–P1, dừng ở cổng G1**; P2–P4 "chỉ là định hướng, chưa làm". Khi đạt G1 phải **báo cáo bằng chứng rồi chờ xác nhận** trước khi đi tiếp.
 - **Thực tế đã chạy kiểm chứng G1 với agent thật** (Claude + Codex trên `sample-repo` qua `run-g1-real.mjs`):

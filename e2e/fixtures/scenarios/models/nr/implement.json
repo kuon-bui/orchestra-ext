@@ -1,0 +1,21 @@
+{
+  "models": ["a/quality-model", "b/fast-model"],
+  "prompts": [
+    [
+      {
+        "writeFile": {
+          "path": "src/note.txt",
+          "content": "hello from nr\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Added note",
+          "changedFiles": ["src/note.txt"]
+        }
+      }
+    ]
+  ]
+}

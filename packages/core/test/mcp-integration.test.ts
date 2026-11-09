@@ -99,7 +99,7 @@ describe('MCP In-Process Integration with Real RPC Server', () => {
 
     // 1. listTools
     const toolsRes = await mcpClient.listTools();
-    expect(toolsRes.tools.length).toBe(11);
+    expect(toolsRes.tools.length).toBe(12);
 
     // 2. orchestra_create_task
     const createRes = await mcpClient.callTool({

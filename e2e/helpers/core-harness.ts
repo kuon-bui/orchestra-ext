@@ -31,6 +31,7 @@ export type CoreHarness = {
     title?: string;
     description?: string;
     budget?: TaskBudget;
+    models?: Record<string, { agent?: string; model: string }>;
     decision?: 'keep_branch' | 'merge' | 'reject';
   }): Promise<TaskDetail>;
 };
@@ -48,12 +49,17 @@ export type HarnessOptions = {
   idleTimeoutSec?: number;
   /** Override roles.implementers (default both mock-claude and mock-codex). */
   implementers?: string[];
+  /** Override entire agents configuration. */
+  agents?: Record<string, unknown> | ((home: string, caseRoot: string) => Record<string, unknown>);
+  /** Override entire roles configuration. */
+  roles?: Record<string, unknown>;
 };
 
-function mockAgent(
+export function mockAgent(
   scenarioDir: string,
   roles: string[],
   stateFile?: string,
+  extra?: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
     transport: 'acp',
@@ -65,6 +71,7 @@ function mockAgent(
     },
     roles,
     maxConcurrent: 2,
+    ...(extra ?? {}),
   };
 }
 
@@ -74,12 +81,10 @@ export function writeCoreConfig(repoPath: string, home: string, opts: HarnessOpt
   const caseRoot = path.join(SCENARIOS_ROOT, opts.scenarioCase);
   const state = (id: string) =>
     opts.statefulAgents?.includes(id) ? path.join(home, `state-${id}`) : undefined;
-  writeFileSync(
-    path.join(dir, 'orchestra.config.json'),
-    `${JSON.stringify(
-      {
-        version: 1,
-        agents: {
+  const configuredAgents =
+    typeof opts.agents === 'function'
+      ? opts.agents(home, caseRoot)
+      : (opts.agents ?? {
           'mock-claude': mockAgent(
             path.join(caseRoot, 'mock-claude'),
             ['planner', 'implementer'],
@@ -91,8 +96,14 @@ export function writeCoreConfig(repoPath: string, home: string, opts: HarnessOpt
             state('mock-codex'),
           ),
           'mock-reviewer': mockAgent(path.join(caseRoot, 'mock-reviewer'), ['reviewer']),
-        },
-        roles: {
+        });
+  writeFileSync(
+    path.join(dir, 'orchestra.config.json'),
+    `${JSON.stringify(
+      {
+        version: 1,
+        agents: configuredAgents,
+        roles: opts.roles ?? {
           planner: 'mock-claude',
           implementers: opts.implementers ?? ['mock-claude', 'mock-codex'],
           reviewers: ['mock-reviewer'],
@@ -217,6 +228,7 @@ export async function startCoreHarness(opts: HarnessOptions): Promise<CoreHarnes
           description: drive.description ?? `e2e ${opts.scenarioCase}`,
           mode: 'auto',
           budget: drive.budget,
+          models: drive.models,
         });
         await harness.client.subscribeEvents(taskId, 0);
 
@@ -242,7 +254,7 @@ export async function startCoreHarness(opts: HarnessOptions): Promise<CoreHarnes
       harness.events.push(ev);
       if (ev.type === 'run.started') {
         const agentId = String((ev.payload as { agentId?: string } | undefined)?.agentId ?? '');
-        if (agentId && !agentId.startsWith('mock-')) {
+        if (agentId && !agentId.startsWith('mock-') && agentId !== 'nr') {
           throw new Error(
             `e2e harness refuse real agent '${agentId}' (run.started); only mock-* allowed`,
           );

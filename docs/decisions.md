@@ -114,7 +114,7 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
 - (P1.11) Điều khiển task và subtask: `task.cancel` huỷ các run đang chạy và chuyển task sang `cancelled`, dọn dẹp worktree; `subtask.retry` cho phép thử lại từ `blocked` hoặc `failed` về `ready` (dọn dẹp worktree về headCommit); `subtask.reassign` đổi agent và đưa subtask blocked về `ready`; `subtask.skip` chuyển subtask sang `skipped` và kích hoạt các subtask phụ thuộc. `failed` subtask được phép chuyển sang `ready` (retry) hoặc `skipped` (skip).
 - (P1.11) `review.decide`: chỉ nhận khi task ở `awaiting_user_review`. `keep_branch` chuyển task sang `completed` và giữ nhánh tích hợp; `merge` kiểm tra repo chính sạch trước khi gộp `--no-ff` nhánh tích hợp vào `targetBranch` và chuyển sang `completed`; `request_changes` chuyển task về `running` và chạy `planner.amend` bổ sung subtask mới vào plan v2; `reject` chuyển task sang `cancelled`. Khi task kết thúc (`completed/cancelled/failed`), xoá worktree và xoá các nhánh subtask/plan trừ khi `keepBranches: true`.
 - (P1.14) Đánh giá và ghim adapter Codex & Claude qua ACP:
-  - `@zed-industries/codex-acp@0.16.0` (bin `codex-acp`) được ghim làm adapter mặc định cho `codex` trong `packages/core/package.json`: đây là standalone binary Rust nhẹ, khởi động tức thì, hoạt động ổn định trên cả Windows x64 (`codex-acp.exe`/`codex-acp.cmd`) và POSIX. Dù gói này được đánh dấu deprecated trên npm sau khi chuyển quyền quản lý ACP sang tổ chức `@agentclientprotocol`, giao thức ACP v1 của binary này hoàn toàn tương thích và không có phụ thuộc runtime nặng.
+  - `@agentclientprotocol/codex-acp@2.5.0` (bin `codex-acp`) được ghim làm adapter mặc định cho `codex` trong `packages/core/package.json`: binary Node/TS chuẩn từ tổ chức `@agentclientprotocol`, hoạt động ổn định trên cả Windows và POSIX, hoàn toàn tương thích giao thức ACP v1.
   - `@agentclientprotocol/claude-agent-acp@0.95.0` (bin `claude-agent-acp`) được ghim cho `claude`.
   - `resolveBundledBin` phân giải file thực thi trong `packages/core/node_modules/.bin` qua `which()`, tự động mở rộng theo `PATHEXT` trên Windows.
   - Health check của adapter thực hiện gửi thử `session.newSession` để phát hiện chính xác trạng thái xác thực: `authenticated: true` nếu tạo session thành công, `authenticated: false` nếu gặp lỗi `AUTH_REQUIRED`, và bảo toàn `hint` hướng dẫn cài đặt/đăng nhập của từng agent theo spec §5.
@@ -136,6 +136,15 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
   - Chat Participant `@orchestra` sử dụng cơ chế feature-detect để không ném lỗi trên môi trường không hỗ trợ VS Code Chat API; bổ sung lệnh `/watch <taskId>` stream tiến độ task cho tới khi kết thúc, chờ duyệt hoặc hết 10 phút, kèm link mở bảng.
   - Tích hợp `vscode.lm.registerMcpServerDefinitionProvider` tự động cung cấp stdio MCP server definition cho Copilot LM tools khi API này tồn tại (VS Code 1.90+).
   - Lệnh `orchestra.connectChatHosts` cung cấp hàm `previewConnectChatHosts` hiển thị preview diff và xác nhận trước khi lưu cấu hình chat, có sao lưu `.bak`.
+- (MS) Chọn model theo loại việc và tích hợp 9router-acp (`docs/superpowers/specs/2026-11-05-model-selection-9router-design.md`):
+  - Cấu hình mới và tự gợi ý opt-in: `modelTiers` và `modelByKind` chỉ bật tự gợi ý khi người dùng cấu hình tường minh `modelTiers`, bảo toàn nguyên vẹn hành vi của các agent truyền thống (`claude`, `codex`).
+  - Mẫu phân hạng mặc định: tự động ánh xạ model sang `quality`, `balanced`, `fast` theo từ khoá nhận diện phổ biến khi model không được người dùng gán tier thủ công.
+  - Tiền tố nhà cung cấp: nhận diện `cx/` (OpenAI), `cc/` (Anthropic), `ds/` (DeepSeek), `gemini/` (Google) để ưu tiên chọn reviewer khác nhà cung cấp với implementer.
+  - Quy tắc cặp reviewer: khi `requireDifferentReviewer: true`, chấp nhận reviewer cùng agent nếu khác model (hoặc khác provider), cho phép review chéo hiệu quả ngay cả khi chỉ cấu hình một agent proxy duy nhất (`9router`).
+  - `allow_always` → `allow_once`: core luôn chuyển `allow_always` thành `allow_once` và exclude `.claude/settings.local.json` khỏi worktree để ngăn claude-agent-acp ghi file cấu hình quyền vào nhánh git.
+  - Cooldown 600 s và ngân sách chuyển đổi 3: tạm dừng cặp (agent, model) trong 10 phút sau lỗi model/upstream để tránh lặp lại lỗi, và giới hạn tối đa 3 lần chuyển model mỗi lượt chạy để chặn vòng lặp vô tận.
+  - Ghi nhận sự kiện đổi model giữa phiên: bắt `config_option_update` phát `run.model_changed` bền vững để theo dõi minh bạch model thực tế được agent sử dụng.
+
 
 
 

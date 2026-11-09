@@ -1,0 +1,29 @@
+{
+  "models": ["b/fast-1", "b/fast-2"],
+  "prompts": [
+    [
+      {
+        "error": {
+          "code": -32603,
+          "message": "429 rate limit exceeded"
+        }
+      }
+    ],
+    [
+      {
+        "writeFile": {
+          "path": "src/note.txt",
+          "content": "hello after switch\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Added note after switch",
+          "changedFiles": ["src/note.txt"]
+        }
+      }
+    ]
+  ]
+}

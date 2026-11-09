@@ -1,0 +1,15 @@
+{
+  "models": ["b/pinned-dead", "b/alive"],
+  "failModels": ["b/pinned-dead"],
+  "prompts": [
+    [
+      {
+        "result": {
+          "status": "done",
+          "summary": "Should not reach here",
+          "changedFiles": []
+        }
+      }
+    ]
+  ]
+}
