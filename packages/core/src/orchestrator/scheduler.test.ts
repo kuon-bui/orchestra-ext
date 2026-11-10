@@ -777,7 +777,7 @@ describe('pickReviewer', () => {
     expect(r1).toEqual({ agentId: '9router', model: 'gemini/z', source: 'auto' });
   });
 
-  it('excludes whole agent when excluded by agentId or model null even with modelTiers', async () => {
+  it('a string exclude removes the whole agent', async () => {
     const routerAgent = {
       ...agent('9router', ['implementer', 'reviewer']),
       modelTiers: {
@@ -786,15 +786,43 @@ describe('pickReviewer', () => {
       },
     };
     const s = make(await registryWith([routerAgent]), config({}, { reviewers: ['9router'] }));
+    expect(s.pickReviewer(sub, { agentId: 'other', model: null })).toMatchObject({
+      agentId: '9router',
+    });
     const byId = s.pickReviewer(sub, { agentId: 'other', model: null }, { exclude: ['9router'] });
     expect(byId).toBeUndefined();
+  });
 
-    const byNullModel = s.pickReviewer(
+  it('a null-model pair excludes only the default pair of a tiered agent', async () => {
+    const routerAgent = {
+      ...agent('9router', ['implementer', 'reviewer']),
+      modelTiers: {
+        'cx/y': { tier: 'quality' as const, provider: 'openai' },
+        'gemini/z': { tier: 'quality' as const, provider: 'google' },
+      },
+    };
+    const s = make(await registryWith([routerAgent]), config({}, { reviewers: ['9router'] }));
+    const r = s.pickReviewer(
       sub,
       { agentId: 'other', model: null },
       { exclude: [{ agentId: '9router', model: null }] },
     );
-    expect(byNullModel).toBeUndefined();
+    expect(r).toMatchObject({ agentId: '9router', model: 'cx/y' });
+  });
+
+  it('a model pair of an agent without modelTiers falls back to its default model', async () => {
+    const rAgent = {
+      ...agent('r', ['reviewer']),
+      modelByKind: { review: 'x' },
+      model: 'y',
+    };
+    const s = make(await registryWith([rAgent]), config({}, { reviewers: ['r'] }));
+    const r = s.pickReviewer(
+      sub,
+      { agentId: 'other', model: null },
+      { exclude: [{ agentId: 'r', model: 'x' }], agentId: 'r' },
+    );
+    expect(r).toMatchObject({ agentId: 'r', model: 'y' });
   });
 });
 

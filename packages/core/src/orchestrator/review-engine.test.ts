@@ -15,6 +15,8 @@ import type {
   TaskRecord,
 } from '@orchestra/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createFakeClock } from '../../test/helpers/fake-clock.ts';
+import type { FakeClock } from '../../test/helpers/fake-clock.ts';
 import { fakeMerge } from '../../test/helpers/engine-stubs.ts';
 import { createTempRepo } from '../../test/helpers/temp-repo.ts';
 import type { TempRepo } from '../../test/helpers/temp-repo.ts';
@@ -151,6 +153,7 @@ function start(opts: {
   plan: PlanV1;
   maxReviewRounds?: number;
   requireDifferentReviewer?: boolean;
+  clock?: FakeClock;
 }): Harness {
   const implementers = opts.implementers ?? ['alpha'];
   const config: ConfigV1 = {
@@ -200,15 +203,17 @@ function start(opts: {
     diffs.push({ base, head });
     return diff(base, head, options);
   });
+  const clock = opts.clock ?? systemClock;
   const created = new Engine({
     store,
     bus,
     workspace,
+    clock,
     configService: { get: () => loaded, onChange: () => () => {} },
     broker: createPermissionBroker({
       store,
       publisher: createEventPublisher(store, bus),
-      clock: systemClock,
+      clock,
       asker: async () => 'deny',
       logger,
     }),
@@ -1039,6 +1044,59 @@ describe('a task that stops mid-review', () => {
     ]);
     expect(store.reviews.listByTask(created.id)).toHaveLength(0);
     expect(subtaskOf(created.id, 'S1').state).toBe('in_review');
+    expectSlotsBalanced(h);
+  });
+
+  it('a tiered reviewer that failed on its default model is tried again on a tier model', async () => {
+    let offset = 0;
+    const clock = {
+      now: () => Date.now() + offset,
+      setTimeout: (fn: () => void, ms?: number) => setTimeout(fn, ms),
+      clearTimeout: (id: NodeJS.Timeout) => clearTimeout(id),
+    };
+    const h = start({
+      agents: {
+        alpha: { scenario: IMPLEMENT },
+        rev: {
+          scenario: {
+            models: ['m1'],
+            prompts: [
+              [{ say: 'bad review 1' }],
+              [{ say: 'bad review 2' }],
+              [{ result: review('approve') }],
+            ],
+          },
+          stateful: true,
+          modelTiers: { m1: { tier: 'quality', provider: 'openai' } },
+        },
+      },
+      reviewers: ['rev'],
+      plan: planOf(subtask('S1')),
+      clock,
+    });
+    h.engine.selector.coolDown('rev', 'm1');
+
+    let reviewRuns = 0;
+    const bus = (h.engine as unknown as { options: { bus: { on: (type: string, fn: (e: CoreEvent) => void) => void } } })
+      .options.bus;
+    bus.on('run.ended', (e) => {
+      const run = store.runs.get(e.runId!);
+      if (run?.kind === 'review') {
+        reviewRuns++;
+        if (reviewRuns === 2) {
+          offset = 1_000_000;
+        }
+      }
+    });
+
+    const task = await runTask(h);
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    const runs = runsOf(task.id).filter((r) => r.kind === 'review');
+    expect(runs.map((r) => [r.agentId, r.modelRequested, r.state])).toEqual([
+      ['rev', undefined, 'succeeded'],
+      ['rev', undefined, 'succeeded'],
+      ['rev', 'm1', 'succeeded'],
+    ]);
     expectSlotsBalanced(h);
   });
 });

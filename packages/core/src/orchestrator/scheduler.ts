@@ -110,8 +110,9 @@ export class Scheduler {
   /**
    * The reviewer for a subtask implemented by `implementer`: the first healthy `roles.reviewers` agent
    * with the reviewer role, never the implementer pair when `requireDifferentReviewer` (default true), and
-   * preferring one of another provider. `options.exclude` lists reviewer pairs already tried; `options.agentId`
-   * limits the pick to that agent. Undefined when there is none. Reads cached health only.
+   * preferring one of another provider. `options.exclude` contains whole agent IDs (string) or specific
+   * `(agentId, model)` pairs already tried; `options.agentId` limits the pick to that agent. Undefined when
+   * there is none. Reads cached health only.
    */
   pickReviewer(
     subtask: Pick<SubtaskRecord, 'id'> & Partial<Pick<SubtaskRecord, 'taskId'>>,
@@ -129,8 +130,15 @@ export class Scheduler {
 
     const implPair =
       typeof implementer === 'string' ? { agentId: implementer, model: null } : implementer;
-    const excludePairs =
-      options.exclude?.map((e) => (typeof e === 'string' ? { agentId: e, model: null } : e)) ?? [];
+
+    const wholeAgents = new Set<string>();
+    const pairs: { agentId: string; model: string | null }[] = [];
+    if (options.exclude) {
+      for (const e of options.exclude) {
+        if (typeof e === 'string') wholeAgents.add(e);
+        else pairs.push(e);
+      }
+    }
 
     const taskPins = subtask.taskId ? this.options.taskModels?.(subtask.taskId) : undefined;
     const pinnedReviewAgent = taskPins?.review?.agent;
@@ -141,7 +149,10 @@ export class Scheduler {
         : this.candidates(config.roles?.reviewers, 'reviewer');
 
     const candidates = baseCandidates.filter(
-      (id) => registry.isHealthy(id) && (options.agentId === undefined || id === options.agentId),
+      (id) =>
+        registry.isHealthy(id) &&
+        !wholeAgents.has(id) &&
+        (options.agentId === undefined || id === options.agentId),
     );
 
     let subtaskInfo: { complexity?: Complexity; reviewRound: number } | undefined;
@@ -172,16 +183,9 @@ export class Scheduler {
       const cfg = registry.config(agentId);
       if (!cfg) continue;
 
-      const agentExcludedModels = excludePairs
+      const agentExcludedModels = pairs
         .filter((e) => e.agentId === agentId && e.model !== null)
         .map((e) => e.model as string);
-      const isWholeAgentExcluded = excludePairs.some(
-        (e) => e.agentId === agentId && (e.model === null || !cfg.modelTiers),
-      );
-
-      if (isWholeAgentExcluded) {
-        continue;
-      }
 
       const sel = selector.select({
         kind: 'review',
@@ -198,7 +202,7 @@ export class Scheduler {
       if (!sel.ok) continue;
 
       if (
-        excludePairs.some(
+        pairs.some(
           (e) =>
             e.agentId === agentId &&
             (e.model === sel.model || (e.model === null && sel.model === null)),
