@@ -88,7 +88,7 @@ Lệnh hiển thị mỗi agent cùng các model khả dụng, hạng (`tier`), 
 ```
 
 ### 4.2. Ghim model khi tạo task với `--model`
-Cờ `--model <kind>=[<agent>:]<model>` có thể lặp lại cho các loại run (`plan`, `implement`, `review`, `fix`, `integrate_fix`, `all`):
+Cờ `--model <kind>=[<agent>:]<model>` có thể lặp lại cho các loại run (`plan`, `implement`, `review`, `fix`, `integrate_fix`, `all`). Khi ghim kèm agent (`<kind>=<agent>:<model>`), agent ghim là ứng viên duy nhất cho loại việc đó và thay thế lựa chọn tự động của Scheduler cũng như `preferredAgent` trong plan (chờ nếu agent bận, `blocked` nếu không khả dụng hoặc bị loại).
 
 ```bash
 # Ghim model chất lượng cao cho plan, model nhanh cho implement

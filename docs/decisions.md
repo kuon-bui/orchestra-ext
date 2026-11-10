@@ -144,6 +144,11 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
   - `allow_always` → `allow_once`: core luôn chuyển `allow_always` thành `allow_once` và exclude `.claude/settings.local.json` khỏi worktree để ngăn claude-agent-acp ghi file cấu hình quyền vào nhánh git.
   - Cooldown 600 s và ngân sách chuyển đổi 3: tạm dừng cặp (agent, model) trong 10 phút sau lỗi model/upstream để tránh lặp lại lỗi, và giới hạn tối đa 3 lần chuyển model mỗi lượt chạy để chặn vòng lặp vô tận.
   - Ghi nhận sự kiện đổi model giữa phiên: bắt `config_option_update` phát `run.model_changed` bền vững để theo dõi minh bạch model thực tế được agent sử dụng.
+- (MS.R) Sửa review model selection (`docs/superpowers/plans/2026-11-09-model-selection-review-fixes.md`):
+  - Agent ghim là ứng viên duy nhất: áp ở `Scheduler.choose`, `pickReviewer`, `pickImplementer` và `Planner`, bỏ qua `roles` và `preferredAgent`; bận thì chờ, `unhealthy` hoặc bị loại thì `blocked` — spec §4 dòng 114 yêu cầu pin quyết định agent thay vì chỉ áp sau khi Scheduler đã chọn agent.
+  - Quy tắc `plannerAgent` và `plan` pin: planner = `pins.plan.agent ?? task.plannerAgent ?? roles.planner`; `task.create` từ chối `InvalidParams` nếu `plannerAgent` và `pins.plan.agent` khác nhau — tránh mâu thuẫn giữa hai tham số.
+  - Danh sách model khi giải quyết pin không ghi agent: chỉ xét agent có vai trò của loại việc (`ROLE_OF[kind]`); ưu tiên danh sách model đã probe từ health nếu có, chỉ dùng `modelTiers` khi chưa probe — tránh báo lỗi mơ hồ hoặc nhận model agent không còn cung cấp.
+  - Ngữ nghĩa `exclude` của `pickReviewer`: phân biệt chuỗi `agentId` (loại cả agent) và object `{ agentId, model }` (loại đúng cặp); `review-engine` chỉ loại cặp đã thử — reviewer có `modelTiers` từng chạy model mặc định lỗi vẫn được thử model khác trong tier khi hết cooldown.
 
 
 

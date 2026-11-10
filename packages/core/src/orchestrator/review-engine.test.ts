@@ -15,8 +15,6 @@ import type {
   TaskRecord,
 } from '@orchestra/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createFakeClock } from '../../test/helpers/fake-clock.ts';
-import type { FakeClock } from '../../test/helpers/fake-clock.ts';
 import { fakeMerge } from '../../test/helpers/engine-stubs.ts';
 import { createTempRepo } from '../../test/helpers/temp-repo.ts';
 import type { TempRepo } from '../../test/helpers/temp-repo.ts';
@@ -27,6 +25,7 @@ import { openStore } from '../store/index.ts';
 import type { Store } from '../store/index.ts';
 import { readTranscript } from '../store/transcript.ts';
 import { systemClock } from '../util/clock.ts';
+import type { Clock } from '../util/clock.ts';
 import { createEventBus } from '../util/event-bus.ts';
 import { createTestLogger } from '../util/log.ts';
 import type { TestLogger } from '../util/log.ts';
@@ -153,7 +152,7 @@ function start(opts: {
   plan: PlanV1;
   maxReviewRounds?: number;
   requireDifferentReviewer?: boolean;
-  clock?: FakeClock;
+  clock?: Clock;
 }): Harness {
   const implementers = opts.implementers ?? ['alpha'];
   const config: ConfigV1 = {
