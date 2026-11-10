@@ -1,5 +1,4 @@
-import type { AgentInfo, DiffEntry, PlanV1, ReviewRecord, TaskDetail } from '@orchestra/protocol';
-import { targetTier } from '../orchestrator/model-selector.ts';
+import type { AgentInfo, DiffEntry, PlanForecast, PlanV1, ReviewRecord, TaskDetail } from '@orchestra/protocol';
 
 export function formatHhMm(ts: number): string {
   const d = new Date(ts);
@@ -40,7 +39,11 @@ export function formatStatusSummary(detail: TaskDetail): string {
   return lines.join('\n');
 }
 
-export function formatPlanSummary(version: number, plan: PlanV1): string {
+export function formatPlanSummary(
+  version: number,
+  plan: PlanV1,
+  forecast?: readonly PlanForecast[],
+): string {
   const lines: string[] = [
     `Plan version ${version}:`,
     `Summary: ${plan.summary}`,
@@ -50,9 +53,17 @@ export function formatPlanSummary(version: number, plan: PlanV1): string {
   for (const s of plan.subtasks) {
     const deps = s.dependsOn && s.dependsOn.length > 0 ? ` (depends on: ${s.dependsOn.join(', ')})` : '';
     const paths = s.paths && s.paths.length > 0 ? ` [paths: ${s.paths.join(', ')}]` : '';
-    const complexity = s.complexity ?? 'medium';
-    const tier = targetTier('implement', s.complexity, false);
-    const modelStr = s.preferredModel ? `${s.preferredModel} (preferred)` : `auto (${tier})`;
+    const fc = forecast?.find((f) => f.key === s.key);
+    const complexity = fc?.complexity ?? s.complexity ?? 'medium';
+    const tier = fc ? (fc.tier ?? '—') : '—';
+    let modelStr: string;
+    if (fc?.model) {
+      modelStr = `${fc.model} (${fc.modelSource ?? 'default'})`;
+    } else if (fc?.modelSource === 'auto') {
+      modelStr = `auto (${fc.tier ?? '—'})`;
+    } else {
+      modelStr = '—';
+    }
     lines.push(`  - ${s.key}: ${s.title}${deps}${paths}`);
     lines.push(`    complexity: ${complexity} | tier: ${tier} | model: ${modelStr}`);
     if (s.acceptance && s.acceptance.length > 0) {

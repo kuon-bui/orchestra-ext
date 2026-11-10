@@ -1,9 +1,17 @@
 import type { AgentCapabilities, HealthStatus } from './agent.ts';
-import type { ModelSource, ModelTier, ReviewDecision, RunKind, RunState, SubtaskState, TaskMode, TaskState } from './states.ts';
+import type { Complexity, ModelSource, ModelTier, ReviewDecision, RunKind, RunState, SubtaskState, TaskMode, TaskState } from './states.ts';
 import type { AgentRole, ConfigV1, PlanV1, ReportV1, ReviewV1 } from './types.ts';
 
 export type ModelPin = { agent?: string; model: string };
 export type ModelPins = Partial<Record<RunKind, ModelPin>>;
+
+export type PlanForecast = {
+  key: string;
+  complexity: Complexity;
+  tier: ModelTier | null;
+  model?: string;
+  modelSource?: ModelSource;
+};
 
 /** Bumped only on breaking changes to this file. */
 export const PROTOCOL_VERSION = 1;
@@ -205,6 +213,7 @@ export type RpcMethods = {
     result: { version: number };
   };
   'plan.approve': { params: { taskId: string; version: number }; result: null };
+  'plan.forecast': { params: { taskId: string; version: number }; result: PlanForecast[] };
   'subtask.retry': { params: { subtaskId: string; agentId?: string }; result: { runId: string } };
   'subtask.reassign': { params: { subtaskId: string; agentId: string }; result: null };
   'subtask.skip': { params: { subtaskId: string; reason: string }; result: null };
@@ -246,6 +255,7 @@ const methodNames: Record<RpcMethodName, true> = {
   'task.cancel': true,
   'plan.update': true,
   'plan.approve': true,
+  'plan.forecast': true,
   'subtask.retry': true,
   'subtask.reassign': true,
   'subtask.skip': true,

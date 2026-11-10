@@ -1,4 +1,4 @@
-import type { CoreEvent, PlanV1, TaskDetail } from '@orchestra/protocol';
+import type { CoreEvent, PlanForecast, PlanV1, TaskDetail } from '@orchestra/protocol';
 import { describe, expect, it } from 'vitest';
 import {
   formatDecisionPrompt,
@@ -172,36 +172,50 @@ describe('renderPlanTable', () => {
       ],
       verify: ['node --version'],
     };
-    expect(
-      renderPlanTable(plan, {
-        agent: {
-          modelTiers: { 'cx/fast': { tier: 'fast' }, 'cx/gpt-6-luna': { tier: 'quality' } },
-        },
-      }),
-    ).toEqual([
+    const forecastWithAutoAndPlan: PlanForecast[] = [
+      { key: 'S1', complexity: 'low', tier: 'fast', modelSource: 'auto' },
+      { key: 'S2', complexity: 'high', tier: 'quality', model: 'cx/gpt-6-luna', modelSource: 'plan' },
+    ];
+    expect(renderPlanTable(plan, forecastWithAutoAndPlan)).toEqual([
       'plan: Add greeting',
       'key  title                         complexity  tier      model                deps',
       'S1   Create greeting module        low         fast      auto (fast)          -',
-      'S2   Document it                   high        quality   cx/gpt-6-luna (preferred) S1',
+      'S2   Document it                   high        quality   cx/gpt-6-luna (plan) S1',
       'verify: node --version',
     ]);
 
-    expect(
-      renderPlanTable(plan, {
-        agent: {
-          modelTiers: { 'cx/fast': { tier: 'fast' } },
-        },
-        pins: {
-          implement: { agent: '9router', model: 'ds/deepseek-v4-flash' },
-        },
-      }),
-    ).toEqual([
+    const forecastWithPins: PlanForecast[] = [
+      { key: 'S1', complexity: 'low', tier: 'fast', model: 'ds/deepseek-v4-flash', modelSource: 'task' },
+      { key: 'S2', complexity: 'high', tier: 'quality', model: 'ds/deepseek-v4-flash', modelSource: 'task' },
+    ];
+    expect(renderPlanTable(plan, forecastWithPins)).toEqual([
       'plan: Add greeting',
       'key  title                         complexity  tier      model                deps',
       'S1   Create greeting module        low         fast      ds/deepseek-v4-flash (task) -',
       'S2   Document it                   high        quality   ds/deepseek-v4-flash (task) S1',
       'verify: node --version',
     ]);
+  });
+
+  it('renders forecast model and tier columns', () => {
+    const plan: PlanV1 = {
+      summary: 'Add greeting',
+      subtasks: [
+        {
+          key: 'S1',
+          title: 'Subtask 1',
+          description: 'd',
+          paths: [],
+          acceptance: [],
+          dependsOn: [],
+        },
+      ],
+    };
+    const forecast: PlanForecast[] = [
+      { key: 'S1', complexity: 'medium', tier: 'balanced', modelSource: 'auto' },
+    ];
+    const lines = renderPlanTable(plan, forecast);
+    expect(lines.some((l) => l.includes('balanced') && l.includes('auto (balanced)'))).toBe(true);
   });
 });
 

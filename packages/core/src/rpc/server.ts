@@ -20,6 +20,7 @@ import type { AgentRegistry } from '../agents/registry.ts';
 import type { ConfigService } from '../config/watch.ts';
 import type { Engine } from '../orchestrator/engine.ts';
 import type { RawPins } from '../orchestrator/model-pins.ts';
+import { forecastPlan } from '../orchestrator/plan-forecast.ts';
 import type { Planner } from '../orchestrator/planner.ts';
 import type { RunManager } from '../orchestrator/run-manager.ts';
 import type { Scheduler } from '../orchestrator/scheduler.ts';
@@ -476,6 +477,23 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
         if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
         await taskService.approvePlan(String(params['taskId']), Number(params['version']));
         return null;
+      }
+
+      case 'plan.forecast': {
+        if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
+        const taskId = String(params['taskId']);
+        const version = Number(params['version']);
+        const detail = taskService.getTask(taskId);
+        const plan = detail.plans.find((p) => p.version === version);
+        if (!plan) throw new OrchestraError(ErrorCodes.NotFound, `plan v${version} of task ${taskId} not found`);
+        const config = configService?.get().config;
+        const listed = config?.roles?.implementers ?? registry?.ids() ?? [];
+        const implementers = listed.filter((id) => registry?.config(id)?.roles.includes('implementer'));
+        return forecastPlan(plan.body, {
+          pins: detail.task.models,
+          agents: (id) => registry?.config(id),
+          implementers,
+        });
       }
 
       case 'subtask.retry': {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { AgentInfo, TaskDetail } from '@orchestra/protocol';
+import type { AgentInfo, PlanForecast, TaskDetail } from '@orchestra/protocol';
 import type { RpcClient } from '../rpc/client.ts';
 import {
   formatAgentsSummary,
@@ -151,7 +151,11 @@ describe('formatters', () => {
         },
       ],
     };
-    const summary = formatPlanSummary(1, planWithComplexity);
+    const forecast: PlanForecast[] = [
+      { key: 'S1', complexity: 'low', tier: 'fast', modelSource: 'auto' },
+      { key: 'S2', complexity: 'high', tier: 'quality', model: 'cx/gpt-6-luna', modelSource: 'plan' },
+    ];
+    const summary = formatPlanSummary(1, planWithComplexity, forecast);
     expect(summary).toContain('Plan version 1');
     expect(summary).toContain('Add search');
     expect(summary).toContain('S1: Backend search API');
@@ -160,7 +164,7 @@ describe('formatters', () => {
     expect(summary).toContain('S2: Frontend search UI');
     expect(summary).toContain('complexity: high');
     expect(summary).toContain('tier: quality');
-    expect(summary).toContain('model: cx/gpt-6-luna (preferred)');
+    expect(summary).toContain('model: cx/gpt-6-luna (plan)');
   });
 
   it('formats agents summary with model lines and cooldown', () => {
@@ -347,6 +351,12 @@ describe('Orchestra MCP Server tools registration', () => {
         if (method === 'plan.approve') {
           return null;
         }
+        if (method === 'plan.forecast') {
+          return [
+            { key: 'S1', complexity: 'medium', tier: 'fast', model: 'ds/fast', modelSource: 'task' },
+            { key: 'S2', complexity: 'medium', tier: 'fast', model: 'ds/fast', modelSource: 'task' },
+          ];
+        }
         if (method === 'review.decide') {
           return null;
         }
@@ -403,6 +413,10 @@ describe('Orchestra MCP Server tools registration', () => {
       arguments: { taskId: 'task-123' },
     });
     expect((planRes.content as { type: string; text: string }[])[0]?.text).toContain('Plan version 1');
+    expect((planRes.content as { type: string; text: string }[])[0]?.text).toContain('model: ds/fast (task)');
+    expect(
+      (planRes.structuredContent as { forecast?: unknown[] })?.forecast,
+    ).toHaveLength(2);
 
     // 5. orchestra_submit_plan (real PlanV1 with baseVersion: 0)
     const submitRes = await client.callTool({

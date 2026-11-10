@@ -4,6 +4,7 @@ import { ErrorCodes, OrchestraError, RUN_KINDS, TASK_STATES } from '@orchestra/p
 import type {
   AgentInfo,
   DiffEntry,
+  PlanForecast,
   PlanV1,
   ReviewRecord,
   TaskState,
@@ -181,12 +182,23 @@ export async function createOrchestraMcpServer(
           };
         }
 
-        const summary = formatPlanSummary(latestPlan.version, latestPlan.body);
+        let forecast: PlanForecast[] | undefined;
+        try {
+          forecast = await client.call('plan.forecast', {
+            taskId: args.taskId,
+            version: latestPlan.version,
+          });
+        } catch {
+          // ignore error
+        }
+
+        const summary = formatPlanSummary(latestPlan.version, latestPlan.body, forecast);
         return {
           content: [{ type: 'text', text: summary }],
           structuredContent: {
             version: latestPlan.version,
             plan: latestPlan.body,
+            ...(forecast ? { forecast } : {}),
           },
         };
       } catch (err: unknown) {

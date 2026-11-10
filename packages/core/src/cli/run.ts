@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { REVIEW_DECISIONS, RUN_KINDS } from '@orchestra/protocol';
-import type { ReviewDecision, TaskMode, TaskState } from '@orchestra/protocol';
+import type { PlanForecast, ReviewDecision, TaskMode, TaskState } from '@orchestra/protocol';
 import { connectOrSpawn } from '../rpc/client.ts';
 import type { RpcClient } from '../rpc/client.ts';
 import type { RawPins } from '../orchestrator/model-pins.ts';
@@ -195,7 +195,13 @@ export async function approvePlanFlow(
     if (detail.task.state !== 'awaiting_plan_approval') return;
     const proposed = detail.plans.filter((p) => p.status === 'proposed').at(-1);
     if (!proposed) return;
-    for (const line of renderPlanTable(proposed.body, { pins: detail.task.models })) io.stdout.write(`${line}\n`);
+    let forecast: PlanForecast[] | undefined;
+    try {
+      forecast = await client.call('plan.forecast', { taskId, version: proposed.version });
+    } catch {
+      // Forecast error does not block approving plan
+    }
+    for (const line of renderPlanTable(proposed.body, forecast)) io.stdout.write(`${line}\n`);
     const answer = (
       await promptLine(
         { input: io.stdin, output: io.stdout },

@@ -1,6 +1,6 @@
 import { WebSocket } from 'ws';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentInfo, ConfigV1, CoreEvent } from '@orchestra/protocol';
+import type { AgentInfo, ConfigV1, CoreEvent, PlanForecast } from '@orchestra/protocol';
 import { PROTOCOL_VERSION, ErrorCodes } from '@orchestra/protocol';
 import type { AgentRegistry } from '../agents/registry.ts';
 import { createTempRepo } from '../../test/helpers/temp-repo.ts';
@@ -745,5 +745,68 @@ describe('RpcServer', () => {
     expect(withoutTiers?.models).toEqual([
       { id: 'cx/gpt-6-luna', provider: 'openai' },
     ]);
+  });
+
+  it('plan.forecast returns the pinned model for each subtask', async () => {
+    const bus = createEventBus();
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const taskService = new TaskService({
+      store: fx.store,
+      bus,
+      clock: systemClock,
+      workspace,
+    });
+    fx.store.tasks.update(fx.taskId, {
+      models: { implement: { agent: 'custom', model: 'pin-model' } },
+    });
+    await taskService.savePlan(
+      fx.taskId,
+      {
+        summary: 'test plan',
+        subtasks: [
+          {
+            key: 'S1',
+            title: 'Subtask 1',
+            description: 'd',
+            paths: [],
+            acceptance: [],
+            dependsOn: [],
+          },
+        ],
+      },
+      'planner',
+    );
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    const res = await callRpc<PlanForecast[]>(ws, 2, 'plan.forecast', {
+      taskId: fx.taskId,
+      version: 1,
+    });
+    expect(res).toBeInstanceOf(Array);
+    expect(res.length).toBeGreaterThanOrEqual(1);
+    for (const fc of res) {
+      expect(fc).toMatchObject({
+        model: 'pin-model',
+        modelSource: 'task',
+      });
+    }
   });
 });
