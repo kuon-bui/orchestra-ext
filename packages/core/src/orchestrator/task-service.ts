@@ -37,7 +37,7 @@ export type TaskServiceOptions = {
   /** Matches config `git.branchPrefix`. */
   branchPrefix?: string;
   /** Agents and rules that model pins are checked against; without it a task cannot be created with pins. */
-  modelPins?: () => PinContext;
+  modelPins?: () => PinContext | Promise<PinContext>;
 };
 
 export type CreateTaskInput = {
@@ -94,7 +94,7 @@ export class TaskService {
   private readonly clock: Clock;
   private readonly workspace: TaskServiceOptions['workspace'];
   private readonly branchPrefix: string;
-  private readonly modelPins?: () => PinContext;
+  private readonly modelPins?: () => PinContext | Promise<PinContext>;
   private readonly publisher: EventPublisher;
   private readonly mutex = createKeyedMutex();
 
@@ -114,7 +114,7 @@ export class TaskService {
         if (existing) return toTaskRecord(existing);
       }
       // Before any git work, so a rejected pin leaves neither a task nor a branch.
-      const models = this.resolveModels(input.models);
+      const models = await this.resolveModels(input.models);
       if (input.plannerAgent && models?.plan?.agent && models.plan.agent !== input.plannerAgent) {
         throw new OrchestraError(
           ErrorCodes.InvalidParams,
@@ -171,7 +171,7 @@ export class TaskService {
       : this.mutex.run(`create:${input.clientRequestId}`, create);
   }
 
-  private resolveModels(raw: RawPins | undefined): ModelPins | undefined {
+  private async resolveModels(raw: RawPins | undefined): Promise<ModelPins | undefined> {
     if (!raw || Object.keys(raw).length === 0) return undefined;
     if (!this.modelPins) {
       throw new OrchestraError(
@@ -179,7 +179,8 @@ export class TaskService {
         'model pins need the agent registry, which is not configured',
       );
     }
-    return resolvePins(raw, this.modelPins());
+    const ctx = await this.modelPins();
+    return resolvePins(raw, ctx);
   }
 
   transitionTask(

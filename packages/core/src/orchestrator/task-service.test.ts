@@ -16,7 +16,7 @@ import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import type { PinContext } from './model-pins.ts';
 import { TaskService } from './task-service.ts';
-import type { CreateTaskInput } from './task-service.ts';
+import type { CreateTaskInput, TaskServiceOptions } from './task-service.ts';
 
 let home: string;
 let savedHome: string | undefined;
@@ -67,7 +67,10 @@ const pinContext: PinContext = {
   requireDifferentReviewer: true,
 };
 
-function makeService(branchPrefix?: string): TaskService {
+function makeService(
+  branchPrefix?: string,
+  modelPins?: TaskServiceOptions['modelPins'],
+): TaskService {
   const bus = createEventBus();
   bus.on('*', (e) => emitted.push(e));
   // Same store, but event appends can be made to fail to prove state changes roll back with them.
@@ -81,7 +84,14 @@ function makeService(branchPrefix?: string): TaskService {
       },
     },
   };
-  return new TaskService({ store: flaky, bus, clock, workspace, branchPrefix, modelPins: () => pinContext });
+  return new TaskService({
+    store: flaky,
+    bus,
+    clock,
+    workspace,
+    branchPrefix,
+    modelPins: modelPins ?? (() => pinContext),
+  });
 }
 
 const input = (over: Partial<CreateTaskInput> = {}): CreateTaskInput => ({
@@ -272,6 +282,24 @@ describe('createTask', () => {
     );
     expect(task.plannerAgent).toBe('router');
     expect(task.models?.plan).toEqual({ agent: 'router', model: 'ds/a' });
+  });
+
+  it('awaits an async pin context before validating', async () => {
+    const asyncService = makeService(undefined, async () => {
+      await Promise.resolve();
+      return pinContext;
+    });
+    const task = await asyncService.createTask(
+      input({ models: { implement: { model: 'ds/a' } } }),
+    );
+    expect(task.models?.implement).toEqual({ agent: 'router', model: 'ds/a' });
+  });
+
+  it('does not ask for the pin context when no pins are given', async () => {
+    const provider = vi.fn();
+    const noPinService = makeService(undefined, provider);
+    await noPinService.createTask(input());
+    expect(provider).not.toHaveBeenCalled();
   });
 });
 

@@ -201,12 +201,15 @@ export class Engine {
       clock,
       workspace,
       branchPrefix: config().git?.branchPrefix,
-      modelPins: () => ({
-        agents: (id) => this.registry.config(id),
-        ids: () => this.registry.ids(),
-        models: (id) => this.registry.models(id),
-        requireDifferentReviewer: config().orchestration?.requireDifferentReviewer ?? true,
-      }),
+      modelPins: async () => {
+        await this.registry.ensureHealth();
+        return {
+          agents: (id) => this.registry.config(id),
+          ids: () => this.registry.ids(),
+          models: (id) => this.registry.models(id),
+          requireDifferentReviewer: config().orchestration?.requireDifferentReviewer ?? true,
+        };
+      },
     });
     // The publisher makes agent.health_changed durable like every other event.
     const configured = createConfiguredRegistry(configService, {

@@ -15,6 +15,7 @@ import type {
   AgentRole,
   ConfigV1,
   CoreEvent,
+  HealthStatus,
   ModelTier,
   PlanV1,
   RunKind,
@@ -38,6 +39,7 @@ import { createTestLogger } from '../util/log.ts';
 import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager, WorktreeResetError } from '../workspace/workspace-manager.ts';
 import { newId } from '../util/ids.ts';
+import type { AgentConfig } from '../agents/registry.ts';
 import { Engine } from './engine.ts';
 import type { EngineModules, Integrator, ReviewEngine } from './engine.ts';
 
@@ -143,6 +145,7 @@ function start(opts: {
   rateLimitDelaysMs?: number[];
   reviewEngine?: (modules: EngineModules) => ReviewEngine;
   integrator?: (modules: EngineModules) => Integrator;
+  probe?: (config: AgentConfig) => Promise<HealthStatus>;
 }): Harness {
   const implementers = Object.keys(opts.agents);
   const config: ConfigV1 = {
@@ -200,10 +203,10 @@ function start(opts: {
     reviewEngine: opts.reviewEngine ?? autoApprove,
     integrator: opts.integrator ?? fakeMerge,
     registryOptions: {
-      probe: async (c) => {
+      probe: opts.probe ?? (async (c) => {
         const ready = health.get(c.id) ?? true;
         return { ready, installed: true, authenticated: 'unknown', detail: ready ? 'ok' : 'down' };
-      },
+      }),
     },
     rateLimitDelaysMs: opts.rateLimitDelaysMs ?? [1, 1, 1],
     sleep: (ms, signal) => {
@@ -1200,5 +1203,28 @@ describe('model selection', () => {
       ['fix', 'gemini/balanced', 'auto'],
     ]);
     expectSlotsBalanced(h, task.id);
+  });
+
+  it('task.create with pins probes unknown agent health first', async () => {
+    const h = start({
+      agents: {
+        alpha: { scenario: IMPLEMENT },
+      },
+      plan: planOf(subtask('S1')),
+      probe: async () => ({
+        ready: true,
+        installed: true,
+        authenticated: 'unknown',
+        detail: 'ok',
+        models: ['custom/model-x'],
+      }),
+    });
+    const task = await h.engine.taskService.createTask({
+      title: 'Pin test',
+      description: 'Pin to model reported only in health',
+      mode: 'step',
+      models: { implement: { model: 'custom/model-x' } },
+    });
+    expect(task.models?.implement).toEqual({ agent: 'alpha', model: 'custom/model-x' });
   });
 });
