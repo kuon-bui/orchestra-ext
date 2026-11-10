@@ -80,7 +80,7 @@ export class Planner {
       );
     }
     const task = current.state === 'draft' ? await taskService.transitionTask(taskId, 'planning') : current;
-    const agentId = task.plannerAgent ?? this.config().roles?.planner;
+    const agentId = task.models?.plan?.agent ?? task.plannerAgent ?? this.config().roles?.planner;
     const fail = (reason: string) => taskService.transitionTask(taskId, 'failed', reason);
     if (!agentId) return fail('planning failed: no planner agent is configured');
     const agent = this.options.registry.config(agentId);
@@ -147,7 +147,7 @@ export class Planner {
       throw new OrchestraError(ErrorCodes.InvalidState, `task ${taskId} has no approved plan to amend`);
     }
 
-    const agentId = task.plannerAgent ?? this.config().roles?.planner;
+    const agentId = task.models?.plan?.agent ?? task.plannerAgent ?? this.config().roles?.planner;
     if (!agentId) throw new OrchestraError(ErrorCodes.InvalidState, 'no planner agent configured');
     const agent = this.options.registry.config(agentId);
     if (!agent || agent.untrusted) {

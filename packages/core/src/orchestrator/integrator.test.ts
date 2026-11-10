@@ -996,6 +996,40 @@ describe('verify command policy', () => {
       expect.objectContaining({ model: 'cx/quality', modelSource: 'auto' }),
     ]);
   });
+
+  it('integrate_fix runs on the pinned agent', async () => {
+    const report = (file: string) => ({ status: 'done', summary: 'done', changedFiles: [file] });
+    const write = (file: string) => ({ writeFile: { path: file, content: 'x\n', via: 'direct' } });
+    const h = start({
+      agents: {
+        alpha: {
+          scenario: {
+            prompts: [[write('src/S1.txt'), { result: report('src/S1.txt') }]],
+          },
+        },
+        beta: {
+          scenario: {
+            prompts: [[write('src/fixed.txt'), { result: report('src/fixed.txt') }]],
+          },
+        },
+      },
+      plan: planOf([subtask('S1')]),
+      verify: [check('src/S1.txt', 'src/fixed.txt')],
+    });
+    const task = await h.engine.taskService.createTask({
+      title: 'Integrate',
+      description: 'Do it',
+      mode: 'step',
+    });
+    await h.engine.settled();
+    store.tasks.update(task.id, { models: { integrate_fix: { agent: 'beta', model: 'f' } } });
+    await h.engine.taskService.approvePlan(task.id, 1);
+    await h.engine.settled();
+
+    const fix = runsOf(task.id).find((r) => r.kind === 'integrate_fix');
+    expect(fix?.agentId).toBe('beta');
+  });
+
   describe('switching the model of an integrate_fix run', () => {
     const report = (file: string) => ({ status: 'done', summary: 'done', changedFiles: [file] });
     const write = (file: string) => ({ writeFile: { path: file, content: 'x\n', via: 'direct' } });

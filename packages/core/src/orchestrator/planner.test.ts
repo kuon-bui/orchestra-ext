@@ -290,6 +290,27 @@ describe('Planner', () => {
     expect(service.getTask(task.id).plans[0]?.authorAgent).toBe('mock');
   });
 
+  it('plans on the pinned plan agent instead of roles.planner', async () => {
+    const ok = JSON.parse(readFileSync(scenarioPath('plan-ok'), 'utf8')) as { prompts: unknown[] };
+    const { planner, start } = harness(
+      { models: ['p'], prompts: ok.prompts },
+      withPlanner('claude'),
+      new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 }),
+    );
+    const task = await newTask();
+    store.tasks.update(task.id, { models: { plan: { agent: 'mock', model: 'p' } } });
+
+    expect((await planner.plan(task.id)).state).toBe('awaiting_plan_approval');
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: 'mock', model: 'p', modelSource: 'task' }),
+    );
+    expect(runs(task.id)[0]).toMatchObject({
+      agentId: 'mock',
+      modelRequested: 'p',
+      modelSource: 'task',
+    });
+  });
+
   it('fails without running anything when the planner agent is not configured', async () => {
     const { planner, start } = harness('plan-ok', withPlanner('ghost'));
     const task = await newTask();

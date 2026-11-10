@@ -324,7 +324,8 @@ class DefaultIntegrator implements Integrator {
     round: number,
   ): Promise<boolean> {
     const { taskService, scheduler, registry, acquireSlot, logger } = this.modules;
-    const agentId = scheduler.pickImplementer();
+    const detail = taskService.getTask(taskId);
+    const agentId = scheduler.pickImplementer({ agentId: detail.task.models?.integrate_fix?.agent });
     if (agentId === undefined) {
       await this.finish(taskId, { verifyFailed: true }, 'verify_failed: no implementer for integrate_fix', {
         command: failure.command,

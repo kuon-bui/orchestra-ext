@@ -311,4 +311,48 @@ describe('e2e/core/models', () => {
     const stat = h.repo.git(['show', '--stat', subtask.headCommit ?? subtask.branch!]);
     expect(stat).not.toContain('.claude');
   });
+
+  it('6 a pinned agent overrides the plan preferredAgent', async () => {
+    const caseRoot = path.join(SCENARIOS_ROOT, 'models');
+    h = await startCoreHarness({
+      scenarioCase: 'models',
+      agents: {
+        'mock-claude': mockAgent(path.join(caseRoot, 'override-preferred'), ['planner', 'implementer']),
+        'mock-codex': mockAgent(path.join(caseRoot, 'mock-codex'), ['implementer']),
+        'mock-reviewer': mockAgent(path.join(caseRoot, 'mock-reviewer'), ['reviewer']),
+      },
+      roles: {
+        planner: 'mock-claude',
+        implementers: ['mock-claude', 'mock-codex'],
+        reviewers: ['mock-reviewer'],
+      },
+      verify: ['node --test'],
+    });
+
+    const result = await runCliCommand(
+      [
+        'run',
+        'Add note',
+        '--repo',
+        h.repo.path,
+        '--mode',
+        'auto',
+        '--yes',
+        '--model',
+        'implement=mock-codex:b/fast-model',
+      ],
+      h.home,
+    );
+    expect(result.code, `stderr=${result.stderr}\nstdout=${result.stdout}`).toBe(0);
+
+    const taskList = await h.client.call('task.list', {});
+    expect(taskList.items.length).toBeGreaterThanOrEqual(1);
+    const taskId = taskList.items[0]!.id;
+    const detail = await h.client.call('task.get', { taskId });
+
+    expect(detail.task.state).toBe('completed');
+    const implementRun = detail.runs.find((r) => r.kind === 'implement')!;
+    expect(implementRun.agentId).toBe('mock-codex');
+    expect(implementRun.modelSource).toBe('task');
+  });
 });
