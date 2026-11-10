@@ -16,7 +16,7 @@ import { newId } from '../util/ids.ts';
 import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { ModelSelector } from './model-selector.ts';
-import { Scheduler, providerOf } from './scheduler.ts';
+import { NO_AGENT_REASON, Scheduler, providerOf } from './scheduler.ts';
 import type { SchedulerOptions, StartSubtask } from './scheduler.ts';
 import { TaskService } from './task-service.ts';
 
@@ -80,6 +80,7 @@ function world(
     start?: (subtaskId: string, agentId: string) => Promise<void>;
     excludedAgents?: SchedulerOptions['excludedAgents'];
     engagedSubtasks?: SchedulerOptions['engagedSubtasks'];
+    taskModels?: SchedulerOptions['taskModels'];
   } = {},
 ): World {
   const agents = opts.agents ?? [
@@ -118,6 +119,7 @@ function world(
     selector: new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 }),
     excludedAgents: opts.excludedAgents,
     engagedSubtasks: opts.engagedSubtasks,
+    taskModels: opts.taskModels,
   });
   return { registry, scheduler, health, probes, started, startSubtask };
 }
@@ -856,6 +858,133 @@ describe('engaged subtasks', () => {
     engaged.delete(task.sub('S1'));
     await w.scheduler.tick(task.id);
     expect(startedKeys(w)).toEqual(['S1', 'S2', 'S3']);
+  });
+});
+
+describe('task pins', () => {
+  it('starts implement on the pinned agent even when the plan prefers another', async () => {
+    const task = await runningTask({
+      summary: 's',
+      subtasks: [spec('S1', [], { preferredAgent: 'claude' })],
+    });
+    const w = world({
+      taskModels: () => ({ implement: { agent: 'codex', model: 'm' } }),
+    });
+    await w.scheduler.tick(task.id);
+    expect(w.started).toEqual([{ subtaskId: task.sub('S1'), agentId: 'codex' }]);
+  });
+
+  it('waits while the pinned implementer is busy instead of using another agent', async () => {
+    const w = world({
+      agents: [
+        agent('claude', ['implementer', 'reviewer'], 2),
+        agent('codex', ['implementer', 'reviewer'], 1),
+      ],
+      taskModels: () => ({ implement: { agent: 'codex', model: 'm' } }),
+    });
+    w.registry.acquire('codex');
+    const task = await runningTask(roots('S1'));
+    await w.scheduler.tick(task.id);
+    expect(w.started).toEqual([]);
+    expect(task.state('S1')).toBe('ready');
+  });
+
+  it('blocks when the pinned implementer is unhealthy', async () => {
+    const w = world({
+      taskModels: () => ({ implement: { agent: 'codex', model: 'm' } }),
+    });
+    w.health.set('codex', false);
+    await w.registry.ensureHealth();
+    const task = await runningTask(roots('S1'));
+    await w.scheduler.tick(task.id);
+    expect(task.state('S1')).toBe('blocked');
+    const blocked = emitted.filter(
+      (e) => e.type === 'subtask.state_changed' && (e.payload as { to: string }).to === 'blocked',
+    );
+    expect(blocked.at(-1)?.payload).toMatchObject({ from: 'ready', to: 'blocked', reason: NO_AGENT_REASON });
+    expect(w.scheduler.implementerAvailability(task.id, task.sub('S1'))).toBe('block');
+  });
+
+  it('blocks when the pinned implementer was excluded by a reassign', async () => {
+    const task = await runningTask(roots('S1'));
+    const w = world({
+      taskModels: () => ({ implement: { agent: 'codex', model: 'm' } }),
+      excludedAgents: () => ['codex'],
+    });
+    await w.scheduler.tick(task.id);
+    expect(task.state('S1')).toBe('blocked');
+  });
+
+  it('pickReviewer takes only the pinned review agent', async () => {
+    const registry = new AgentRegistry([
+      agent('rev-a', ['reviewer']),
+      agent('rev-b', ['reviewer']),
+    ], {
+      probe: async (c) => ({ ready: c.id !== 'rev-unhealthy', installed: true, authenticated: 'unknown' }),
+    });
+    await registry.ensureHealth();
+    const s = new Scheduler({
+      taskService: service,
+      registry,
+      config: config({}, { reviewers: ['rev-a', 'rev-b'] }),
+      startSubtask: async () => {},
+      selector: new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 }),
+      taskModels: () => ({ review: { agent: 'rev-b', model: 'x' } }),
+    });
+    const sub = { id: 'S', taskId: 'T' };
+    expect(s.pickReviewer(sub, 'impl')).toEqual({ agentId: 'rev-b', model: 'x', source: 'task' });
+
+    // b unhealthy -> undefined
+    const regWithUnhealthy = new AgentRegistry([
+      agent('rev-a', ['reviewer']),
+      agent('rev-b', ['reviewer']),
+    ], {
+      probe: async (c) => ({ ready: c.id !== 'rev-b', installed: true, authenticated: 'unknown' }),
+    });
+    await regWithUnhealthy.ensureHealth();
+    const sUnhealthy = new Scheduler({
+      taskService: service,
+      registry: regWithUnhealthy,
+      config: config({}, { reviewers: ['rev-a', 'rev-b'] }),
+      startSubtask: async () => {},
+      selector: new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 }),
+      taskModels: () => ({ review: { agent: 'rev-b', model: 'x' } }),
+    });
+    expect(sUnhealthy.pickReviewer(sub, 'impl')).toBeUndefined();
+  });
+
+  it('pickImplementer honours agentId', async () => {
+    const healthyReg = new AgentRegistry([
+      agent('claude', ['implementer'], 1),
+      agent('codex', ['implementer'], 1),
+    ], {
+      probe: async () => ({ ready: true, installed: true, authenticated: 'unknown' }),
+    });
+    await healthyReg.ensureHealth();
+    const sHealthy = new Scheduler({
+      taskService: service,
+      registry: healthyReg,
+      config: config({}, { implementers: ['claude'] }),
+      startSubtask: async () => {},
+      selector: new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 }),
+    });
+    expect(sHealthy.pickImplementer({ agentId: 'codex' })).toBe('codex');
+
+    const unhealthyReg = new AgentRegistry([
+      agent('claude', ['implementer'], 1),
+      agent('codex', ['implementer'], 1),
+    ], {
+      probe: async (c) => ({ ready: c.id !== 'codex', installed: true, authenticated: 'unknown' }),
+    });
+    await unhealthyReg.ensureHealth();
+    const sUnhealthy = new Scheduler({
+      taskService: service,
+      registry: unhealthyReg,
+      config: config({}, { implementers: ['claude'] }),
+      startSubtask: async () => {},
+      selector: new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 }),
+    });
+    expect(sUnhealthy.pickImplementer({ agentId: 'codex' })).toBeUndefined();
   });
 });
 

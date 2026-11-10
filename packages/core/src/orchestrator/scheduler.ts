@@ -132,11 +132,18 @@ export class Scheduler {
     const excludePairs =
       options.exclude?.map((e) => (typeof e === 'string' ? { agentId: e, model: null } : e)) ?? [];
 
-    const candidates = this.candidates(config.roles?.reviewers, 'reviewer').filter(
+    const taskPins = subtask.taskId ? this.options.taskModels?.(subtask.taskId) : undefined;
+    const pinnedReviewAgent = taskPins?.review?.agent;
+
+    const baseCandidates =
+      pinnedReviewAgent !== undefined
+        ? (registry.config(pinnedReviewAgent)?.roles.includes('reviewer') ? [pinnedReviewAgent] : [])
+        : this.candidates(config.roles?.reviewers, 'reviewer');
+
+    const candidates = baseCandidates.filter(
       (id) => registry.isHealthy(id) && (options.agentId === undefined || id === options.agentId),
     );
 
-    const taskPins = subtask.taskId ? this.options.taskModels?.(subtask.taskId) : undefined;
     let subtaskInfo: { complexity?: Complexity; reviewRound: number } | undefined;
     if (subtask.taskId) {
       try {
@@ -222,8 +229,16 @@ export class Scheduler {
    * agent with the fewest active runs, ties in configured order (one with a free slot first). Undefined when
    * none is healthy. Reads cached health only.
    */
-  pickImplementer(options: { exclude?: readonly string[] } = {}): string | undefined {
+  pickImplementer(
+    options: { exclude?: readonly string[]; agentId?: string } = {},
+  ): string | undefined {
     const { registry } = this.options;
+    if (options.agentId !== undefined) {
+      if (!registry.isHealthy(options.agentId) || options.exclude?.includes(options.agentId)) {
+        return undefined;
+      }
+      return options.agentId;
+    }
     const healthy = this.candidates(this.config().roles?.implementers, 'implementer').filter(
       (id) => registry.isHealthy(id) && !options.exclude?.includes(id),
     );
@@ -345,6 +360,16 @@ export class Scheduler {
     const free = (id: string) => registry.activeRuns(id) < (registry.config(id)?.maxConcurrent ?? 0);
     const excluded = new Set(this.options.excludedAgents?.(subtask.id) ?? []);
     const allowed = (id: string) => !excluded.has(id);
+
+    const pinnedAgent = this.options.taskModels?.(detail.task.id)?.implement?.agent;
+    if (pinnedAgent !== undefined) {
+      if (!allowed(pinnedAgent)) return { kind: 'block' };
+      const health = state(pinnedAgent);
+      if (health === 'unknown') return { kind: 'wait' };
+      if (health !== 'healthy') return { kind: 'block' };
+      return free(pinnedAgent) ? { kind: 'start', agentId: pinnedAgent } : { kind: 'wait' };
+    }
+
     const listed = this.candidates(config.roles?.implementers, 'implementer').filter(allowed);
     const preferredCandidates =
       preferred === undefined ? [] : this.candidates([preferred], 'implementer').filter(allowed);
