@@ -256,7 +256,7 @@ export class RunManager {
     const now = this.clock.now();
     const subtask = input.subtaskId ? this.store.subtasks.get(input.subtaskId) : undefined;
     const prevRun = input.fallbackFrom ? this.store.runs.get(input.fallbackFrom) : undefined;
-    const oldModel = prevRun?.model ?? prevRun?.modelRequested;
+    const oldModel = prevRun ? (prevRun.model ?? prevRun.modelRequested ?? null) : undefined;
     this.publisher.transact((append) => {
       this.store.runs.update(runId, { state: 'starting', startedAt: now });
       append({
@@ -273,7 +273,7 @@ export class RunManager {
           model: input.model ?? null,
           modelSource: input.modelSource,
           ...(input.fallbackFrom ? { fallbackFrom: input.fallbackFrom } : {}),
-          ...(oldModel ? { oldModel } : {}),
+          ...(oldModel !== undefined ? { oldModel } : {}),
           ...(input.ignoredPreferredModel ? { ignoredPreferredModel: input.ignoredPreferredModel } : {}),
         },
       });

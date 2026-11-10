@@ -179,6 +179,20 @@ describe('RunManager with the mock agent', () => {
     });
   });
 
+  it('run.started carries oldModel null when the previous run used the agent default', async () => {
+    const adapter = mockAdapter({ prompts: [[{ say: 'first' }], [{ say: 'second' }]] }, scratch.path);
+    const m = manager(adapter);
+    const run1 = m.start(input(adapter, {}));
+    await run1.done;
+
+    const run2 = m.start(input(adapter, { fallbackFrom: run1.runId, model: 'm2', modelSource: 'auto' }));
+    await run2.done;
+
+    const started = stored().filter((e) => e.type === 'run.started');
+    const secondStart = started.find((e) => e.runId === run2.runId);
+    expect(secondStart?.payload).toHaveProperty('oldModel', null);
+  });
+
   it("ModelSelectionError ends the run failed with error.kind 'model'", async () => {
     const adapter = mockAdapter(
       { models: ['a/x', 'b/y'], fuzzyModels: { 'b/y': 'b/y-2' }, prompts: [[{ say: 'ok' }]] },

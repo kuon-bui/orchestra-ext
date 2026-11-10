@@ -72,10 +72,42 @@ describe('renderCoreEvent', () => {
           agentId: '9router',
           model: 'ds/deepseek-v4-flash',
           modelSource: 'auto',
-          fallbackFrom: 'cx/gpt-6-luna',
+          fallbackFrom: '01ABC',
+          oldModel: 'cx/gpt-6-luna',
         }),
       ),
     ).toBe('run implement S1 · 9router · ds/deepseek-v4-flash (auto) · switched from cx/gpt-6-luna');
+  });
+
+  it('renders run.started with oldModel null as switched from default', () => {
+    expect(
+      renderCoreEvent(
+        event('run.started', {
+          kind: 'implement',
+          key: 'S1',
+          agentId: '9router',
+          model: 'ds/deepseek-v4-flash',
+          modelSource: 'auto',
+          fallbackFrom: '01ABC',
+          oldModel: null,
+        }),
+      ),
+    ).toBe('run implement S1 · 9router · ds/deepseek-v4-flash (auto) · switched from default');
+  });
+
+  it('renders run.started with only fallbackFrom as switched model', () => {
+    expect(
+      renderCoreEvent(
+        event('run.started', {
+          kind: 'implement',
+          key: 'S1',
+          agentId: '9router',
+          model: 'ds/deepseek-v4-flash',
+          modelSource: 'auto',
+          fallbackFrom: '01ABC',
+        }),
+      ),
+    ).toBe('run implement S1 · 9router · ds/deepseek-v4-flash (auto) · switched model');
   });
 
   it('renders run.model_changed', () => {

@@ -60,9 +60,9 @@ export async function createOrchestraMcpServer(
         scope: z.array(z.string()).optional().describe('Thư mục được phép sửa'),
         plannerAgent: z.string().optional().describe('Tên agent lập kế hoạch (tuỳ chọn)'),
         models: z
-          .record(
+          .partialRecord(
             z.enum([...RUN_KINDS, 'all']),
-            z.object({ agent: z.string().optional(), model: z.string() }).optional(),
+            z.object({ agent: z.string().optional(), model: z.string() }),
           )
           .optional()
           .describe('Ghim model theo loại run (plan, implement, review, fix, integrate_fix, all)'),

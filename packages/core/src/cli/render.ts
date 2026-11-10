@@ -76,8 +76,13 @@ export function renderCoreEvent(event: CoreEvent): string | undefined {
       const agent = String(payload.agentId);
       const model = payload.model ? String(payload.model) : 'default';
       const source = payload.modelSource ? String(payload.modelSource) : 'default';
-      const oldModel = (payload.oldModel as string | undefined) ?? (payload.fallbackFrom as string | undefined);
-      const fallback = oldModel ? ` · switched from ${oldModel}` : '';
+      let fallback = '';
+      if ('oldModel' in payload) {
+        const old = payload.oldModel ? String(payload.oldModel) : 'default';
+        fallback = ` · switched from ${old}`;
+      } else if (payload.fallbackFrom) {
+        fallback = ' · switched model';
+      }
       return `run ${kind}${keyPart} · ${agent} · ${model} (${source})${fallback}`;
     }
     case 'run.model_changed': {

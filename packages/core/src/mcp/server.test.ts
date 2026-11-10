@@ -292,6 +292,13 @@ describe('Orchestra MCP Server tools registration', () => {
     expect(decisionEnum).toEqual(['keep_branch', 'request_changes', 'reject']);
     expect(decisionEnum).not.toContain('merge');
 
+    // orchestra_create_task models schema has no required kinds
+    const createTool = toolMap.get('orchestra_create_task')!;
+    const modelsSchema = (createTool.inputSchema as { properties?: { models?: { required?: unknown[] } } })
+      .properties?.models;
+    expect(modelsSchema).toBeDefined();
+    expect(modelsSchema?.required).toBeUndefined();
+
     await client.close();
     await server.close();
   });

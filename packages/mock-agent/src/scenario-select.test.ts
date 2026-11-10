@@ -87,4 +87,14 @@ describe('resolveScenarioFile', () => {
     const scenarios = setup({ 'other.json': empty }, '---\nkind: plan\ntaskId: T1\nround: 0\n---\n');
     expect(() => resolveScenarioFile(scenarios, dir)).toThrow(/no scenario/i);
   });
+
+  it('falls back to default files only when ORCHESTRA_TASK.md is missing', () => {
+    const scenarios = setup({ 'plan.json': empty });
+    expect(resolveScenarioFile(scenarios, dir)).toBe(path.join(scenarios, 'plan.json'));
+  });
+
+  it('throws ScenarioError when ORCHESTRA_TASK.md exists but has invalid front-matter', () => {
+    const scenarios = setup({ 'plan.json': empty }, 'broken task file without front-matter');
+    expect(() => resolveScenarioFile(scenarios, dir)).toThrow(/front-matter/i);
+  });
 });
