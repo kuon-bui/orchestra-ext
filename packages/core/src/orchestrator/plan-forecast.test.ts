@@ -1,9 +1,15 @@
 import type { PlanV1 } from '@orchestra/protocol';
 import { describe, expect, it } from 'vitest';
 import type { AgentConfig } from '../agents/registry.ts';
+import { systemClock } from '../util/clock.ts';
+import { ModelSelector } from './model-selector.ts';
 import { forecastPlan } from './plan-forecast.ts';
+import type { ForecastContext } from './plan-forecast.ts';
 
-const subtask = (key: string, over: Partial<PlanV1['subtasks'][number]> = {}): PlanV1['subtasks'][number] => ({
+const subtask = (
+  key: string,
+  over: Partial<PlanV1['subtasks'][number]> = {},
+): PlanV1['subtasks'][number] => ({
   key,
   title: `Title ${key}`,
   description: `Do ${key}`,
@@ -27,27 +33,36 @@ const agent = (id: string, over: Partial<AgentConfig> = {}): AgentConfig => ({
   ...over,
 });
 
+const ctxOf = (
+  list: AgentConfig[],
+  over: Partial<ForecastContext> & { selector?: ModelSelector } = {},
+): ForecastContext => {
+  const map = new Map(list.map((a) => [a.id, a]));
+  const selector = over.selector ?? new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 });
+  return {
+    pins: over.pins,
+    agents: over.agents ?? ((id) => map.get(id)),
+    implementers: over.implementers ?? list.filter((a) => a.roles.includes('implementer')).map((a) => a.id),
+    models: over.models ?? (() => undefined),
+    select: over.select ?? ((input) => selector.select(input)),
+  };
+};
+
 describe('forecastPlan', () => {
   it('a task pin wins and is labelled task', () => {
-    const agents = new Map<string, AgentConfig>([
-      [
-        'claude',
-        agent('claude', {
-          modelTiers: { 'ds/fast': { tier: 'fast' }, 'gemini/quality': { tier: 'quality' } },
-        }),
-      ],
-    ]);
-    const plan = planOf(subtask('S1', { preferredAgent: 'claude', preferredModel: 'ds/fast' }));
-    const fc = forecastPlan(plan, {
-      pins: { implement: { agent: 'claude', model: 'pin-m' } },
-      agents: (id) => agents.get(id),
-      implementers: ['claude'],
+    const claude = agent('claude', {
+      modelTiers: { 'ds/fast': { tier: 'fast' }, 'gemini/quality': { tier: 'quality' } },
     });
+    const plan = planOf(subtask('S1', { preferredAgent: 'claude', preferredModel: 'ds/fast' }));
+    const fc = forecastPlan(
+      plan,
+      ctxOf([claude], { pins: { implement: { agent: 'claude', model: 'pin-m' } } }),
+    );
     expect(fc).toEqual([
       {
         key: 'S1',
         complexity: 'medium',
-        tier: 'balanced',
+        tier: null,
         model: 'pin-m',
         modelSource: 'task',
       },
@@ -55,14 +70,9 @@ describe('forecastPlan', () => {
   });
 
   it('modelByKind shows as config for an agent without modelTiers, tier null', () => {
-    const agents = new Map<string, AgentConfig>([
-      ['codex', agent('codex', { modelByKind: { implement: 'cfg-m' } })],
-    ]);
+    const codex = agent('codex', { modelByKind: { implement: 'cfg-m' } });
     const plan = planOf(subtask('S1', { preferredAgent: 'codex' }));
-    const fc = forecastPlan(plan, {
-      agents: (id) => agents.get(id),
-      implementers: ['codex'],
-    });
+    const fc = forecastPlan(plan, ctxOf([codex]));
     expect(fc).toEqual([
       {
         key: 'S1',
@@ -75,19 +85,11 @@ describe('forecastPlan', () => {
   });
 
   it('a tiered agent without a set model shows auto with the tier from complexity', () => {
-    const agents = new Map<string, AgentConfig>([
-      [
-        'claude',
-        agent('claude', {
-          modelTiers: { 'm-q': { tier: 'quality' } },
-        }),
-      ],
-    ]);
-    const plan = planOf(subtask('S1', { complexity: 'high', preferredAgent: 'claude' }));
-    const fc = forecastPlan(plan, {
-      agents: (id) => agents.get(id),
-      implementers: ['claude'],
+    const claude = agent('claude', {
+      modelTiers: { 'm-q': { tier: 'quality' } },
     });
+    const plan = planOf(subtask('S1', { complexity: 'high', preferredAgent: 'claude' }));
+    const fc = forecastPlan(plan, ctxOf([claude]));
     expect(fc).toEqual([
       {
         key: 'S1',
@@ -99,32 +101,23 @@ describe('forecastPlan', () => {
   });
 
   it('preferredModel is ignored for an agent without modelTiers', () => {
-    const agents = new Map<string, AgentConfig>([
-      ['codex', agent('codex')],
-    ]);
+    const codex = agent('codex');
     const plan = planOf(subtask('S1', { preferredAgent: 'codex', preferredModel: 'pref-m' }));
-    const fc = forecastPlan(plan, {
-      agents: (id) => agents.get(id),
-      implementers: ['codex'],
-    });
+    const fc = forecastPlan(plan, ctxOf([codex]));
     expect(fc).toEqual([
       {
         key: 'S1',
         complexity: 'medium',
         tier: null,
+        modelSource: 'default',
       },
     ]);
   });
 
   it('an agent with only model shows it as default', () => {
-    const agents = new Map<string, AgentConfig>([
-      ['codex', agent('codex', { model: 'def-m' })],
-    ]);
+    const codex = agent('codex', { model: 'def-m' });
     const plan = planOf(subtask('S1', { preferredAgent: 'codex' }));
-    const fc = forecastPlan(plan, {
-      agents: (id) => agents.get(id),
-      implementers: ['codex'],
-    });
+    const fc = forecastPlan(plan, ctxOf([codex]));
     expect(fc).toEqual([
       {
         key: 'S1',
@@ -137,20 +130,132 @@ describe('forecastPlan', () => {
   });
 
   it('missing complexity counts as medium', () => {
-    const agents = new Map<string, AgentConfig>([
-      [
-        'claude',
-        agent('claude', {
-          modelTiers: { 'm-b': { tier: 'balanced' } },
-        }),
-      ],
-    ]);
-    const plan = planOf(subtask('S1'));
-    const fc = forecastPlan(plan, {
-      agents: (id) => agents.get(id),
-      implementers: ['claude'],
+    const claude = agent('claude', {
+      modelTiers: { 'm-b': { tier: 'balanced' } },
     });
+    const plan = planOf(subtask('S1'));
+    const fc = forecastPlan(plan, ctxOf([claude]));
     expect(fc[0]?.complexity).toBe('medium');
     expect(fc[0]?.tier).toBe('balanced');
+  });
+
+  it('modelTiers {} counts as auto, like the selector', () => {
+    const router = agent('9router', { modelTiers: {} });
+    const ctx = ctxOf([router], { models: () => ['cc/claude-sonnet-4'] });
+    expect(forecastPlan(planOf(subtask('S1', { complexity: 'low' })), ctx)).toEqual([
+      {
+        key: 'S1',
+        complexity: 'low',
+        tier: 'fast',
+        modelSource: 'auto',
+      },
+    ]);
+    expect(
+      forecastPlan(planOf(subtask('S1', { complexity: 'low', preferredModel: 'cc/claude-sonnet-4' })), ctx),
+    ).toEqual([
+      {
+        key: 'S1',
+        complexity: 'low',
+        tier: 'balanced',
+        model: 'cc/claude-sonnet-4',
+        modelSource: 'plan',
+      },
+    ]);
+  });
+
+  it('a preferredModel the agent does not report falls to the next level', () => {
+    const router = agent('9router', {
+      modelTiers: { a: { tier: 'fast' } },
+      modelByKind: { implement: 'a' },
+    });
+    const plan = planOf(subtask('S1', { preferredModel: 'x' }));
+    const fc = forecastPlan(plan, ctxOf([router], { models: () => ['a'] }));
+    expect(fc).toEqual([
+      {
+        key: 'S1',
+        complexity: 'medium',
+        tier: 'fast',
+        model: 'a',
+        modelSource: 'config',
+      },
+    ]);
+  });
+
+  it('a cooling modelByKind model is not forecast', () => {
+    const router = agent('9router', {
+      modelTiers: { a: { tier: 'fast' } },
+      modelByKind: { implement: 'a' },
+    });
+    const selector = new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 });
+    selector.coolDown('9router', 'a');
+    const fc = forecastPlan(planOf(subtask('S1')), ctxOf([router], { models: () => ['a'], selector }));
+    expect(fc).toEqual([
+      {
+        key: 'S1',
+        complexity: 'medium',
+        tier: null,
+        modelSource: 'default',
+      },
+    ]);
+  });
+
+  it('tier follows the pinned model, not the complexity', () => {
+    const router = agent('9router', { modelTiers: {} });
+    const fc = forecastPlan(
+      planOf(subtask('S1', { complexity: 'low' })),
+      ctxOf([router], { pins: { implement: { agent: '9router', model: 'cx/claude-opus' } } }),
+    );
+    expect(fc).toEqual([
+      {
+        key: 'S1',
+        complexity: 'low',
+        tier: 'quality',
+        model: 'cx/claude-opus',
+        modelSource: 'task',
+      },
+    ]);
+  });
+
+  it('a preferredAgent without the implementer role is ignored', () => {
+    const rev = agent('rev', { roles: ['reviewer'], model: 'r-model' });
+    const claude = agent('claude', { model: 'c-model' });
+    const fc = forecastPlan(planOf(subtask('S1', { preferredAgent: 'rev' })), ctxOf([rev, claude]));
+    expect(fc).toEqual([
+      {
+        key: 'S1',
+        complexity: 'medium',
+        tier: null,
+        model: 'c-model',
+        modelSource: 'default',
+      },
+    ]);
+  });
+
+  it('preferredModel goes to the implementer whose modelTiers declare it', () => {
+    const claude = agent('claude');
+    const router = agent('9router', { modelTiers: { 'ds/x': { tier: 'fast' } } });
+    const fc = forecastPlan(planOf(subtask('S1', { preferredModel: 'ds/x' })), ctxOf([claude, router]));
+    expect(fc).toEqual([
+      {
+        key: 'S1',
+        complexity: 'medium',
+        tier: 'fast',
+        model: 'ds/x',
+        modelSource: 'plan',
+      },
+    ]);
+  });
+
+  it('several implementers and no hint give only complexity and tier', () => {
+    const claude = agent('claude');
+    const router = agent('9router', { modelTiers: { a: { tier: 'fast' } } });
+    const fc = forecastPlan(planOf(subtask('S1', { complexity: 'high' })), ctxOf([claude, router]));
+    expect(fc).toEqual([
+      {
+        key: 'S1',
+        complexity: 'high',
+        tier: 'quality',
+      },
+    ]);
   });
 });

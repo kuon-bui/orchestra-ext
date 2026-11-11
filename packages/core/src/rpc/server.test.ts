@@ -11,6 +11,8 @@ import { createEventPublisher } from '../store/event-publisher.ts';
 import { createEventBus } from '../util/event-bus.ts';
 import { createTestLogger } from '../util/log.ts';
 import { systemClock } from '../util/clock.ts';
+import type { Engine } from '../orchestrator/engine.ts';
+import { ModelSelector } from '../orchestrator/model-selector.ts';
 import { TaskService } from '../orchestrator/task-service.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { repoDataDir } from '../util/paths.ts';
@@ -808,5 +810,87 @@ describe('RpcServer', () => {
         modelSource: 'task',
       });
     }
+  });
+
+  it('plan.forecast uses the engine selector cooldowns', async () => {
+    const bus = createEventBus();
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const taskService = new TaskService({
+      store: fx.store,
+      bus,
+      clock: systemClock,
+      workspace,
+    });
+    const mockRegistry = {
+      ids: () => ['router'],
+      config: (id: string) =>
+        id === 'router'
+          ? {
+              id: 'router',
+              transport: 'acp' as const,
+              command: 'agent',
+              roles: ['implementer' as const],
+              maxConcurrent: 1,
+              modelTiers: { a: { tier: 'fast' as const } },
+              modelByKind: { implement: 'a' },
+            }
+          : undefined,
+      models: (id: string) => (id === 'router' ? ['a'] : undefined),
+    } as unknown as AgentRegistry;
+    const selector = new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 });
+    selector.coolDown('router', 'a');
+
+    await taskService.savePlan(
+      fx.taskId,
+      {
+        summary: 'test plan',
+        subtasks: [
+          {
+            key: 'S1',
+            title: 'Subtask 1',
+            description: 'd',
+            paths: [],
+            acceptance: [],
+            dependsOn: [],
+            preferredModel: 'x',
+          },
+        ],
+      },
+      'planner',
+    );
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      registry: mockRegistry,
+      engine: { selector } as unknown as Engine,
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    const res = await callRpc<PlanForecast[]>(ws, 2, 'plan.forecast', {
+      taskId: fx.taskId,
+      version: 1,
+    });
+    expect(res).toEqual([
+      {
+        key: 'S1',
+        complexity: 'medium',
+        tier: null,
+        modelSource: 'default',
+      },
+    ]);
   });
 });

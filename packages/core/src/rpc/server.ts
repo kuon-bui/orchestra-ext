@@ -20,6 +20,7 @@ import type { AgentRegistry } from '../agents/registry.ts';
 import type { ConfigService } from '../config/watch.ts';
 import type { Engine } from '../orchestrator/engine.ts';
 import type { RawPins } from '../orchestrator/model-pins.ts';
+import { ModelSelector } from '../orchestrator/model-selector.ts';
 import { forecastPlan } from '../orchestrator/plan-forecast.ts';
 import type { Planner } from '../orchestrator/planner.ts';
 import type { RunManager } from '../orchestrator/run-manager.ts';
@@ -28,6 +29,7 @@ import type { TaskService } from '../orchestrator/task-service.ts';
 import type { PermissionBroker } from '../policy/permission-broker.ts';
 import type { Store } from '../store/index.ts';
 import { readTranscript } from '../store/transcript.ts';
+import { systemClock } from '../util/clock.ts';
 import type { EventBus, EventListener } from '../util/event-bus.ts';
 import { newId } from '../util/ids.ts';
 import type { Logger } from '../util/log.ts';
@@ -101,6 +103,7 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
     onIdleShutdown,
   } = options;
 
+  const fallbackSelector = new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 });
   const connections = new Set<ClientConnection>();
   let hasEverConnected = false;
   let idleTimer: NodeJS.Timeout | undefined;
@@ -488,11 +491,16 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
         if (!plan) throw new OrchestraError(ErrorCodes.NotFound, `plan v${version} of task ${taskId} not found`);
         const config = configService?.get().config;
         const listed = config?.roles?.implementers ?? registry?.ids() ?? [];
-        const implementers = listed.filter((id) => registry?.config(id)?.roles.includes('implementer'));
+        const implementers = [...new Set(listed)].filter((id) =>
+          registry?.config(id)?.roles.includes('implementer'),
+        );
+        const selector = engine?.selector ?? fallbackSelector;
         return forecastPlan(plan.body, {
           pins: detail.task.models,
           agents: (id) => registry?.config(id),
           implementers,
+          models: (id) => registry?.models(id),
+          select: (input) => selector.select(input),
         });
       }
 
