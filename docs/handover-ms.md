@@ -16,7 +16,7 @@ Tài liệu này nối tiếp `docs/handover-p2.md` (HEAD `32504fb`). Nội dung
 
 > **Cập nhật 2026-11-11:** đã xong MS.1–MS.11, `11fbd75`, MS.R1–MS.R8 (`9ee896d`) và MS.R9–MS.R12, làm ngay trên `main`. Các gạch đầu dòng về kiểm chứng ở dưới mô tả lúc bàn giao gốc (HEAD `32504fb`); kết quả kiểm chứng mới nhất ở §5.
 
-- **HEAD:** `MS.R12` (HEAD trước MS.R12 là `2d05276`), nhánh `main`. Lúc bàn giao HEAD là `32504fb`.
+- **HEAD:** `58970c1` (code MS.R12; tài liệu cập nhật ở commit sau), nhánh `main`. Lúc bàn giao HEAD là `32504fb`.
 - **Working tree, chưa commit** vì người dùng chưa yêu cầu commit:
   - `docs/superpowers/specs/2026-11-05-model-selection-9router-design.md`: thiết kế, đã duyệt.
   - `docs/superpowers/plans/2026-11-05-model-selection-9router.md`: kế hoạch MS.1–MS.11.
@@ -257,7 +257,7 @@ Trạng thái MS (người làm cập nhật sau mỗi task):
 | MS.R9 | ✅ xong (so cặp reviewer chuẩn hoá `null` thành `cfg.model`) | `6a56c58` |
 | MS.R10 | ✅ xong (`plannerAgent` chọn agent cho pin `plan` thiếu agent) | `25f74d5` |
 | MS.R11 | ✅ xong (`forecastPlan` chọn agent và model qua `ModelSelector`) | `2d05276` |
-| MS.R12 | ✅ xong (`forecastCells` dùng chung CLI/MCP, báo lỗi dự báo, cập nhật handover) | `MS.R12` (sau `2d05276`) |
+| MS.R12 | ✅ xong (`forecastCells` dùng chung CLI/MCP, báo lỗi dự báo, cập nhật handover) | `58970c1` |
 
 ### Review lại `d74cafb..11fbd75` (2026-11-09): đã sửa toàn bộ qua MS.R1–MS.R7
 
@@ -302,7 +302,7 @@ Phạm vi là các bản sửa `MS.R1`–`MS.R8`. Các phát hiện đã sửa q
    - `resolvePins` nhận `options.plannerAgent`, gán cho pin `plan` thiếu agent trước khi kiểm role và danh sách model mà không qua `soleOffer`.
 3. **[Đã sửa - MS.R11 `2d05276`] Dự báo plan lệch với `Scheduler.choose` và `ModelSelector` lúc chạy.** (`plan-forecast.ts`, `rpc/server.ts`)
    - `forecastPlan` chọn agent theo luật `Scheduler.choose` (không xét health/chỗ trống) và chọn model qua `ModelSelector.select` với danh sách model từ `registry` và cooldown của `engine.selector`.
-4. **[Đã sửa - MS.R12] Định dạng ô dự báo trùng lặp CLI/MCP (thiếu nhánh `modelSource: 'default'`) và nuốt lỗi `plan.forecast`.** (`plan-forecast.ts`, `cli/render.ts`, `cli/run.ts`, `mcp/formatters.ts`, `mcp/server.ts`)
+4. **[Đã sửa - MS.R12 `58970c1`] Định dạng ô dự báo trùng lặp CLI/MCP (thiếu nhánh `modelSource: 'default'`) và nuốt lỗi `plan.forecast`.** (`plan-forecast.ts`, `cli/render.ts`, `cli/run.ts`, `mcp/formatters.ts`, `mcp/server.ts`)
    - Tách `forecastCells` dùng chung cho `renderPlanTable` và `formatPlanSummary`; CLI ghi `orchestra run: plan forecast unavailable: <message>` ra stderr và vẫn hỏi duyệt plan; MCP nối `Model forecast unavailable: <message>` vào cuối text `orchestra_get_plan` và bỏ `forecast` khỏi `structuredContent`.
 
 Việc còn mở (ngoài phạm vi plan `MS.R9`–`MS.R12`):

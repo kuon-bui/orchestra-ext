@@ -157,10 +157,10 @@ pnpm vitest run <đường dẫn test>
 
 | Giai đoạn | Trạng thái | Commit / ghi chú |
 |---|---|---|
-| A: MS.R9 | chưa làm | |
-| A: MS.R10 | chưa làm | |
-| A: MS.R11 | chưa làm | |
-| A: MS.R12 | chưa làm | |
+| A: MS.R9 | ✅ xong | `6a56c58` |
+| A: MS.R10 | ✅ xong | `25f74d5` |
+| A: MS.R11 | ✅ xong | `2d05276` |
+| A: MS.R12 | ✅ xong | `58970c1` |
 | B: spec | chưa làm | |
 | B: plan và code | chưa làm | |
 | C | chưa làm | |
