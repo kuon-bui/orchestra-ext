@@ -34,7 +34,7 @@ Hai lần chạy với agent thật, dữ liệu còn trên máy dev:
 | Lần chạy | Script | Task ID | Thư mục dữ liệu |
 |---|---|---|---|
 | CLI | `scripts/run-g1-real.mjs` | `01M6J6Q274Z2WRSPRRSH6XY1NC` (multiply) | `~/.orchestra/repos/dfa9812dfbc49c23` |
-| MCP | `scripts/test-g1-mcp.mjs` | `01M6J772QTGYFKNHSPEYP7HZP6` (divide) | `~/.orchestra/repos/1a683cfaa6601689` |
+| MCP | `scripts/test-g1-mcp.mjs` | `01M6J772QTGYFKNHSPEYP7HZP6` (divide) | `~/.orchestra/archive/g1-mcp-2026-11-04-1a683cfaa6601689` (chuyển khỏi `repos/` ngày 2026-11-11) |
 
 Sample repo của cả hai lần đã bị script xoá. Chỉ còn DB, transcript và log.
 
@@ -77,7 +77,7 @@ Sample repo của cả hai lần đã bị script xoá. Chỉ còn DB, transcrip
 6. **Tài liệu lệch với code:**
    - `docs/decisions.md:117` vẫn ghi `@zed-industries/codex-acp@0.16.0`, trong khi `packages/core/package.json` là `@agentclientprotocol/codex-acp@2.5.0`.
    - `handover-p2.md` §3.1 vẫn có tiêu đề "[Cần người dùng quyết định]" nhưng nội dung lại ghi đã xong.
-7. **Dữ liệu còn sót:** task MCP `01M6J772…` vẫn ở `running`, worktree còn trong `~/.orchestra/repos/1a683cfaa6601689/worktrees/`. Cần dọn bằng `orchestra cancel` hoặc xoá thư mục dữ liệu đó, sau khi hỏi người dùng.
+7. **[Đã dọn 2026-11-11] Dữ liệu còn sót:** task MCP `01M6J772…` kẹt ở `running`. Sample repo đã bị xoá nên `orchestra cancel` không chạy được. Theo yêu cầu của người dùng, cả thư mục dữ liệu (DB, transcript, log, worktree mồ côi) được chuyển nguyên sang `~/.orchestra/archive/g1-mcp-2026-11-04-1a683cfaa6601689` để giữ làm bằng chứng cho §2. Không xoá gì.
 
 ### 2.3. Cách làm lại G1 (đề xuất, chưa làm)
 
@@ -219,15 +219,17 @@ Ghi chú cho người làm Orchestra:
 
 ## 5. Việc tiếp theo
 
-1. **Hỏi người dùng:**
-   - Có commit spec, plan và handover này không?
-   - Chọn cách thực thi plan MS nào? Đề xuất subagent-driven (§7), vì các task phụ thuộc interface chặt và đụng vào quyền, scheduler, engine.
-2. **Hỏi người dùng thứ tự ưu tiên** giữa:
-   - (a) sửa lỗ hổng quyền của Codex (§2.2.1) và làm lại G1 (§2.3);
-   - (b) triển khai MS.1–MS.11.
+**Lộ trình chốt ngày 2026-11-11** (người dùng đã trả lời; spec và các plan MS đã commit):
 
-   Đề xuất làm (a) trước, hoặc ít nhất làm (a) trước mọi lần chạy agent thật. MS không đụng tới P2 nên không vi phạm quy tắc tạm dừng P2.
-3. Việc nhỏ có thể gộp vào task gần nhất:
+| Giai đoạn | Nội dung | Cần người dùng cho phép? |
+|---|---|---|
+| A | MS.R9–R12 theo `docs/superpowers/plans/2026-11-10-model-selection-review-fixes-2.md` (đã sửa sau review ngày 2026-11-11), subagent-driven | Không |
+| B | Chặn Codex bỏ qua PermissionBroker (§2.2.1); lệnh `npm test 2>&1` bị hỏi quyền (§2.2.4); **và** lỗi `implement-flow` chạy lại đúng model mặc định đã lỗi khi selector trả `null` (người dùng chọn sửa trong B). Cần spec và plan riêng | Không |
+| C | Viết lại script G1 theo §2.3 | Không |
+| D | Chạy thật: G1 qua CLI, lặp lại qua Claude Code + orchestra-mcp, và chạy thử chung với 9router (§6). Bên 9router-acp đã xong cả 3 task (`7c92c78`, `c538379`, `a0dec31`) | **Có** (hạn mức Codex, 9router) |
+| E | Người dùng xác nhận G1, sau đó mới mở lại P2 | Có |
+
+1. Việc nhỏ có thể gộp vào task gần nhất:
    - Sửa lint `.vscode-test` (đã nằm trong MS.11).
    - Cập nhật phiên bản codex-acp trong `decisions.md`.
    - Đính chính `handover-p2.md` §3.1.
