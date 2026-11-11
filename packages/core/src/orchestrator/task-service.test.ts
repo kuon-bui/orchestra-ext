@@ -284,6 +284,28 @@ describe('createTask', () => {
     expect(task.models?.plan).toEqual({ agent: 'router', model: 'ds/a' });
   });
 
+  it('a model-only plan pin resolves to plannerAgent', async () => {
+    const twoPlanners: PinContext = {
+      agents: (id) =>
+        id === 'router' || id === 'claude'
+          ? {
+              id,
+              transport: 'acp',
+              command: id,
+              roles: ['planner', 'implementer', 'reviewer'],
+              maxConcurrent: 1,
+            }
+          : undefined,
+      ids: () => ['router', 'claude'],
+      models: () => ['ds/a', 'cx/b'],
+      requireDifferentReviewer: true,
+    };
+    const svc = makeService(undefined, () => twoPlanners);
+    const task = await svc.createTask(input({ plannerAgent: 'router', models: { plan: { model: 'ds/a' } } }));
+    expect(task.plannerAgent).toBe('router');
+    expect(task.models?.plan).toEqual({ agent: 'router', model: 'ds/a' });
+  });
+
   it('awaits an async pin context before validating', async () => {
     const asyncService = makeService(undefined, async () => {
       await Promise.resolve();

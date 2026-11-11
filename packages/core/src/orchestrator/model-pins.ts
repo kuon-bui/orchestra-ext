@@ -41,7 +41,11 @@ const offers = (ctx: PinContext, id: string, model: string): boolean => {
  * Validates the pins given at task creation (spec §4) and returns them with every agent resolved, ready to
  * store. Throws `InvalidParams` rather than skipping a pin, so a typo never turns into a silent default.
  */
-export function resolvePins(raw: RawPins, ctx: PinContext): ModelPins {
+export function resolvePins(
+  raw: RawPins,
+  ctx: PinContext,
+  options: { plannerAgent?: string } = {},
+): ModelPins {
   checkShape(raw);
   const pins: ModelPins = {};
   for (const kind of RUN_KINDS) {
@@ -52,7 +56,7 @@ export function resolvePins(raw: RawPins, ctx: PinContext): ModelPins {
     const pin = explicit ?? (kind === 'review' ? undefined : raw.all);
     if (!pin) continue;
     // A fix runs on the agent that implemented the subtask, so only its model is kept (also from `all`).
-    pins[kind] = kind === 'fix' ? resolveFix(pin.model, ctx) : resolveAgentPin(kind, pin, ctx);
+    pins[kind] = kind === 'fix' ? resolveFix(pin.model, ctx) : resolveAgentPin(kind, pin, ctx, options);
   }
   const { implement, review } = pins;
   if (
@@ -89,9 +93,15 @@ function checkShape(raw: unknown): void {
   }
 }
 
-function resolveAgentPin(kind: RunKind, pin: RawPin, ctx: PinContext): ModelPin {
+function resolveAgentPin(
+  kind: RunKind,
+  pin: RawPin,
+  ctx: PinContext,
+  options: { plannerAgent?: string },
+): ModelPin {
   const { model } = pin;
-  const agent = pin.agent ?? soleOffer(kind, model, ctx);
+  const chosen = pin.agent ?? (kind === 'plan' ? options.plannerAgent : undefined);
+  const agent = chosen ?? soleOffer(kind, model, ctx);
   const config = ctx.agents(agent);
   if (!config) throw invalid(`unknown agent "${agent}"`, { kind, agent });
   const role = ROLE_OF[kind];
@@ -99,7 +109,7 @@ function resolveAgentPin(kind: RunKind, pin: RawPin, ctx: PinContext): ModelPin 
     throw invalid(`agent "${agent}" lacks the ${role} role for ${kind}`, { kind, agent, role });
   }
   const list = knownList(ctx, agent);
-  if (pin.agent !== undefined && list && !list.includes(model)) {
+  if (chosen !== undefined && list && !list.includes(model)) {
     throw invalid(`model "${model}" is not offered by ${agent}`, { kind, agent, model });
   }
   return { agent, model };

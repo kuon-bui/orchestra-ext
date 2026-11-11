@@ -34,9 +34,9 @@ function context(agents: Record<string, AgentSpec>, requireDifferentReviewer = t
   };
 }
 
-function failure(raw: RawPins, ctx: PinContext): OrchestraError {
+function failure(raw: RawPins, ctx: PinContext, options?: { plannerAgent?: string }): OrchestraError {
   try {
-    resolvePins(raw, ctx);
+    resolvePins(raw, ctx, options);
   } catch (err) {
     expect(err).toBeInstanceOf(OrchestraError);
     return err as OrchestraError;
@@ -210,6 +210,52 @@ describe('resolvePins', () => {
 
     it('does not let all supply the review pin', () => {
       expect(resolvePins({ all: { model: 'ds/a' } }, ctx(true)).review).toBeUndefined();
+    });
+  });
+
+  describe('plannerAgent', () => {
+    it('a plan pin without an agent takes plannerAgent even when several planners offer the model', () => {
+      const ctx = context({ claude: { models: ['sonnet'] }, router: { models: ['sonnet'] } });
+      expect(resolvePins({ plan: { model: 'sonnet' } }, ctx, { plannerAgent: 'claude' })).toEqual({
+        plan: { agent: 'claude', model: 'sonnet' },
+      });
+    });
+
+    it('lets an all pin inherit plannerAgent for plan when other kinds resolve unambiguously', () => {
+      const ctx = context({
+        claude: { roles: ['planner'], models: ['sonnet'] },
+        router: { roles: ['planner', 'implementer'], models: ['sonnet'] },
+      });
+      expect(resolvePins({ all: { model: 'sonnet' } }, ctx, { plannerAgent: 'claude' })).toEqual({
+        plan: { agent: 'claude', model: 'sonnet' },
+        implement: { agent: 'router', model: 'sonnet' },
+        fix: { model: 'sonnet' },
+        integrate_fix: { agent: 'router', model: 'sonnet' },
+      });
+    });
+
+    it('plannerAgent does not help other kinds of an all pin', () => {
+      const ctx = context({ claude: { models: ['sonnet'] }, router: { models: ['sonnet'] } });
+      const err = failure({ all: { model: 'sonnet' } }, ctx, { plannerAgent: 'claude' });
+      expect(err.code).toBe(ErrorCodes.InvalidParams);
+      expect(err.message).toContain('model "sonnet" is offered by claude, router');
+      expect(err.data).toMatchObject({ kind: 'implement', model: 'sonnet' });
+    });
+
+    it('a plannerAgent that does not offer the plan model is rejected', () => {
+      const ctx = context({ claude: { models: ['opus'] }, router: { models: ['sonnet'] } });
+      const err = failure({ plan: { model: 'sonnet' } }, ctx, { plannerAgent: 'claude' });
+      expect(err.code).toBe(ErrorCodes.InvalidParams);
+      expect(err.message).toBe('model "sonnet" is not offered by claude');
+      expect(err.data).toMatchObject({ kind: 'plan', agent: 'claude', model: 'sonnet' });
+    });
+
+    it('a plannerAgent without the planner role is rejected', () => {
+      const ctx = context({ worker: { roles: ['implementer'], models: ['sonnet'] } });
+      const err = failure({ plan: { model: 'sonnet' } }, ctx, { plannerAgent: 'worker' });
+      expect(err.code).toBe(ErrorCodes.InvalidParams);
+      expect(err.message).toBe('agent "worker" lacks the planner role for plan');
+      expect(err.data).toMatchObject({ kind: 'plan', agent: 'worker', role: 'planner' });
     });
   });
 

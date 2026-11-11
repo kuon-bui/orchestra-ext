@@ -114,7 +114,7 @@ export class TaskService {
         if (existing) return toTaskRecord(existing);
       }
       // Before any git work, so a rejected pin leaves neither a task nor a branch.
-      const models = await this.resolveModels(input.models);
+      const models = await this.resolveModels(input.models, input.plannerAgent);
       if (input.plannerAgent && models?.plan?.agent && models.plan.agent !== input.plannerAgent) {
         throw new OrchestraError(
           ErrorCodes.InvalidParams,
@@ -171,7 +171,10 @@ export class TaskService {
       : this.mutex.run(`create:${input.clientRequestId}`, create);
   }
 
-  private async resolveModels(raw: RawPins | undefined): Promise<ModelPins | undefined> {
+  private async resolveModels(
+    raw: RawPins | undefined,
+    plannerAgent?: string,
+  ): Promise<ModelPins | undefined> {
     if (!raw || Object.keys(raw).length === 0) return undefined;
     if (!this.modelPins) {
       throw new OrchestraError(
@@ -180,7 +183,7 @@ export class TaskService {
       );
     }
     const ctx = await this.modelPins();
-    return resolvePins(raw, ctx);
+    return resolvePins(raw, ctx, { plannerAgent });
   }
 
   transitionTask(
