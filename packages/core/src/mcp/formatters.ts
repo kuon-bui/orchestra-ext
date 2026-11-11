@@ -1,4 +1,5 @@
 import type { AgentInfo, DiffEntry, PlanForecast, PlanV1, ReviewRecord, TaskDetail } from '@orchestra/protocol';
+import { forecastCells } from '../orchestrator/plan-forecast.ts';
 
 export function formatHhMm(ts: number): string {
   const d = new Date(ts);
@@ -43,6 +44,7 @@ export function formatPlanSummary(
   version: number,
   plan: PlanV1,
   forecast?: readonly PlanForecast[],
+  forecastError?: string,
 ): string {
   const lines: string[] = [
     `Plan version ${version}:`,
@@ -53,22 +55,16 @@ export function formatPlanSummary(
   for (const s of plan.subtasks) {
     const deps = s.dependsOn && s.dependsOn.length > 0 ? ` (depends on: ${s.dependsOn.join(', ')})` : '';
     const paths = s.paths && s.paths.length > 0 ? ` [paths: ${s.paths.join(', ')}]` : '';
-    const fc = forecast?.find((f) => f.key === s.key);
-    const complexity = fc?.complexity ?? s.complexity ?? 'medium';
-    const tier = fc ? (fc.tier ?? '—') : '—';
-    let modelStr: string;
-    if (fc?.model) {
-      modelStr = `${fc.model} (${fc.modelSource ?? 'default'})`;
-    } else if (fc?.modelSource === 'auto') {
-      modelStr = `auto (${fc.tier ?? '—'})`;
-    } else {
-      modelStr = '—';
-    }
+    const cells = forecastCells(s, forecast);
     lines.push(`  - ${s.key}: ${s.title}${deps}${paths}`);
-    lines.push(`    complexity: ${complexity} | tier: ${tier} | model: ${modelStr}`);
+    lines.push(`    complexity: ${cells.complexity} | tier: ${cells.tier} | model: ${cells.model}`);
     if (s.acceptance && s.acceptance.length > 0) {
       lines.push(`    Acceptance: ${s.acceptance.join('; ')}`);
     }
+  }
+
+  if (forecastError !== undefined) {
+    lines.push(`Model forecast unavailable: ${forecastError}`);
   }
 
   return lines.join('\n');

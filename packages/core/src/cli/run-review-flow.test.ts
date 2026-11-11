@@ -284,6 +284,63 @@ describe('runRun review flow', () => {
     expect(client.getCalls().some((c) => c.method === 'plan.approve')).toBe(false);
   });
 
+  it('prints a plan forecast error to stderr and still asks for approval', async () => {
+    const client = {
+      async call(method: string) {
+        if (method === 'task.get') {
+          return {
+            task: { id: 'task-1', state: 'awaiting_plan_approval' },
+            plans: [
+              {
+                id: 'plan-1',
+                taskId: 'task-1',
+                version: 1,
+                authorAgent: 'claude',
+                status: 'proposed',
+                createdAt: 0,
+                body: {
+                  summary: 'Plan summary',
+                  subtasks: [
+                    {
+                      key: 'S1',
+                      title: 'Do S1',
+                      description: 'Desc',
+                      paths: ['src/a.ts'],
+                      acceptance: ['ok'],
+                      dependsOn: [],
+                    },
+                  ],
+                },
+              },
+            ],
+            subtasks: [],
+            reviews: [],
+          };
+        }
+        if (method === 'plan.forecast') {
+          throw new Error('boom');
+        }
+        return {};
+      },
+    } as unknown as Parameters<typeof approvePlanFlow>[0];
+
+    const io = makeIo();
+    (io.stdin as { isTTY?: boolean }).isTTY = true;
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    io.stdout.on('data', (d) => stdoutChunks.push(String(d)));
+    io.stderr.on('data', (d) => stderrChunks.push(String(d)));
+
+    const flowPromise = approvePlanFlow(client, 'task-1', io, false, 'step');
+
+    await vi.waitFor(() => expect(stdoutChunks.join('')).toContain('approve plan?'));
+    (io.stdin as PassThrough).write('n\n');
+    await flowPromise;
+
+    expect(stderrChunks.join('')).toContain('orchestra run: plan forecast unavailable: boom');
+    expect(stdoutChunks.join('')).toContain('approve plan?');
+  });
+
   it('decideReviewFlow exits immediately without deciding when aborted', async () => {
     const client = mockClient({ createState: 'awaiting_user_review' });
     const io = makeIo();

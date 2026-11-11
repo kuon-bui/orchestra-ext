@@ -183,16 +183,17 @@ export async function createOrchestraMcpServer(
         }
 
         let forecast: PlanForecast[] | undefined;
+        let forecastError: string | undefined;
         try {
           forecast = await client.call('plan.forecast', {
             taskId: args.taskId,
             version: latestPlan.version,
           });
-        } catch {
-          // ignore error
+        } catch (err) {
+          forecastError = err instanceof Error ? err.message : String(err);
         }
 
-        const summary = formatPlanSummary(latestPlan.version, latestPlan.body, forecast);
+        const summary = formatPlanSummary(latestPlan.version, latestPlan.body, forecast, forecastError);
         return {
           content: [{ type: 'text', text: summary }],
           structuredContent: {

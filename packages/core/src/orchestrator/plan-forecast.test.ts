@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { AgentConfig } from '../agents/registry.ts';
 import { systemClock } from '../util/clock.ts';
 import { ModelSelector } from './model-selector.ts';
-import { forecastPlan } from './plan-forecast.ts';
+import { forecastCells, forecastPlan } from './plan-forecast.ts';
 import type { ForecastContext } from './plan-forecast.ts';
 
 const subtask = (
@@ -257,5 +257,44 @@ describe('forecastPlan', () => {
         tier: 'quality',
       },
     ]);
+  });
+});
+
+describe('forecastCells', () => {
+  it('formats explicit model with modelSource', () => {
+    expect(
+      forecastCells(subtask('S1', { complexity: 'high' }), [
+        { key: 'S1', complexity: 'high', tier: null, model: 'a', modelSource: 'config' },
+      ]),
+    ).toEqual({ complexity: 'high', tier: '—', model: 'a (config)' });
+  });
+
+  it('formats auto source with tier', () => {
+    expect(
+      forecastCells(subtask('S1', { complexity: 'low' }), [
+        { key: 'S1', complexity: 'low', tier: 'fast', modelSource: 'auto' },
+      ]),
+    ).toEqual({ complexity: 'low', tier: 'fast', model: 'auto (fast)' });
+  });
+
+  it('formats default source as default with em-dash tier', () => {
+    expect(
+      forecastCells(subtask('S1'), [
+        { key: 'S1', complexity: 'medium', tier: null, modelSource: 'default' },
+      ]),
+    ).toEqual({ complexity: 'medium', tier: '—', model: 'default' });
+  });
+
+  it('falls back to subtask complexity and em-dashes when forecast is missing', () => {
+    expect(forecastCells(subtask('S1'), undefined)).toEqual({
+      complexity: 'medium',
+      tier: '—',
+      model: '—',
+    });
+    expect(forecastCells(subtask('S1', { complexity: 'high' }), [])).toEqual({
+      complexity: 'high',
+      tier: '—',
+      model: '—',
+    });
   });
 });

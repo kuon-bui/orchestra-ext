@@ -167,6 +167,17 @@ describe('formatters', () => {
     expect(summary).toContain('model: cx/gpt-6-luna (plan)');
   });
 
+  it('formats plan summary default modelSource and forecast error', () => {
+    const plan = sampleDetail.plans[0]!.body;
+    const forecast: PlanForecast[] = [
+      { key: 'S1', complexity: 'medium', tier: null, modelSource: 'default' },
+    ];
+    const summary = formatPlanSummary(1, plan, forecast, 'boom');
+    expect(summary).toContain('    complexity: medium | tier: — | model: default');
+    expect(summary).toContain('    complexity: medium | tier: — | model: —');
+    expect(summary.split('\n').at(-1)).toBe('Model forecast unavailable: boom');
+  });
+
   it('formats agents summary with model lines and cooldown', () => {
     const agents: AgentInfo[] = [
       {
@@ -580,6 +591,38 @@ describe('Orchestra MCP Server tools registration', () => {
     expect(listAgentsRes.isError).toBeFalsy();
     expect((listAgentsRes.content as { type: string; text: string }[])[0]?.text).toContain('mock-agent');
     expect((listAgentsRes.content as { type: string; text: string }[])[0]?.text).toContain('ds/fast');
+
+    await client.close();
+    await server.close();
+  });
+
+  it('get_plan reports a forecast error', async () => {
+    const mockClient = {
+      call: async (method: string) => {
+        if (method === 'task.get') return sampleDetail;
+        if (method === 'plan.forecast') throw new Error('boom');
+        return {};
+      },
+      subscribe: async () => 'sub-1',
+      close: async () => {},
+    } as unknown as RpcClient;
+
+    const server = await createOrchestraMcpServer({ repoPath: process.cwd(), client: mockClient });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'test-mcp-client', version: '1.0.0' }, { capabilities: {} });
+    await client.connect(clientTransport);
+
+    const planRes = await client.callTool({
+      name: 'orchestra_get_plan',
+      arguments: { taskId: 'task-123' },
+    });
+
+    expect(planRes.isError).toBeFalsy();
+    const text = (planRes.content as { type: string; text: string }[])[0]?.text ?? '';
+    expect(text.split('\n').at(-1)).toBe('Model forecast unavailable: boom');
+    expect((planRes.structuredContent as Record<string, unknown>)?.forecast).toBeUndefined();
 
     await client.close();
     await server.close();

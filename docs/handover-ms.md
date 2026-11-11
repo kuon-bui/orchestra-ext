@@ -14,9 +14,9 @@ Tài liệu này nối tiếp `docs/handover-p2.md` (HEAD `32504fb`). Nội dung
 
 ## 1. Trạng thái hiện tại
 
-> **Cập nhật 2026-11-09:** đã commit đủ MS.1–MS.11 và một commit sửa sau review (`11fbd75`), làm theo cách subagent-driven ngay trên `main`. Lượt review lại ngày 2026-11-09 còn **10 phát hiện chưa sửa**, xem §5. Các gạch đầu dòng về kiểm chứng ở dưới mô tả lúc bàn giao (HEAD `32504fb`).
+> **Cập nhật 2026-11-11:** đã xong MS.1–MS.11, `11fbd75`, MS.R1–MS.R8 (`9ee896d`) và MS.R9–MS.R12, làm ngay trên `main`. Các gạch đầu dòng về kiểm chứng ở dưới mô tả lúc bàn giao gốc (HEAD `32504fb`); kết quả kiểm chứng mới nhất ở §5.
 
-- **HEAD:** `11fbd75`, nhánh `main`. Lúc bàn giao HEAD là `32504fb`.
+- **HEAD:** `MS.R12` (HEAD trước MS.R12 là `2d05276`), nhánh `main`. Lúc bàn giao HEAD là `32504fb`.
 - **Working tree, chưa commit** vì người dùng chưa yêu cầu commit:
   - `docs/superpowers/specs/2026-11-05-model-selection-9router-design.md`: thiết kế, đã duyệt.
   - `docs/superpowers/plans/2026-11-05-model-selection-9router.md`: kế hoạch MS.1–MS.11.
@@ -253,6 +253,11 @@ Trạng thái MS (người làm cập nhật sau mỗi task):
 | MS.11 | ✅ xong | `617820c` |
 | Review fix | ✅ xong (1 vòng sửa sau review toàn nhánh) | `11fbd75` |
 | MS.R1–R7 | ✅ xong (sửa 10 phát hiện review theo plan review-fixes) | `36c0341`..`6a60392` |
+| MS.R8 | ✅ xong (cập nhật handover, decisions, usage-9router) | `9ee896d` |
+| MS.R9 | ✅ xong (so cặp reviewer chuẩn hoá `null` thành `cfg.model`) | `6a56c58` |
+| MS.R10 | ✅ xong (`plannerAgent` chọn agent cho pin `plan` thiếu agent) | `25f74d5` |
+| MS.R11 | ✅ xong (`forecastPlan` chọn agent và model qua `ModelSelector`) | `2d05276` |
+| MS.R12 | ✅ xong (`forecastCells` dùng chung CLI/MCP, báo lỗi dự báo, cập nhật handover) | `MS.R12` (sau `2d05276`) |
 
 ### Review lại `d74cafb..11fbd75` (2026-11-09): đã sửa toàn bộ qua MS.R1–MS.R7
 
@@ -283,10 +288,27 @@ Phạm vi là MS.9, MS.10, MS.11 và `11fbd75`. Toàn bộ 10 phát hiện đã 
 Phát hiện phụ:
 - Bước 5 của `model-selector.ts` lặp lại phần kiểm `pair_conflict`.
 - Khi model mặc định đang cooldown, selector trả `null`, nên agent chạy lại đúng model mặc định của nó.
-- Docstring của `pickReviewer` đã cũ so với hành vi hiện tại.
 - Test loại cả agent trong `scheduler.test.ts:778` thiếu assertion đối chứng.
 
 Ledger `.superpowers/sdd/2026-11-05-model-selection-9router/` không còn trên đĩa ngày 2026-11-09.
+
+### Review lại `11fbd75..9ee896d` (2026-11-10)
+
+Phạm vi là các bản sửa `MS.R1`–`MS.R8`. Các phát hiện đã sửa qua `MS.R9`–`MS.R12` và kiểm thử qua `pnpm typecheck && pnpm lint && pnpm test` (87 test files, 1313 passed, 3 skipped, exit 0):
+
+1. **[Đã sửa - MS.R9 `6a56c58`] Reviewer không có `modelTiers` có `model` chạy lỗi lại bị chọn tiếp với `model: null`.** (`scheduler.ts`)
+   - `Scheduler.pickReviewer` chuẩn hoá `null` thành `cfg.model ?? null` ở cả hai phía khi so với cặp đã thử, và cập nhật docstring của `pickReviewer`.
+2. **[Đã sửa - MS.R10 `25f74d5`] Pin `plan` không ghi agent (kể cả qua `all`) không lấy `plannerAgent`.** (`model-pins.ts`, `task-service.ts`)
+   - `resolvePins` nhận `options.plannerAgent`, gán cho pin `plan` thiếu agent trước khi kiểm role và danh sách model mà không qua `soleOffer`.
+3. **[Đã sửa - MS.R11 `2d05276`] Dự báo plan lệch với `Scheduler.choose` và `ModelSelector` lúc chạy.** (`plan-forecast.ts`, `rpc/server.ts`)
+   - `forecastPlan` chọn agent theo luật `Scheduler.choose` (không xét health/chỗ trống) và chọn model qua `ModelSelector.select` với danh sách model từ `registry` và cooldown của `engine.selector`.
+4. **[Đã sửa - MS.R12] Định dạng ô dự báo trùng lặp CLI/MCP (thiếu nhánh `modelSource: 'default'`) và nuốt lỗi `plan.forecast`.** (`plan-forecast.ts`, `cli/render.ts`, `cli/run.ts`, `mcp/formatters.ts`, `mcp/server.ts`)
+   - Tách `forecastCells` dùng chung cho `renderPlanTable` và `formatPlanSummary`; CLI ghi `orchestra run: plan forecast unavailable: <message>` ra stderr và vẫn hỏi duyệt plan; MCP nối `Model forecast unavailable: <message>` vào cuối text `orchestra_get_plan` và bỏ `forecast` khỏi `structuredContent`.
+
+Việc còn mở (ngoài phạm vi plan `MS.R9`–`MS.R12`):
+- `engine.ts:205` gọi `registry.ensureHealth()` cho mọi agent và giữ health cũ của agent đã probe. Chấp nhận, vì health cũ bị xoá khi config đổi. Chỉ ghi lại.
+- `integrator.ts:328`: agent `integrate_fix` có health `unknown` → `verify_failed` ngay. Nhánh không ghim cũng vậy, nên đây là lỗi có từ trước MS.R4.
+- `implement-flow`: khi model mặc định lỗi và hết model khác, selector trả `null` và agent có thể chạy lại đúng model mặc định của nó. Đã ghi ở phần phát hiện phụ trong handover §5. Ngày 2026-11-11 người dùng quyết định sửa trong giai đoạn B (handover §5, lộ trình), không sửa trong plan này.
 
 ---
 

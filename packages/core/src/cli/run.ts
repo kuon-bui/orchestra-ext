@@ -198,8 +198,9 @@ export async function approvePlanFlow(
     let forecast: PlanForecast[] | undefined;
     try {
       forecast = await client.call('plan.forecast', { taskId, version: proposed.version });
-    } catch {
-      // Forecast error does not block approving plan
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      io.stderr.write(`orchestra run: plan forecast unavailable: ${msg}\n`);
     }
     for (const line of renderPlanTable(proposed.body, forecast)) io.stdout.write(`${line}\n`);
     const answer = (

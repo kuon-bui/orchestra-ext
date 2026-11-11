@@ -249,6 +249,28 @@ describe('renderPlanTable', () => {
     const lines = renderPlanTable(plan, forecast);
     expect(lines.some((l) => l.includes('balanced') && l.includes('auto (balanced)'))).toBe(true);
   });
+
+  it('renders default modelSource as default', () => {
+    const plan: PlanV1 = {
+      summary: 'Add greeting',
+      subtasks: [
+        {
+          key: 'S1',
+          title: 'Subtask 1',
+          description: 'd',
+          paths: [],
+          acceptance: [],
+          dependsOn: [],
+        },
+      ],
+    };
+    const forecast: PlanForecast[] = [
+      { key: 'S1', complexity: 'medium', tier: null, modelSource: 'default' },
+    ];
+    expect(renderPlanTable(plan, forecast)[2]).toBe(
+      'S1   Subtask 1                     medium      —         default              -',
+    );
+  });
 });
 
 describe('renderDiffStat / renderReviewSummary', () => {

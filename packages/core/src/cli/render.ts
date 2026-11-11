@@ -7,6 +7,7 @@ import type {
   ReviewDecision,
   TaskDetail,
 } from '@orchestra/protocol';
+import { forecastCells } from '../orchestrator/plan-forecast.ts';
 
 const MAX_TEXT = 300;
 
@@ -142,21 +143,10 @@ export function renderPlanTable(plan: PlanV1, forecast?: readonly PlanForecast[]
   for (const s of plan.subtasks) {
     const deps = s.dependsOn.length === 0 ? '-' : s.dependsOn.join(',');
     const title = singleLine(s.title, 28).padEnd(28);
-    const fc = forecast?.find((f) => f.key === s.key);
-    const complexity = (fc?.complexity ?? s.complexity ?? 'medium').padEnd(10);
-    const tier = (fc ? (fc.tier ?? '—') : '—').padEnd(8);
-
-    let modelStr: string;
-    if (fc?.model) {
-      modelStr = `${fc.model} (${fc.modelSource ?? 'default'})`;
-    } else if (fc?.modelSource === 'auto') {
-      modelStr = `auto (${fc.tier ?? '—'})`;
-    } else {
-      modelStr = '—';
-    }
+    const cells = forecastCells(s, forecast);
 
     lines.push(
-      `${s.key.padEnd(4)} ${title}  ${complexity}  ${tier}  ${modelStr.padEnd(20)} ${deps}`,
+      `${s.key.padEnd(4)} ${title}  ${cells.complexity.padEnd(10)}  ${cells.tier.padEnd(8)}  ${cells.model.padEnd(20)} ${deps}`,
     );
   }
   if (plan.verify && plan.verify.length > 0) {

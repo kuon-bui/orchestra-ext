@@ -103,3 +103,23 @@ export function forecastPlan(plan: PlanV1, ctx: ForecastContext): PlanForecast[]
     };
   });
 }
+
+export function forecastCells(
+  s: Pick<PlanSubtask, 'key' | 'complexity'>,
+  forecast: readonly PlanForecast[] | undefined,
+): { complexity: string; tier: string; model: string } {
+  const fc = forecast?.find((f) => f.key === s.key);
+  const complexity = fc?.complexity ?? s.complexity ?? 'medium';
+  const tier = fc?.tier ?? '—';
+  let model: string;
+  if (fc?.model) {
+    model = `${fc.model} (${fc.modelSource ?? 'default'})`;
+  } else if (fc?.modelSource === 'auto') {
+    model = `auto (${fc.tier ?? '—'})`;
+  } else if (fc?.modelSource === 'default') {
+    model = 'default';
+  } else {
+    model = '—';
+  }
+  return { complexity, tier, model };
+}
