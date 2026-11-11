@@ -111,8 +111,9 @@ export class Scheduler {
    * The reviewer for a subtask implemented by `implementer`: the first healthy `roles.reviewers` agent
    * with the reviewer role, never the implementer pair when `requireDifferentReviewer` (default true), and
    * preferring one of another provider. `options.exclude` contains whole agent IDs (string) or specific
-   * `(agentId, model)` pairs already tried; `options.agentId` limits the pick to that agent. Undefined when
-   * there is none. Reads cached health only.
+   * `(agentId, model)` pairs already tried; a `null` model counts as the agent's configured `model` when
+   * compared with tried pairs. `options.agentId` limits the pick to that agent. Undefined when there is
+   * none. Reads cached health only.
    */
   pickReviewer(
     subtask: Pick<SubtaskRecord, 'id'> & Partial<Pick<SubtaskRecord, 'taskId'>>,
@@ -201,13 +202,8 @@ export class Scheduler {
 
       if (!sel.ok) continue;
 
-      if (
-        pairs.some(
-          (e) =>
-            e.agentId === agentId &&
-            (e.model === sel.model || (e.model === null && sel.model === null)),
-        )
-      ) {
+      const norm = (m: string | null) => m ?? cfg.model ?? null;
+      if (pairs.some((e) => e.agentId === agentId && norm(e.model) === norm(sel.model))) {
         continue;
       }
 

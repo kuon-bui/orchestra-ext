@@ -621,13 +621,17 @@ describe('pickReviewer', () => {
     await registry.ensureHealth();
     return registry;
   };
-  const make = (registry: AgentRegistry, cfg: ConfigV1) =>
+  const make = (
+    registry: AgentRegistry,
+    cfg: ConfigV1,
+    selector = new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 }),
+  ) =>
     new Scheduler({
       taskService: service,
       registry,
       config: cfg,
       startSubtask: async () => {},
-      selector: new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 }),
+      selector,
     });
   const sub = { id: 'S', taskId: 'T' };
   const all = [
@@ -823,6 +827,56 @@ describe('pickReviewer', () => {
       { exclude: [{ agentId: 'r', model: 'x' }], agentId: 'r' },
     );
     expect(r).toMatchObject({ agentId: 'r', model: 'y' });
+  });
+
+  it('a reviewer whose configured model failed is not picked again with the default', async () => {
+    const codex = { ...agent('codex', ['reviewer']), model: 'gpt-5' };
+    const claude = agent('claude', ['reviewer']);
+    const s = make(await registryWith([codex, claude]), config({}, { reviewers: ['codex', 'claude'] }));
+    expect(
+      s.pickReviewer(sub, { agentId: 'impl', model: null }, { exclude: [{ agentId: 'codex', model: 'gpt-5' }] }),
+    ).toMatchObject({ agentId: 'claude' });
+
+    const onlyCodex = make(await registryWith([codex]), config({}, { reviewers: ['codex'] }));
+    expect(
+      onlyCodex.pickReviewer(
+        sub,
+        { agentId: 'impl', model: null },
+        { exclude: [{ agentId: 'codex', model: 'gpt-5' }] },
+      ),
+    ).toBeUndefined();
+  });
+
+  it('a reviewer whose default model only cools down still runs with model null', async () => {
+    const codex = { ...agent('codex', ['reviewer']), model: 'gpt-5' };
+    const claude = agent('claude', ['reviewer']);
+    const selector = new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 });
+    selector.coolDown('codex', 'gpt-5');
+    const s = make(
+      await registryWith([codex, claude]),
+      config({}, { reviewers: ['codex', 'claude'] }),
+      selector,
+    );
+    expect(s.pickReviewer(sub, { agentId: 'impl', model: null })).toEqual({
+      agentId: 'codex',
+      model: null,
+      source: 'default',
+    });
+  });
+
+  it('a reviewer that already ran with model null while its default cooled down is not picked again', async () => {
+    const codex = { ...agent('codex', ['reviewer']), model: 'gpt-5' };
+    const claude = agent('claude', ['reviewer']);
+    const selector = new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 });
+    selector.coolDown('codex', 'gpt-5');
+    const s = make(
+      await registryWith([codex, claude]),
+      config({}, { reviewers: ['codex', 'claude'] }),
+      selector,
+    );
+    expect(
+      s.pickReviewer(sub, { agentId: 'impl', model: null }, { exclude: [{ agentId: 'codex', model: null }] }),
+    ).toMatchObject({ agentId: 'claude' });
   });
 });
 

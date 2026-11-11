@@ -931,6 +931,29 @@ describe('model failures of a review', () => {
     expect(subtaskOf(task.id, 'S1').state).toBe('merged');
     expectSlotsBalanced(h);
   });
+
+  it('a failed non-tiered reviewer hands over to the next reviewer instead of running again', async () => {
+    const h = start({
+      agents: {
+        alpha: { scenario: IMPLEMENT, roles: ['implementer'] },
+        codex: {
+          scenario: { models: ['gpt-5'], prompts: [[{ exit: 3 }]] },
+          roles: ['reviewer'],
+          model: 'gpt-5',
+        },
+        claude: { scenario: 'review-approve', roles: ['reviewer'] },
+      },
+      reviewers: ['codex', 'claude'],
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    const reviews = runsOf(task.id).filter((r) => r.kind === 'review');
+    expect(reviews.map((r) => r.agentId)).toEqual(['codex', 'claude']);
+    expect(reviews.filter((r) => r.agentId === 'codex')).toHaveLength(1);
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    expectSlotsBalanced(h);
+  });
 });
 
 describe('invalid reviews', () => {
