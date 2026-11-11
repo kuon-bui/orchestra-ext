@@ -1,5 +1,7 @@
 # Bàn giao: rà soát G1 thật (2026-11-04/05) và kế hoạch chọn model theo loại việc + 9router-acp
 
+> **Từ ngày 2026-11-11, người làm tiếp bắt đầu từ `docs/handover-g1.md`.** File này giữ làm lịch sử và nguồn tham chiếu: bằng chứng G1 (§2), hợp đồng với 9router-acp (§4), bảng commit MS (§5), các bước chạy thử chung (§6).
+
 Tài liệu này nối tiếp `docs/handover-p2.md` (HEAD `32504fb`). Nội dung gồm:
 1. Kết quả rà soát độc lập ngày 2026-11-04, dựa trên DB và transcript thật trong `~/.orchestra/repos/*`. Kết quả này đính chính phần G1 trong `handover-p2.md`.
 2. Thiết kế và kế hoạch đã được người dùng duyệt cho tính năng **chọn model theo loại việc**. Tính năng này phục vụ agent tự viết **9router-acp**.
