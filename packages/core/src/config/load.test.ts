@@ -317,6 +317,77 @@ describe('loadConfig', () => {
     expect(limitErrors).toHaveLength(1);
   });
 
+  it('reports error for invalid home sessionModes even when repo provides valid override', () => {
+    writeFileSync(
+      path.join(homeDir, 'config.json'),
+      JSON.stringify({
+        agents: {
+          codex: {
+            sessionModes: { ask: 'agent' },
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({
+        agents: {
+          codex: {
+            transport: 'acp',
+            command: 'codex-acp',
+            sessionModes: { ask: 'workspace-write' },
+          },
+        },
+      }),
+    );
+
+    const loaded = loadConfig(repoDir, { homeDir });
+    expect(loaded.errors.some((e) => /home sessionModes for agent 'codex'/.test(e))).toBe(true);
+    // home invalid stripped; repo valid should win in merged config
+    expect((loaded.config.agents?.codex as any)?.sessionModes?.ask).toBe('workspace-write');
+  });
+
+  it('reports error for invalid repo sessionModes on partial agent declaration', () => {
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({
+        agents: {
+          codex: {
+            sessionModes: { read_only: 'agent-full-access' },
+          },
+        },
+      }),
+    );
+
+    const loaded = loadConfig(repoDir, { homeDir });
+    expect(loaded.errors.some((e) => /repo sessionModes for agent 'codex'/.test(e))).toBe(true);
+    // invalid entry deleted from repo before merge; falls back to default (home/defaults preserved)
+    const codex = loaded.config.agents?.codex as any;
+    const defaultReadOnly = (DEFAULT_CONFIG.agents?.codex as any)?.sessionModes?.read_only;
+    expect(codex?.sessionModes?.read_only).toBe(defaultReadOnly);
+    expect(codex?.sessionModes?.read_only).not.toBe('agent-full-access');
+  });
+
+  it('buildRegistryAgentConfigs copies sessionModes to AgentConfig', () => {
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({
+        agents: {
+          codex: {
+            transport: 'acp',
+            command: 'codex-acp',
+            roles: ['implementer'],
+            maxConcurrent: 1,
+            sessionModes: { read_only: 'read-only', ask: 'workspace-write', allow_listed: 'workspace-write' },
+          },
+        },
+      }),
+    );
+    const res = loadConfig(repoDir, { homeDir });
+    const codexCfg = buildRegistryAgentConfigs(res).find((c) => c.id === 'codex');
+    expect(codexCfg?.sessionModes).toEqual({ read_only: 'read-only', ask: 'workspace-write', allow_listed: 'workspace-write' });
+  });
+
   it('builds registry agent configs with untrusted: true for untrusted agents without mutating config', () => {
     const repoConfig = {
       agents: {
@@ -428,6 +499,11 @@ describe('loadConfig', () => {
           command: 'codex-acp',
           roles: ['implementer', 'reviewer'],
           maxConcurrent: 2,
+          sessionModes: {
+            read_only: '--mode read-only',
+            ask: '--mode ask',
+            allow_listed: '--mode allow-listed',
+          },
         },
         agy: {
           transport: 'headless',

@@ -4,3 +4,4 @@ export * from './rpc.ts';
 export * from './states.ts';
 export * from './types.ts';
 export * from './validate.ts';
+export type { PermissionMode } from './types.ts';

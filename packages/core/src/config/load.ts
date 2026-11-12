@@ -93,6 +93,30 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
             homeObj['permissions'] = structuredClone(DEFAULT_CONFIG.permissions);
           }
         }
+
+        // Per-layer sessionModes validation (home): reject invalid on this layer only.
+        // Invalid home sessionModes must error/warn even if repo later provides valid override.
+        if (homeObj['agents'] && typeof homeObj['agents'] === 'object' && !Array.isArray(homeObj['agents'])) {
+          const homeAgents = homeObj['agents'] as Record<string, unknown>;
+          for (const [id, agentVal] of Object.entries(homeAgents)) {
+            if (agentVal && typeof agentVal === 'object' && !Array.isArray(agentVal)) {
+              const ag = agentVal as Record<string, unknown>;
+              if (ag['sessionModes'] !== undefined) {
+                const probe = validateConfig({
+                  ...DEFAULT_CONFIG,
+                  agents: { [id]: { transport: 'acp', command: 'x', sessionModes: ag['sessionModes'] } as any },
+                });
+                if (!probe.ok && probe.errors.some((e) => e.includes('sessionModes'))) {
+                  errors.push(
+                    `home sessionModes for agent '${id}' invalid (${probe.errors.filter((e) => e.includes('sessionModes')).join('; ')}); ignoring`,
+                  );
+                  delete ag['sessionModes'];
+                }
+              }
+            }
+          }
+        }
+
         merged = deepMerge(merged, homeObj);
       } else {
         errors.push(`${homeConfigPath}: expected top-level object`);
@@ -134,6 +158,29 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
               );
               warnings.push(...tightened.warnings);
               repoConfig['permissions'] = tightened.permissions;
+            }
+          }
+
+          // Per-layer sessionModes validation (repo): reject invalid on this layer only.
+          // If repo has invalid sessionModes, delete from repoConfig before merge (so home/default remain).
+          if (repoConfig['agents'] && typeof repoConfig['agents'] === 'object' && !Array.isArray(repoConfig['agents'])) {
+            const repoAgents = repoConfig['agents'] as Record<string, unknown>;
+            for (const [id, agentVal] of Object.entries(repoAgents)) {
+              if (agentVal && typeof agentVal === 'object' && !Array.isArray(agentVal)) {
+                const ag = agentVal as Record<string, unknown>;
+                if (ag['sessionModes'] !== undefined) {
+                  const probe = validateConfig({
+                    ...DEFAULT_CONFIG,
+                    agents: { [id]: { transport: 'acp', command: 'x', sessionModes: ag['sessionModes'] } as any },
+                  });
+                  if (!probe.ok && probe.errors.some((e) => e.includes('sessionModes'))) {
+                    errors.push(
+                      `repo sessionModes for agent '${id}' invalid (${probe.errors.filter((e) => e.includes('sessionModes')).join('; ')}); ignoring`,
+                    );
+                    delete ag['sessionModes'];
+                  }
+                }
+              }
             }
           }
 
@@ -220,6 +267,7 @@ export function buildRegistryAgentConfigs(loaded: LoadedConfig): AgentConfig[] {
       model: agent.model,
       modelTiers: agent.modelTiers,
       modelByKind: agent.modelByKind,
+      sessionModes: agent.sessionModes,
       hint: builtin?.hint,
       untrusted: untrustedSet.has(id),
     });

@@ -8,6 +8,8 @@ export type AgentExecSpec = {
   command?: string;
   args?: string[];
   env?: Record<string, string>;
+  /** sessionModes affect trust because they change what the agent is allowed to do. */
+  sessionModes?: Partial<Record<string, string>>;
 };
 
 /** Canonical JSON with deterministically sorted keys, omitting undefined values. */
@@ -30,12 +32,13 @@ export function canonicalJson(value: unknown): string {
   return '{' + entries.join(',') + '}';
 }
 
-/** Compute sha256 of canonical JSON of { command, args, env }. */
+/** Compute sha256 of canonical JSON of { command, args, env, sessionModes }. */
 export function computeAgentTrustHash(spec: AgentExecSpec): string {
   const json = canonicalJson({
     command: spec.command,
     args: spec.args,
     env: spec.env,
+    sessionModes: spec.sessionModes,
   });
   return createHash('sha256').update(json).digest('hex');
 }
@@ -83,9 +86,14 @@ export function checkRepoVerifyTrust(
   };
 }
 
-/** Returns true if the repo agent specifies command, args, or env. */
+/** Returns true if the repo agent specifies command, args, env, or sessionModes. */
 export function agentRequiresTrust(spec: Partial<AgentConfigV1>): boolean {
-  return spec.command !== undefined || spec.args !== undefined || spec.env !== undefined;
+  return (
+    spec.command !== undefined ||
+    spec.args !== undefined ||
+    spec.env !== undefined ||
+    spec.sessionModes !== undefined
+  );
 }
 
 export function getTrustFilePath(homeDir?: string): string {

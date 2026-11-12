@@ -23,6 +23,8 @@ export type AgentConfig = {
   model?: string;
   modelTiers?: AgentConfigV1['modelTiers'];
   modelByKind?: AgentConfigV1['modelByKind'];
+  /** sessionModes passed through for PermissionBroker; changes affect launchKey (health stale). */
+  sessionModes?: Partial<Record<string, string>>;
   /** Shown with a failed health check when the agent is installed but did not answer `initialize`. */
   hint?: string;
   /** True when repo layer configured command/args/env without trust approval. */
@@ -100,7 +102,7 @@ const HEADLESS_UNSUPPORTED: HealthStatus = {
 
 // Fields that decide whether the cached health still describes the agent (roles and capacity do not).
 const launchKey = (c: AgentConfig): string =>
-  JSON.stringify([c.transport, c.command, c.args, c.env, c.hint, c.untrusted === true]);
+  JSON.stringify([c.transport, c.command, c.args, c.env, c.sessionModes, c.hint, c.untrusted === true]);
 
 const sameHealth = (a: HealthStatus, b: HealthStatus): boolean =>
   a.ready === b.ready && a.detail === b.detail && a.hint === b.hint;

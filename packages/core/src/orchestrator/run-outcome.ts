@@ -9,7 +9,7 @@ import { AgentCrashedError, ModelSelectionError, RunTimeoutError } from '../agen
 export type RunErrorKind = 'timeout' | 'crash' | 'auth' | 'unavailable' | 'model' | 'other';
 
 /** `AgentUnavailable` reasons meaning the agent's executable cannot be started. */
-const CANNOT_LAUNCH: readonly string[] = ['command_not_found', 'spawn_failed'];
+const CANNOT_LAUNCH: readonly string[] = ['command_not_found', 'spawn_failed', 'mode_unavailable'];
 
 export type RunOutcome = {
   state: RunState;

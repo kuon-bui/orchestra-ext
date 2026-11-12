@@ -38,6 +38,8 @@ export type SessionOptions = {
   mode: SessionMode;
   mcpServers?: McpServerConfig[];
   model?: string;
+  /** Permission mode to request via session/set_config_option for this session. */
+  permissionMode?: import('./types.ts').PermissionMode;
 };
 
 export type ToolCallStatus = 'pending' | 'running' | 'done' | 'failed';

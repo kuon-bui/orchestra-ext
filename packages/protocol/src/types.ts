@@ -1,5 +1,7 @@
 import type { Complexity, ModelTier, RunKind } from './states.ts';
 
+export type PermissionMode = 'read_only' | 'ask' | 'allow_listed';
+
 export type PlanSubtaskV1 = {
   /** `S1`, `S2`, ... */
   key: string;
@@ -59,6 +61,8 @@ export type AgentConfigV1 = {
   modelByKind?: Partial<Record<RunKind, string>>;
   idleTimeoutSec?: number;
   hardTimeoutSec?: number;
+  /** Maps PermissionMode keys to ACP session mode option values (never 'agent'/'agent-full-access'). */
+  sessionModes?: Partial<Record<PermissionMode, string>>;
 };
 
 export type ConfigV1 = {

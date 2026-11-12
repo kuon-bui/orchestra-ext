@@ -44,7 +44,16 @@
             }
           },
           "idleTimeoutSec": { "type": "integer", "minimum": 1 },
-          "hardTimeoutSec": { "type": "integer", "minimum": 1 }
+          "hardTimeoutSec": { "type": "integer", "minimum": 1 },
+          "sessionModes": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "read_only": { "type": "string", "minLength": 1, "not": { "enum": ["agent", "agent-full-access"] } },
+              "ask": { "type": "string", "minLength": 1, "not": { "enum": ["agent", "agent-full-access"] } },
+              "allow_listed": { "type": "string", "minLength": 1, "not": { "enum": ["agent", "agent-full-access"] } }
+            }
+          }
         }
       }
     },

@@ -293,4 +293,32 @@ describe('validateConfig', () => {
     );
     expect(errors.some((e) => e.includes('modelByKind') || e.includes('deploy'))).toBe(true);
   });
+
+  it('accepts codex with valid sessionModes', () => {
+    const res = validateConfig({
+      version: 1,
+      agents: {
+        codex: {
+          transport: 'acp',
+          command: 'codex-acp',
+          sessionModes: { read_only: 'read-only', ask: 'workspace-write', allow_listed: 'workspace-write' },
+        },
+      },
+    });
+    expect(res.ok).toBe(true);
+  });
+
+  it('rejects sessionModes containing reserved values or unknown mode keys', () => {
+    const badAgent = { transport: 'acp' as const, command: 'x' };
+    const cases = [
+      { sessionModes: { ask: 'agent' } },
+      { sessionModes: { ask: 'agent-full-access' } },
+      { sessionModes: { ask: '' } },
+      { sessionModes: { full: 'workspace-write' } as any },
+    ];
+    for (const c of cases) {
+      const res = validateConfig({ version: 1, agents: { codex: { ...badAgent, ...c } } });
+      expect(res.ok).toBe(false);
+    }
+  });
 });

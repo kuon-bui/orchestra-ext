@@ -53,6 +53,14 @@ describe('trust', () => {
       expect(hash1).toBe(hash2);
       expect(hash1).toMatch(/^[0-9a-f]{64}$/);
     });
+
+    it('includes sessionModes in hash when present', () => {
+      const h1 = computeAgentTrustHash({ command: 'codex-acp', sessionModes: { read_only: 'read-only' } });
+      const h2 = computeAgentTrustHash({ command: 'codex-acp', sessionModes: { read_only: 'read-only' } });
+      const h3 = computeAgentTrustHash({ command: 'codex-acp', sessionModes: { ask: 'workspace-write' } });
+      expect(h1).toBe(h2);
+      expect(h1).not.toBe(h3);
+    });
   });
 
   describe('getRepoTrustMap and saveRepoTrustMap', () => {
@@ -109,6 +117,15 @@ describe('trust', () => {
       }, homeDir);
       expect(res.untrusted).toEqual(['custom']);
       expect(res.trusted).toEqual([]);
+    });
+
+    it('rejects when sessionModes change but hash not updated', () => {
+      const hash = repoHash(repoDir);
+      saveRepoTrustMap({ [hash]: { codex: computeAgentTrustHash({ command: 'codex-acp' }) } }, homeDir);
+      const res = checkRepoTrust(repoDir, {
+        codex: { transport: 'acp', command: 'codex-acp', sessionModes: { read_only: 'read-only' } },
+      }, homeDir);
+      expect(res.untrusted).toEqual(['codex']);
     });
   });
 

@@ -239,6 +239,19 @@ describe('update (config reload)', () => {
     expect(registry.isHealthy('a')).toBe(false);
   });
 
+  it('invalidates the health when sessionModes change', async () => {
+    const { registry, calls } = probed([cfg('a')]);
+    await registry.ensureHealth();
+    const adapter = registry.adapters().get('a');
+    registry.update([cfg('a', { sessionModes: { read_only: 'read-only' } })]);
+    expect(registry.isHealthy('a')).toBe(false);
+    expect(registry.cachedHealth('a')).toBeUndefined();
+    expect(registry.adapters().get('a')).not.toBe(adapter);
+    await registry.ensureHealth();
+    expect(calls).toEqual(['a', 'a']);
+    expect(registry.isHealthy('a')).toBe(true);
+  });
+
   it('discards a probe that was in flight for the old config', async () => {
     let finish!: () => void;
     const gate = new Promise<void>((resolve) => (finish = resolve));
