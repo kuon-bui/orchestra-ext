@@ -20,11 +20,52 @@ export type MockAgentOptions = {
   scenarioDir?: string;
 };
 
+type MockSessionState = {
+  cwd: string;
+  scenario: Scenario;
+  currentModel?: string;
+  currentMode?: string;
+};
+
+function buildConfigOptions(session: MockSessionState): unknown[] {
+  const options: unknown[] = [];
+  if (session.scenario.modes && session.scenario.modes.length > 0) {
+    const modeValue = session.currentMode ?? session.scenario.modes[0]!;
+    options.push({
+      id: 'mode',
+      category: 'mode',
+      name: 'Mode',
+      type: 'select',
+      currentValue: modeValue,
+      options: session.scenario.modes.map((m) => ({ value: m, name: m })),
+    });
+  }
+  if ((session.scenario.models && session.scenario.models.length > 0) || session.currentModel !== undefined) {
+    const currentModel = session.currentModel ?? session.scenario.models![0]!;
+    const selectOptions = (session.scenario.models ?? [currentModel]).map((m) => ({
+      value: m,
+      name: m,
+    }));
+    const optionsField = session.scenario.groupModels
+      ? [{ group: 'models', name: 'Models', options: selectOptions }]
+      : selectOptions;
+    options.push({
+      id: 'model',
+      category: 'model',
+      name: 'Model',
+      type: 'select',
+      currentValue: currentModel,
+      options: optionsField,
+    });
+  }
+  return options;
+}
+
 export function createMockAgent(scenario: Scenario | null, options: MockAgentOptions = {}): AgentApp {
   if (!scenario && !options.scenarioDir) {
     throw new Error('createMockAgent requires a scenario or scenarioDir');
   }
-  const sessions = new Map<string, { cwd: string; scenario: Scenario; currentModel?: string }>();
+  const sessions = new Map<string, MockSessionState>();
   const running = new Map<string, AbortController>();
   let authenticated = false;
   const nextPromptIndex = createPromptCounter(options.stateFile);
@@ -67,79 +108,67 @@ export function createMockAgent(scenario: Scenario | null, options: MockAgentOpt
         throw RequestError.invalidParams(undefined, msg);
       }
       const sessionId = `mock-session-${++sessionCount}`;
-      let configOptions: unknown[] | undefined;
-      if (sessionScenario.models && sessionScenario.models.length > 0) {
-        const selectOptions = sessionScenario.models.map((m) => ({
-          value: m,
-          name: m,
-        }));
-        const optionsField = sessionScenario.groupModels
-          ? [{ group: 'models', name: 'Models', options: selectOptions }]
-          : selectOptions;
-        configOptions = [
-          {
-            id: 'model',
-            category: 'model',
-            name: 'Model',
-            type: 'select',
-            currentValue: sessionScenario.models[0],
-            options: optionsField,
-          },
-        ];
-      }
-      sessions.set(sessionId, {
+      const sessionState: MockSessionState = {
         cwd: params.cwd,
         scenario: sessionScenario,
         currentModel: sessionScenario.models?.[0],
-      });
-      return { sessionId, ...(configOptions ? { configOptions: configOptions as never } : {}) };
+        currentMode: sessionScenario.defaultMode ?? sessionScenario.modes?.[0],
+      };
+      sessions.set(sessionId, sessionState);
+      const configOptions = buildConfigOptions(sessionState);
+      return {
+        sessionId,
+        ...(configOptions.length > 0 ? { configOptions: configOptions as never } : {}),
+      };
     })
     .onRequest(methods.agent.session.setConfigOption, async ({ params, client }) => {
       log({ dir: 'in', method: methods.agent.session.setConfigOption, params });
       const session = sessions.get(params.sessionId);
       if (!session) throw RequestError.invalidParams(undefined, `unknown session ${params.sessionId}`);
       const { configId, value } = params;
-      if (configId !== 'model') {
+      const valueStr = String(value);
+
+      if (configId === 'mode') {
+        if (!session.scenario.modes || session.scenario.modes.length === 0) {
+          throw RequestError.invalidParams(undefined, `unknown config option ${configId}`);
+        }
+        if (session.scenario.failModes?.includes(valueStr)) {
+          throw new RequestError(-32603, `mode ${valueStr} failed`, {
+            details: `mode ${valueStr} failed`,
+          });
+        }
+        let chosenMode = valueStr;
+        if (session.scenario.fuzzyModes && valueStr in session.scenario.fuzzyModes) {
+          chosenMode = session.scenario.fuzzyModes[valueStr]!;
+        }
+        session.currentMode = chosenMode;
+      } else if (configId === 'model') {
+        if (session.scenario.failModels?.includes(valueStr)) {
+          throw new RequestError(-32603, `model ${valueStr} failed to initialize`, {
+            details: `model ${valueStr} failed to initialize`,
+          });
+        }
+        let chosenValue = valueStr;
+        if (session.scenario.fuzzyModels && valueStr in session.scenario.fuzzyModels) {
+          chosenValue = session.scenario.fuzzyModels[valueStr]!;
+        }
+        session.currentModel = chosenValue;
+      } else {
         throw RequestError.invalidParams(undefined, `unknown config option ${configId}`);
       }
-      const valueStr = String(value);
-      if (session.scenario.failModels?.includes(valueStr)) {
-        throw new RequestError(-32603, `model ${valueStr} failed to initialize`, {
-          details: `model ${valueStr} failed to initialize`,
-        });
-      }
-      let chosenValue = valueStr;
-      if (session.scenario.fuzzyModels && valueStr in session.scenario.fuzzyModels) {
-        chosenValue = session.scenario.fuzzyModels[valueStr]!;
-      }
-      session.currentModel = chosenValue;
 
-      const selectOptions = (session.scenario.models ?? [chosenValue]).map((m) => ({
-        value: m,
-        name: m,
-      }));
-      const optionsField = session.scenario.groupModels
-        ? [{ group: 'models', name: 'Models', options: selectOptions }]
-        : selectOptions;
-      const modelOption = {
-        id: 'model',
-        category: 'model',
-        name: 'Model',
-        type: 'select',
-        currentValue: chosenValue,
-        options: optionsField,
-      };
+      const configOptions = buildConfigOptions(session);
 
-      // A successful set first sends config_option_update with the new options, then answers.
+      // A successful set first sends config_option_update with the full options, then answers.
       await client.notify(methods.client.session.update, {
         sessionId: params.sessionId,
         update: {
           sessionUpdate: 'config_option_update',
-          configOptions: [modelOption],
+          configOptions,
         } as never,
       });
 
-      return { configOptions: [modelOption] as never };
+      return { configOptions: configOptions as never };
     })
     .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
       log({ dir: 'in', method: methods.agent.session.prompt, params });
