@@ -1204,6 +1204,31 @@ describe('a task that stops mid-review', () => {
     expectSlotsBalanced(h);
   });
 
+  it('reviewer with no configured model and null runs.model failing rate_limited does not loop on null and preserves switch budget', async () => {
+    const h = start({
+      agents: {
+        alpha: { scenario: IMPLEMENT, roles: ['implementer'] },
+        rev1: {
+          scenario: { prompts: [[{ error: { message: '429 rate limit' } }]] },
+          roles: ['reviewer'],
+        },
+        rev2: { scenario: 'review-approve', roles: ['reviewer'] },
+      },
+      reviewers: ['rev1', 'rev2'],
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    expect(runsOf(task.id).filter((r) => r.kind === 'review').map((r) => r.agentId)).toEqual(['rev1', 'rev2']);
+    const key = { taskId: task.id, subtaskId: subtaskOf(task.id, 'S1').id, kind: 'review' as const };
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(false);
+    expectSlotsBalanced(h);
+  });
+
   it('read_only reviewer with sessionModes gets fs_write rejected, falls back to resultInText, and records permission_requests', async () => {
     const h = start({
       agents: {

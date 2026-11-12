@@ -8,13 +8,13 @@ Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đ
 
 ## 1. Trạng thái
 
-- **Nhánh và HEAD:** `main`, sau `1d812cd` (cập nhật B.6). Working tree sạch.
-  - Commit code gần nhất của các task chính là `1d812cd` (B.5), nối tiếp bằng B.6 (E2E mock Codex + tài liệu).
-- **Kiểm chứng sau Giai đoạn B (`1d812cd` + B.6):** `pnpm typecheck && pnpm lint && pnpm test` thoát `0`: 88 file test, 1359 pass, 3 skipped, mất khoảng 388 s.
+- **Nhánh và HEAD:** `main`, sau `4801d88` (kèm bản vá review cuối nhánh). Working tree sạch.
+  - Các commit Giai đoạn B: `f948d54`, `2b5c062` (B.1), `070e300` (B.2), `b7ef520` (B.3), `5559e68` (B.4), `1d812cd` (B.5), `4801d88` (B.6) và commit vá review `ReviewEngine` cuối nhánh.
+- **Kiểm chứng sau Giai đoạn B:** `pnpm typecheck && pnpm lint && pnpm test` thoát `0`: 88 file test, 1360 pass, 3 skipped, mất khoảng 390 s.
 - **Đã xong:**
   - Tính năng chọn model theo loại việc: MS.1–MS.11, `11fbd75`, MS.R1–R8.
   - Giai đoạn A: MS.R9–R12 (`6a56c58`..`58970c1`).
-  - Giai đoạn B: B.1–B.6 (`f948d54`, `2b5c062`, `070e300`, `b7ef520`, `5559e68`, `1d812cd`, và commit B.6).
+  - Giai đoạn B: B.1–B.6 (`f948d54`..`4801d88` + vá review cuối nhánh).
   - Phía repo 9router-acp: đủ 3 task cần cho Orchestra (`7c92c78` model mặc định chết vẫn khởi động, `c538379` lệnh `--check`, `a0dec31` timeout ngắn khi đã có cache).
 - **G1 chưa đạt.** Bằng chứng ở `handover-ms.md` §2.
 - **P2 (`packages/web-ui`, `packages/vscode`) vẫn tạm dừng** tới khi người dùng xác nhận G1.
@@ -163,7 +163,7 @@ pnpm vitest run <đường dẫn test>
 | A: MS.R11 | ✅ xong | `2d05276` |
 | A: MS.R12 | ✅ xong | `58970c1` |
 | B: spec | ✅ xong | `docs/superpowers/specs/2026-11-11-g1-phase-b-design.md` |
-| B: plan và code | ✅ xong | `f948d54`, `2b5c062` (B.1), `070e300` (B.2), `b7ef520` (B.3), `5559e68` (B.4), `1d812cd` (B.5), B.6 (E2E + tài liệu) |
+| B: plan và code | ✅ xong | `f948d54`, `2b5c062` (B.1), `070e300` (B.2), `b7ef520` (B.3), `5559e68` (B.4), `1d812cd` (B.5), `4801d88` (B.6) + vá review |
 | C | chưa làm | |
 | D | chưa làm | cần người dùng cho phép |
 | E | chưa làm | |

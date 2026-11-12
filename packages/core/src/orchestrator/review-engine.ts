@@ -241,10 +241,9 @@ class DefaultReviewEngine implements ReviewEngine {
       null;
     selector?.noteFailure(failure, reviewer.agentId, failedModel);
     if (selector) {
-      const nextExclude =
-        failedModel !== null && !tried.some((t) => t.agentId === reviewer.agentId && t.model === failedModel)
-          ? [...tried, { agentId: reviewer.agentId, model: failedModel }]
-          : tried;
+      const nextExclude = !tried.some((t) => t.agentId === reviewer.agentId && t.model === failedModel)
+        ? [...tried, { agentId: reviewer.agentId, model: failedModel }]
+        : tried;
       const next = scheduler.pickReviewer(subtask, implementer, {
         exclude: nextExclude,
         agentId: reviewer.agentId,
