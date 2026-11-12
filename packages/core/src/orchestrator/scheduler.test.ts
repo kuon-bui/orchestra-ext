@@ -878,6 +878,18 @@ describe('pickReviewer', () => {
       s.pickReviewer(sub, { agentId: 'impl', model: null }, { exclude: [{ agentId: 'codex', model: null }] }),
     ).toMatchObject({ agentId: 'claude' });
   });
+
+  it('a reviewer with modelTiers but no default model does not return null after its only model failed', async () => {
+    const tiered = {
+      ...agent('tiered', ['reviewer']),
+      model: undefined,
+      modelTiers: { A: { tier: 'balanced' as const, provider: 'p' } },
+    };
+    const s = make(await registryWith([tiered]), config({}, { reviewers: ['tiered'] }));
+    expect(
+      s.pickReviewer(sub, { agentId: 'impl', model: null }, { exclude: [{ agentId: 'tiered', model: 'A' }] }),
+    ).toBeUndefined();
+  });
 });
 
 describe('excluded agents', () => {

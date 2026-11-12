@@ -247,4 +247,55 @@ describe('ModelSelector', () => {
     });
     expect(res).toEqual({ ok: true, model: 'cx/pinned', source: 'task' });
   });
+
+  it('selectSwitchTarget rejects default model already excluded and unknown null default, while allowing remaining models', () => {
+    const s = selector();
+    expect(
+      s.selectSwitchTarget({
+        kind: 'implement',
+        agentId: 'a',
+        agent: { model: 'X' },
+        exclude: ['X'],
+      }),
+    ).toEqual({ ok: false, reason: 'no_target' });
+
+    expect(
+      s.selectSwitchTarget({
+        kind: 'implement',
+        agentId: 'a',
+        agent: { modelTiers: { A: { tier: 'balanced' } } },
+        exclude: ['A'],
+      }),
+    ).toEqual({ ok: false, reason: 'no_target' });
+
+    expect(
+      s.selectSwitchTarget({
+        kind: 'implement',
+        agentId: 'a',
+        agent: { model: 'X', modelTiers: { X: { tier: 'balanced' }, Y: { tier: 'balanced' } } },
+        exclude: ['X'],
+      }),
+    ).toEqual({ ok: true, model: 'Y', source: 'auto' });
+
+    s.coolDown('a', 'X');
+    expect(
+      s.selectSwitchTarget({
+        kind: 'implement',
+        agentId: 'a',
+        agent: { model: 'X', modelByKind: { implement: 'Z' } },
+        exclude: ['Z'],
+      }),
+    ).toEqual({ ok: true, model: null, source: 'default' });
+
+    expect(
+      s.selectSwitchTarget({
+        kind: 'fix',
+        agentId: 'a',
+        agent: { model: 'X', modelTiers: { X: { tier: 'balanced' }, Y: { tier: 'balanced' } } },
+        previousModel: null,
+        escalate: false,
+        exclude: ['X'],
+      }),
+    ).toEqual({ ok: true, model: 'Y', source: 'auto' });
+  });
 });

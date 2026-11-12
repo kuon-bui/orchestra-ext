@@ -34,7 +34,9 @@ import { openStore } from '../store/index.ts';
 import type { Store } from '../store/index.ts';
 import { readTranscript } from '../store/transcript.ts';
 import { systemClock } from '../util/clock.ts';
+import type { Clock } from '../util/clock.ts';
 import { createEventBus } from '../util/event-bus.ts';
+import type { EventBus } from '../util/event-bus.ts';
 import { createTestLogger } from '../util/log.ts';
 import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager, WorktreeResetError } from '../workspace/workspace-manager.ts';
@@ -133,6 +135,7 @@ type Harness = {
   reload: (change: (config: ConfigV1) => ConfigV1) => void;
   health: Map<string, boolean>;
   workspace: WorkspaceManager;
+  bus: EventBus;
 };
 
 function start(opts: {
@@ -143,6 +146,7 @@ function start(opts: {
   maxParallelRuns?: number;
   limits?: ConfigV1['limits'];
   rateLimitDelaysMs?: number[];
+  clock?: Clock;
   reviewEngine?: (modules: EngineModules) => ReviewEngine;
   integrator?: (modules: EngineModules) => Integrator;
   probe?: (config: AgentConfig) => Promise<HealthStatus>;
@@ -195,11 +199,12 @@ function start(opts: {
     broker: createPermissionBroker({
       store,
       publisher: createEventPublisher(store, bus),
-      clock: systemClock,
+      clock: opts.clock ?? systemClock,
       asker: async () => 'deny',
       logger,
     }),
     logger,
+    clock: opts.clock,
     reviewEngine: opts.reviewEngine ?? autoApprove,
     integrator: opts.integrator ?? fakeMerge,
     registryOptions: {
@@ -228,7 +233,7 @@ function start(opts: {
   });
   created.start();
   engine = created;
-  return { engine: created, sleeps, releases, reload, health, workspace };
+  return { engine: created, sleeps, releases, reload, health, workspace, bus };
 }
 
 const newTask = (h: Harness, mode: 'auto' | 'step' = 'auto'): Promise<TaskRecord> =>
@@ -1226,5 +1231,123 @@ describe('model selection', () => {
       models: { implement: { model: 'custom/model-x' } },
     });
     expect(task.models?.implement).toEqual({ agent: 'alpha', model: 'custom/model-x' });
+  });
+
+  it('does not switch back to null/default when agent only has model X and X fails model_failed', async () => {
+    const h = start({
+      agents: {
+        alpha: {
+          scenario: {
+            models: ['X'],
+            failModels: ['X'],
+            prompts: [[{ error: { message: '429 rate limit' } }]],
+          },
+          model: 'X',
+        },
+      },
+      plan: planOf(subtask('S1')),
+      rateLimitDelaysMs: [1, 2],
+    });
+    const task = await runTask(h);
+
+    expect(subtaskOf(task.id, 'S1').state).toBe('failed');
+    const alphaRuns = runsOf(task.id).filter((r) => r.agentId === 'alpha');
+    expect(alphaRuns.map((r) => r.modelRequested)).toEqual(['X', undefined, undefined]);
+    expect(alphaRuns.some((r) => startedOf(task.id, r.id)?.fallbackFrom !== undefined)).toBe(false);
+    expect(h.sleeps).toEqual([1, 2]);
+    const key = { taskId: task.id, subtaskId: subtaskOf(task.id, 'S1').id, kind: 'implement' } as const;
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(false);
+  });
+
+  it('switches X -> Y then waits/gives up without switching as fallback when Y also fails', async () => {
+    const h = start({
+      agents: {
+        alpha: {
+          scenario: { models: ['X', 'Y'], failModels: ['X', 'Y'], prompts: [[...doneSteps]] },
+          model: 'X',
+          modelTiers: {
+            X: { tier: 'balanced', provider: 'p' },
+            Y: { tier: 'balanced', provider: 'q' },
+          },
+        },
+      },
+      plan: planOf(subtask('S1')),
+      rateLimitDelaysMs: [1],
+    });
+    const task = await runTask(h);
+
+    const alphaRuns = runsOf(task.id).filter((r) => r.agentId === 'alpha');
+    // X fails -> switch to Y; Y fails (no target left) -> waitThenGiveUp retry runs on default (undefined), without fallbackFrom
+    expect(alphaRuns.map((r) => r.modelRequested)).toEqual(['X', 'Y', undefined]);
+    expect(startedOf(task.id, alphaRuns[1]!.id)).toMatchObject({ fallbackFrom: alphaRuns[0]!.id });
+    expect(startedOf(task.id, alphaRuns[2]!.id)).not.toHaveProperty('fallbackFrom');
+    expect(h.sleeps).toEqual([1]);
+    const key = { taskId: task.id, subtaskId: subtaskOf(task.id, 'S1').id, kind: 'implement' } as const;
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(false);
+  });
+
+  it('cooling X on entry runs null once: does not switch if only X, switches to Y if Y exists', async () => {
+    const hNoY = start({
+      agents: {
+        alpha: {
+          scenario: { models: ['X'], prompts: [[{ error: { message: '429 rate limit' } }]] },
+          model: 'X',
+        },
+      },
+      plan: planOf(subtask('S1')),
+      rateLimitDelaysMs: [1],
+    });
+    hNoY.engine.selector.coolDown('alpha', 'X');
+    const tNoY = await runTask(hNoY);
+    const runsNoY = runsOf(tNoY.id).filter((r) => r.agentId === 'alpha');
+    expect(runsNoY.map((r) => r.modelRequested)).toEqual([undefined, undefined]);
+    expect(runsNoY.some((r) => startedOf(tNoY.id, r.id)?.fallbackFrom !== undefined)).toBe(false);
+
+    let offset = 0;
+    const clock: Clock = { ...systemClock, now: () => Date.now() + offset };
+    const hWithY = start({
+      agents: {
+        alpha: {
+          scenario: {
+            models: ['X', 'Y'],
+            prompts: [[{ error: { message: '429 rate limit' } }], [...doneSteps]],
+          },
+          stateful: true,
+          model: 'X',
+          modelTiers: {
+            X: { tier: 'balanced', provider: 'p' },
+            Y: { tier: 'balanced', provider: 'q' },
+          },
+        },
+      },
+      plan: planOf(subtask('S1')),
+      rateLimitDelaysMs: [1],
+      clock,
+    });
+    hWithY.engine.selector.coolDown('alpha', 'X');
+    hWithY.engine.selector.coolDown('alpha', 'Y');
+    hWithY.bus.on('run.started', (e) => {
+      if (e.runId && store.runs.get(e.runId)?.kind === 'implement') {
+        offset = 1_000_000;
+      }
+    });
+    const tWithY = await runTask(hWithY);
+    expect(subtaskOf(tWithY.id, 'S1').state).toBe('merged');
+    const runsWithY = runsOf(tWithY.id).filter((r) => r.agentId === 'alpha');
+    expect(runsWithY.map((r) => [r.modelRequested, r.state])).toEqual([
+      [undefined, 'failed'],
+      ['Y', 'succeeded'],
+    ]);
+    expect(startedOf(tWithY.id, runsWithY[1]!.id)).toMatchObject({ fallbackFrom: runsWithY[0]!.id });
+    expect(hWithY.sleeps).toEqual([]);
+    const keyY = { taskId: tWithY.id, subtaskId: subtaskOf(tWithY.id, 'S1').id, kind: 'implement' } as const;
+    expect(hWithY.engine.selector.consumeSwitch(keyY)).toBe(true);
+    expect(hWithY.engine.selector.consumeSwitch(keyY)).toBe(true);
+    expect(hWithY.engine.selector.consumeSwitch(keyY)).toBe(false);
   });
 });

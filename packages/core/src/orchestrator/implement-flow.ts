@@ -185,9 +185,26 @@ export class ImplementFlow {
     if (unsaved) return { kind: 'failed', reason: `workspace_dirty: ${unsaved}` };
     const failure = classifyFailure(outcome);
     const switchKey = { taskId: this.taskId, subtaskId: this.input.subtaskId, kind: this.kind };
-    const { selector } = this.deps;
-    selector?.noteFailure(failure, this.input.agentId, this.currentModel);
-    const switchAvailable = this.currentModel !== undefined && (selector?.canSwitch(switchKey) ?? false);
+    const { selector, registry } = this.deps;
+    const detail = taskService.getTask(this.taskId);
+    const subtask = this.subtask(detail);
+    const plan = detail.plans.find((p) => p.id === subtask.planId);
+    const agentCfg = registry?.config(this.input.agentId);
+    const failedModel =
+      this.currentModel ??
+      detail.runs.find((r) => r.id === runId)?.model ??
+      agentCfg?.model ??
+      undefined;
+    selector?.noteFailure(failure, this.input.agentId, failedModel);
+    const nextExclude =
+      failedModel && !this.failedModels.includes(failedModel)
+        ? [...this.failedModels, failedModel]
+        : this.failedModels;
+    const hasSwitchTarget =
+      selector !== undefined &&
+      agentCfg !== undefined &&
+      this.selectModelSelection(detail, subtask, plan, nextExclude, true).ok;
+    const switchAvailable = (selector?.canSwitch(switchKey) ?? false) && hasSwitchTarget;
     const { step, counters } = nextStep(failure, outcome, this.counters, this.deps.rateLimitDelaysMs, {
       modelSource: this.currentModelSource,
       switchAvailable,
@@ -203,9 +220,11 @@ export class ImplementFlow {
     switch (step.kind) {
       case 'switch_model':
         // Not a retry: the counters are untouched and the next run is on another model.
-        if (this.currentModel !== undefined && selector) {
+        if (selector) {
           selector.consumeSwitch(switchKey);
-          this.failedModels.push(this.currentModel);
+          if (failedModel && !this.failedModels.includes(failedModel)) {
+            this.failedModels.push(failedModel);
+          }
           this.fallbackFrom = runId;
         }
         return this.next(0);
@@ -232,16 +251,17 @@ export class ImplementFlow {
     return undefined;
   }
 
-  /** The model for the next run of this flow (spec sections 4 and 5); the models that failed are left out. */
-  private selectModel(
+  private selectModelSelection(
     detail: TaskDetail,
     subtask: SubtaskRecord,
     plan: TaskDetail['plans'][number] | undefined,
-  ): { model: string | undefined; modelSource: ModelSource; ignoredPreferredModel?: string } {
+    exclude: readonly string[],
+    forSwitch: boolean,
+  ) {
     const { selector, registry } = this.deps;
     const agentId = this.input.agentId;
     const agent = registry?.config(agentId);
-    if (!selector || !agent) return { model: undefined, modelSource: 'default' };
+    if (!selector || !agent) return { ok: false as const };
     const planSubtask = plan?.body.subtasks.find((s) => s.key === subtask.key);
     // A fix keeps the model of the work it fixes, which is the last successful run of this agent.
     const previous = detail.runs
@@ -253,7 +273,7 @@ export class ImplementFlow {
           r.state === 'succeeded',
       )
       .at(-1);
-    const selection = selector.select({
+    const input = {
       kind: this.kind,
       agentId,
       agent,
@@ -267,8 +287,18 @@ export class ImplementFlow {
       previousModel: previous ? (previous.model ?? null) : undefined,
       previousModelSource: previous?.modelSource,
       escalate: subtask.reviewRound >= 2 || (this.input.conflictFix?.round ?? 0) >= 2,
-      exclude: this.failedModels,
-    });
+      exclude,
+    };
+    return forSwitch ? selector.selectSwitchTarget(input) : selector.select(input);
+  }
+
+  /** The model for the next run of this flow (spec sections 4 and 5); the models that failed are left out. */
+  private selectModel(
+    detail: TaskDetail,
+    subtask: SubtaskRecord,
+    plan: TaskDetail['plans'][number] | undefined,
+  ): { model: string | undefined; modelSource: ModelSource; ignoredPreferredModel?: string } {
+    const selection = this.selectModelSelection(detail, subtask, plan, this.failedModels, false);
     if (!selection.ok) return { model: undefined, modelSource: 'default' };
     return {
       model: selection.model ?? undefined,

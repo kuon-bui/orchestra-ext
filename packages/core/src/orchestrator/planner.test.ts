@@ -557,5 +557,30 @@ describe('Planner', () => {
       expect(inputs[0]?.availableModels ?? []).toEqual([]);
       expect(service.getTask(task.id).plans[0]?.body.subtasks[0]?.preferredModel).toBe('zz/nope');
     });
+
+    it('planner on sole model X failing model_failed does not re-run default as switch and leaves switch budget intact', async () => {
+      const selector = new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 });
+      const { planner } = harness(
+        {
+          models: ['X'],
+          failModels: ['X'],
+          prompts: [[{ result: { summary: 'ok', subtasks: [] } }]],
+        },
+        withPlanner('mock'),
+        selector,
+        { model: 'X' },
+      );
+      const task = await newTask();
+      const result = await planner.plan(task.id);
+      expect(result.state).toBe('failed');
+      const planRuns = runs(task.id);
+      expect(planRuns).toHaveLength(3); // MAX_PLAN_ATTEMPTS = 3 attempts, 1 run each (no switch run)
+      expect(eventsOf(task.id, 'run.started').every((e) => (e.payload as Record<string, unknown>).fallbackFrom === undefined)).toBe(true);
+      const key = { taskId: task.id, subtaskId: null, kind: 'plan' as const };
+      expect(selector.consumeSwitch(key)).toBe(true);
+      expect(selector.consumeSwitch(key)).toBe(true);
+      expect(selector.consumeSwitch(key)).toBe(true);
+      expect(selector.consumeSwitch(key)).toBe(false);
+    });
   });
 });

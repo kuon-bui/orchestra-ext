@@ -326,14 +326,31 @@ export class Planner {
       }
       if (outcome.state === 'succeeded') return { ok: true, outcome };
       const failure = classifyFailure(outcome);
-      selector?.noteFailure(failure, agentId, model);
+      const runModel = this.options.taskService.getTask(task.id).runs.find((r) => r.id === handle.runId)?.model;
+      const failedModel = model ?? runModel ?? agentCfg?.model ?? undefined;
+      selector?.noteFailure(failure, agentId, failedModel);
+      const nextExclude =
+        failedModel && !failedModels.includes(failedModel) ? [...failedModels, failedModel] : failedModels;
+      const hasTarget =
+        selector !== undefined &&
+        agentCfg !== undefined &&
+        selector.selectSwitchTarget({
+          kind: 'plan',
+          agentId,
+          agent: agentCfg,
+          available: registry.models(agentId),
+          pins: task.models,
+          exclude: nextExclude,
+        }).ok;
       const { step } = nextStep(failure, outcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
         modelSource,
-        switchAvailable: model !== undefined && (selector?.canSwitch(switchKey) ?? false),
+        switchAvailable: hasTarget && (selector?.canSwitch(switchKey) ?? false),
       });
-      if (step.kind === 'switch_model' && model !== undefined && selector) {
+      if (step.kind === 'switch_model' && selector) {
         selector.consumeSwitch(switchKey);
-        failedModels.push(model);
+        if (failedModel && !failedModels.includes(failedModel)) {
+          failedModels.push(failedModel);
+        }
         fallbackFrom = handle.runId;
         continue;
       }

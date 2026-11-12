@@ -431,12 +431,29 @@ class DefaultIntegrator implements Integrator {
       const outcome = await handle.done;
       if (outcome.state === 'succeeded') return { runId: handle.runId, outcome };
       const failureKind = classifyFailure(outcome);
-      selector?.noteFailure(failureKind, agentId, model);
+      const detail = this.modules.taskService.getTask(taskId);
+      const agentCfg = this.modules.registry.config(agentId);
+      const runModel = detail.runs.find((r) => r.id === handle.runId)?.model;
+      const failedModel = model ?? runModel ?? agentCfg?.model ?? undefined;
+      selector?.noteFailure(failureKind, agentId, failedModel);
+      const nextExclude =
+        failedModel && !failedModels.includes(failedModel) ? [...failedModels, failedModel] : failedModels;
+      const hasTarget =
+        selector !== undefined &&
+        agentCfg !== undefined &&
+        selector.selectSwitchTarget({
+          kind: 'integrate_fix',
+          agentId,
+          agent: agentCfg,
+          available: this.modules.registry.models(agentId),
+          pins: detail.task.models,
+          exclude: nextExclude,
+        }).ok;
       const { step } = nextStep(failureKind, outcome, NO_RETRIES, RATE_LIMIT_DELAYS_MS, {
         modelSource,
-        switchAvailable: model !== undefined && (selector?.canSwitch(switchKey) ?? false),
+        switchAvailable: hasTarget && (selector?.canSwitch(switchKey) ?? false),
       });
-      if (step.kind !== 'switch_model' || model === undefined || !selector) {
+      if (step.kind !== 'switch_model' || !selector) {
         return { runId: handle.runId, outcome };
       }
       // The failed run's partial edits must not be committed with the next run's: keep them aside first, and
@@ -456,7 +473,9 @@ class DefaultIntegrator implements Integrator {
         return { runId: handle.runId, outcome };
       }
       selector.consumeSwitch(switchKey);
-      failedModels.push(model);
+      if (failedModel && !failedModels.includes(failedModel)) {
+        failedModels.push(failedModel);
+      }
       fallbackFrom = handle.runId;
     }
   }

@@ -1095,5 +1095,37 @@ describe('verify command policy', () => {
       expect(taskOf(task.id).state).toBe('awaiting_user_review');
       expect(taskOf(task.id).integration).toEqual({ verifyFailed: true });
     });
+
+    it('integrate_fix on sole model X failing model_failed does not switch back to null/default and leaves switch budget intact', async () => {
+      const report = (file: string) => ({ status: 'done', summary: 'done', changedFiles: [file] });
+      const write = (file: string) => ({ writeFile: { path: file, content: 'x\n', via: 'direct' } });
+      const h = start({
+        agents: {
+          impl: { scenario: { prompts: [[write('src/S1.txt'), { result: report('src/S1.txt') }]] } },
+          alpha: {
+            scenario: { models: ['X'], failModels: ['X'], prompts: [[{ say: 'never' }]] },
+            model: 'X',
+          },
+        },
+        implementers: ['alpha', 'impl'],
+        plan: planOf([subtask('S1', { preferredAgent: 'impl' })]),
+        verify: [check('src/S1.txt', 'src/fixed.txt')],
+        maxIntegrationFixes: 1,
+      });
+      const task = await runTask(h);
+
+      expect(taskOf(task.id).state).toBe('awaiting_user_review');
+      expect(taskOf(task.id).integration).toEqual({ verifyFailed: true });
+      const fixes = runsOf(task.id).filter((r) => r.kind === 'integrate_fix');
+      expect(fixes).toHaveLength(1);
+      expect(payloads(task.id, 'run.started').filter((p) => p.kind === 'integrate_fix')[0]).not.toHaveProperty(
+        'fallbackFrom',
+      );
+      const key = { taskId: task.id, subtaskId: null, kind: 'integrate_fix' as const };
+      expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+      expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+      expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+      expect(h.engine.selector.consumeSwitch(key)).toBe(false);
+    });
   });
 });

@@ -206,6 +206,9 @@ export class Scheduler {
       if (pairs.some((e) => e.agentId === agentId && norm(e.model) === norm(sel.model))) {
         continue;
       }
+      if (sel.model === null && !cfg.model && pairs.some((e) => e.agentId === agentId)) {
+        continue;
+      }
 
       choices.push({
         agentId,

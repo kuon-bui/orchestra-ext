@@ -24,6 +24,10 @@ export type Selection =
   | { ok: true; model: string | null; source: ModelSource; ignoredPreferredModel?: string }
   | { ok: false; reason: 'pair_conflict' };
 
+export type SwitchTargetSelection =
+  | { ok: true; model: string | null; source: ModelSource; ignoredPreferredModel?: string }
+  | { ok: false; reason: 'pair_conflict' | 'no_target' };
+
 export const targetTier = (
   kind: RunKind,
   complexity: Complexity | undefined,
@@ -120,6 +124,18 @@ export class ModelSelector {
     return true;
   }
 
+  selectSwitchTarget(input: SelectInput): SwitchTargetSelection {
+    const sel = this.select(input);
+    if (!sel.ok) return sel;
+    if (sel.model === null) {
+      const def = input.agent.model;
+      if (!def || input.exclude?.includes(def)) {
+        return { ok: false, reason: 'no_target' };
+      }
+    }
+    return sel;
+  }
+
   select(input: SelectInput): Selection {
     const isExcluded = (m: string) => input.exclude?.includes(m) === true;
     const isCooling = (m: string) => this.isCoolingDown(input.agentId, m);
@@ -142,12 +158,14 @@ export class ModelSelector {
     // Fix without escalate keeps previousModel
     if (input.kind === 'fix' && !input.escalate && input.previousModel !== undefined) {
       if (input.previousModel === null) {
-        if (conflictsWithAvoidPair(null)) {
-          return { ok: false, reason: 'pair_conflict' };
+        const def = input.agent.model;
+        if (!def || (!isExcluded(def) && !isCooling(def))) {
+          if (conflictsWithAvoidPair(null)) {
+            return { ok: false, reason: 'pair_conflict' };
+          }
+          return { ok: true, model: null, source: input.previousModelSource ?? 'default' };
         }
-        return { ok: true, model: null, source: input.previousModelSource ?? 'default' };
-      }
-      if (!isExcluded(input.previousModel) && !isCooling(input.previousModel)) {
+      } else if (!isExcluded(input.previousModel) && !isCooling(input.previousModel)) {
         if (!conflictsWithAvoidPair(input.previousModel)) {
           return {
             ok: true,

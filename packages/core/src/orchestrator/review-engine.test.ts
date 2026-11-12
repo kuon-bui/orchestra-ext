@@ -1125,6 +1125,85 @@ describe('a task that stops mid-review', () => {
     expectSlotsBalanced(h);
   });
 
+  it('reviewer with sole model X failing model_failed does not decrement switch budget and moves to next reviewer', async () => {
+    const h = start({
+      agents: {
+        alpha: { scenario: IMPLEMENT, roles: ['implementer'] },
+        rev1: {
+          scenario: { models: ['X'], failModels: ['X'], prompts: [[{ result: review('approve') }]] },
+          roles: ['reviewer'],
+          model: 'X',
+        },
+        rev2: { scenario: 'review-approve', roles: ['reviewer'] },
+      },
+      reviewers: ['rev1', 'rev2'],
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    expect(runsOf(task.id).filter((r) => r.kind === 'review').map((r) => r.agentId)).toEqual(['rev1', 'rev2']);
+    const key = { taskId: task.id, subtaskId: subtaskOf(task.id, 'S1').id, kind: 'review' as const };
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(false);
+    expectSlotsBalanced(h);
+  });
+
+  it('reviewer running null while default X cooled down switches to Y on model_failed and consumes 1 switch', async () => {
+    let offset = 0;
+    const clock = {
+      now: () => Date.now() + offset,
+      setTimeout: (fn: () => void, ms?: number) => setTimeout(fn, ms),
+      clearTimeout: (id: NodeJS.Timeout) => clearTimeout(id),
+    };
+    const h = start({
+      agents: {
+        alpha: { scenario: IMPLEMENT, roles: ['implementer'] },
+        rev: {
+          scenario: {
+            models: ['X', 'Y'],
+            prompts: [[{ error: { message: 'rate limit exceeded (429)' } }], [{ result: review('approve') }]],
+          },
+          stateful: true,
+          roles: ['reviewer'],
+          model: 'X',
+          modelTiers: {
+            X: { tier: 'balanced', provider: 'p' },
+            Y: { tier: 'balanced', provider: 'q' },
+          },
+        },
+      },
+      reviewers: ['rev'],
+      plan: planOf(subtask('S1')),
+      clock,
+    });
+    h.engine.selector.coolDown('rev', 'X');
+    h.engine.selector.coolDown('rev', 'Y');
+    const bus = (h.engine as unknown as { options: { bus: { on: (type: string, fn: (e: CoreEvent) => void) => void } } })
+      .options.bus;
+    bus.on('run.started', (e) => {
+      const run = store.runs.get(e.runId!);
+      if (run?.kind === 'review') {
+        offset = 1_000_000;
+      }
+    });
+    const task = await runTask(h);
+
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    const revs = runsOf(task.id).filter((r) => r.kind === 'review');
+    expect(revs.map((r) => [r.modelRequested, r.state])).toEqual([
+      [undefined, 'failed'],
+      ['Y', 'succeeded'],
+    ]);
+    const key = { taskId: task.id, subtaskId: subtaskOf(task.id, 'S1').id, kind: 'review' as const };
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(true);
+    expect(h.engine.selector.consumeSwitch(key)).toBe(false);
+    expectSlotsBalanced(h);
+  });
+
   it('read_only reviewer with sessionModes gets fs_write rejected, falls back to resultInText, and records permission_requests', async () => {
     const h = start({
       agents: {
