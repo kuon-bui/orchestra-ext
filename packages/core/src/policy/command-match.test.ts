@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  canonicalizeAllowCommand,
   commandLineOf,
   extractLeafCommands,
   hasShellSyntax,
@@ -7,6 +8,8 @@ import {
   normalizeCommandTokens,
   splitCommand,
   splitShellOperators,
+  stripStreamRedirects,
+  unwrapSafeShell,
   unwrapSubshell,
 } from './command-match.ts';
 
@@ -150,6 +153,55 @@ describe('extractLeafCommands', () => {
     expect(extractLeafCommands('echo $(git push)')).toContain('git push');
     expect(extractLeafCommands('bash -xc "git push"')).toEqual(['git push']);
     expect(extractLeafCommands('sudo git push origin main')).toEqual(['git push origin main']);
+  });
+});
+
+describe('stripStreamRedirects', () => {
+  it('removes standalone unquoted [1|2]>&[1|2] tokens only', () => {
+    expect(stripStreamRedirects('npm test 2>&1')).toBe('npm test');
+    expect(stripStreamRedirects('npm test 1>&2')).toBe('npm test');
+    expect(stripStreamRedirects('npm test >&2')).toBe('npm test');
+    expect(stripStreamRedirects('npm test >&1')).toBe('npm test');
+  });
+
+  it('preserves quoted redirects, file redirects, unknown descriptors, and newlines', () => {
+    expect(stripStreamRedirects('echo "2>&1"')).toBe('echo "2>&1"');
+    expect(stripStreamRedirects("echo '2>&1'")).toBe("echo '2>&1'");
+    expect(stripStreamRedirects('npm test 2>&3')).toBe('npm test 2>&3');
+    expect(stripStreamRedirects('npm test >&file')).toBe('npm test >&file');
+    expect(stripStreamRedirects('npm test &>out')).toBe('npm test &>out');
+    expect(stripStreamRedirects('npm test foo2>&1')).toBe('npm test foo2>&1');
+    expect(hasShellSyntax(stripStreamRedirects('npm test\n2>&1'))).toBe(true);
+  });
+});
+
+describe('unwrapSafeShell', () => {
+  it('unwraps one safe shell wrapper layer with closed harmless flags', () => {
+    expect(
+      unwrapSafeShell(String.raw`"C:\Program Files\PowerShell\7\pwsh.exe" -Command 'npm test 2>&1'`),
+    ).toBe('npm test 2>&1');
+    expect(unwrapSafeShell("pwsh -NoProfile -NoLogo -NonInteractive -Command 'npm test'")).toBe('npm test');
+    expect(unwrapSafeShell("bash -lc 'npm test'")).toBe('npm test');
+    expect(unwrapSafeShell('cmd /c "npm test"')).toBe('npm test');
+    expect(unwrapSafeShell('cmd /c npm test 2>&1')).toBe('npm test 2>&1');
+  });
+
+  it('refuses to unwrap unsafe flags, extra trailing tokens, other wrappers, and unwraps at most one layer', () => {
+    const cases = [
+      "pwsh -ExecutionPolicy Bypass -Command 'npm test'",
+      'pwsh -EncodedCommand AAA',
+      'pwsh -File script.ps1',
+      "env FOO=1 sh -c 'npm test'",
+      "sudo sh -c 'npm test'",
+      "bash -lc 'npm test' && rm -rf x",
+      "bash -lc 'npm test'&&rm -rf x",
+      "pwsh -Command 'npm test' extra",
+    ];
+    for (const c of cases) {
+      expect(unwrapSafeShell(c), c).toBe(c);
+    }
+    expect(unwrapSafeShell('pwsh -Command "bash -c \'npm test\'"')).toBe("bash -c 'npm test'");
+    expect(canonicalizeAllowCommand(`"C:\\pwsh.exe" -Command 'npm test 2>&1'`)).toBe('npm test');
   });
 });
 

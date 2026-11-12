@@ -39,7 +39,8 @@ function normalizeExecutable(exe: string): string {
   return named.replace(EXECUTABLE_EXT, '').toLowerCase();
 }
 
-const quoteArg = (arg: string): string => (arg === '' || /\s/.test(arg) ? `"${arg}"` : arg);
+const quoteArg = (arg: string): string =>
+  arg === '' || /\s/.test(arg) ? (arg.includes('"') && !arg.includes("'") ? `'${arg}'` : `"${arg}"`) : arg;
 
 function join(tokens: string[]): string {
   const [exe, ...rest] = tokens;
@@ -76,6 +77,167 @@ const SHELL_SYNTAX = /[&|;<>()`$\r\n]/;
  */
 export function hasShellSyntax(line: string): boolean {
   return SHELL_SYNTAX.test(line);
+}
+
+type ScannedToken = {
+  value: string;
+  raw: string;
+  quoted: boolean;
+  cleanlyQuoted: boolean;
+  hasUnquotedNewlineBefore: boolean;
+  start: number;
+  end: number;
+};
+
+const STREAM_REDIRECT = /^[12]?>&[12]$/;
+const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
+const POSIX_HARMLESS_FLAGS = new Set(['-l', '--login']);
+const POSIX_CMD_FLAGS = new Set(['-c', '-lc']);
+const PWSH_SHELLS = new Set(['pwsh', 'powershell']);
+const PWSH_HARMLESS_FLAGS = new Set(['-noprofile', '-nologo', '-noninteractive']);
+const PWSH_CMD_FLAGS = new Set(['-command', '-c']);
+
+function scanCommandTokens(line: string): { tokens: ScannedToken[]; hasTrailingNewline: boolean } {
+  const tokens: ScannedToken[] = [];
+  let i = 0;
+  const n = line.length;
+  let sawNewline = false;
+
+  while (i < n) {
+    while (i < n && /\s/.test(line[i]!)) {
+      if (line[i] === '\r' || line[i] === '\n') sawNewline = true;
+      i++;
+    }
+    if (i >= n) break;
+
+    const start = i;
+    const hasUnquotedNewlineBefore = sawNewline;
+    sawNewline = false;
+    let value = '';
+    let quoted = false;
+    let quote: '"' | "'" | undefined;
+    const firstQuote = line[i] === '"' || line[i] === "'" ? line[i] : undefined;
+    let closedAtEnd = false;
+    let exitedInitialQuote = false;
+
+    while (i < n) {
+      const ch = line[i]!;
+      if (quote !== undefined) {
+        if (ch === quote) {
+          quote = undefined;
+          if (firstQuote !== undefined && i + 1 < n && !/\s/.test(line[i + 1]!)) {
+            exitedInitialQuote = true;
+          } else if (firstQuote !== undefined && (i + 1 >= n || /\s/.test(line[i + 1]!))) {
+            closedAtEnd = true;
+          }
+        } else {
+          value += ch;
+        }
+        i++;
+      } else if (ch === '"' || ch === "'") {
+        if (i > start) exitedInitialQuote = true;
+        quoted = true;
+        quote = ch;
+        i++;
+      } else if (/\s/.test(ch)) {
+        break;
+      } else {
+        if (firstQuote !== undefined) exitedInitialQuote = true;
+        value += ch;
+        i++;
+      }
+    }
+
+    const raw = line.slice(start, i);
+    const cleanlyQuoted =
+      firstQuote !== undefined &&
+      quote === undefined &&
+      closedAtEnd &&
+      !exitedInitialQuote &&
+      raw.length >= 2;
+    tokens.push({ value, raw, quoted, cleanlyQuoted, hasUnquotedNewlineBefore, start, end: i });
+  }
+
+  return { tokens, hasTrailingNewline: sawNewline };
+}
+
+/** Removes only standalone unquoted tokens matching `[1|2]>&[1|2]`, preserving quotes and newlines. */
+export function stripStreamRedirects(line: string): string {
+  const { tokens } = scanCommandTokens(line);
+  const toRemove = tokens.filter((t) => !t.quoted && STREAM_REDIRECT.test(t.value));
+  if (toRemove.length === 0) return line;
+  let out = line;
+  for (let k = toRemove.length - 1; k >= 0; k--) {
+    const t = toRemove[k]!;
+    let left = t.start;
+    while (left > 0 && (out[left - 1] === ' ' || out[left - 1] === '\t')) left--;
+    let right = t.end;
+    while (right < out.length && (out[right] === ' ' || out[right] === '\t')) right++;
+    const needSpace =
+      left > 0 &&
+      right < out.length &&
+      out[left - 1] !== '\r' &&
+      out[left - 1] !== '\n' &&
+      out[right] !== '\r' &&
+      out[right] !== '\n';
+    out = out.slice(0, left) + (needSpace ? ' ' : '') + out.slice(right);
+  }
+  return out;
+}
+
+/** Unwraps at most one safe outer shell wrapper layer when the line is strictly one shell call. */
+export function unwrapSafeShell(line: string): string {
+  const { tokens, hasTrailingNewline } = scanCommandTokens(line);
+  if (tokens.length < 3 || hasTrailingNewline) return line;
+  if (tokens.some((t) => t.hasUnquotedNewlineBefore)) return line;
+
+  const exe = normalizeExecutable(tokens[0]!.value);
+
+  if (POSIX_SHELLS.has(exe)) {
+    let i = 1;
+    while (i < tokens.length && !tokens[i]!.quoted && POSIX_HARMLESS_FLAGS.has(tokens[i]!.value)) i++;
+    if (i >= tokens.length || tokens[i]!.quoted || !POSIX_CMD_FLAGS.has(tokens[i]!.value)) return line;
+    if (i + 1 !== tokens.length - 1) return line;
+    const inner = tokens[i + 1]!;
+    if (inner.quoted && !inner.cleanlyQuoted) return line;
+    return inner.value;
+  }
+
+  if (PWSH_SHELLS.has(exe)) {
+    let i = 1;
+    while (i < tokens.length && !tokens[i]!.quoted && PWSH_HARMLESS_FLAGS.has(tokens[i]!.value.toLowerCase())) {
+      i++;
+    }
+    if (i >= tokens.length || tokens[i]!.quoted || !PWSH_CMD_FLAGS.has(tokens[i]!.value.toLowerCase())) {
+      return line;
+    }
+    if (i + 1 !== tokens.length - 1) return line;
+    const inner = tokens[i + 1]!;
+    if (inner.quoted && !inner.cleanlyQuoted) return line;
+    return inner.value;
+  }
+
+  if (exe === 'cmd') {
+    if (tokens[1]!.quoted || tokens[1]!.value.toLowerCase() !== '/c') return line;
+    const rest = tokens.slice(2);
+    if (rest.length === 0) return line;
+    if (rest.length === 1) {
+      const inner = rest[0]!;
+      if (inner.quoted && !inner.cleanlyQuoted) return line;
+      return inner.value;
+    }
+    if (rest[0]!.quoted) return line;
+    if (rest.some((t) => !t.quoted && !STREAM_REDIRECT.test(t.value) && SHELL_SYNTAX.test(t.value))) {
+      return line;
+    }
+    return rest.map((t) => t.raw).join(' ');
+  }
+
+  return line;
+}
+
+export function canonicalizeAllowCommand(line: string): string {
+  return stripStreamRedirects(unwrapSafeShell(line));
 }
 
 /**

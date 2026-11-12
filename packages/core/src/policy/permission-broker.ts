@@ -8,6 +8,7 @@ import { newId } from '../util/ids.ts';
 import type { Logger } from '../util/log.ts';
 import { ensureInside } from '../util/path-guard.ts';
 import {
+  canonicalizeAllowCommand,
   checkDenySafetyNet,
   commandLineOf,
   extractLeafCommands,
@@ -122,7 +123,8 @@ export function explain(
   }
   if (!allInside(worktree, paths)) return deny('outside_worktree');
 
-  const normalized = command !== undefined ? normalizeCommandLine(command) : undefined;
+  const allowTarget = command !== undefined ? canonicalizeAllowCommand(command) : undefined;
+  const normalized = allowTarget !== undefined ? normalizeCommandLine(allowTarget) : undefined;
   const isAlwaysAllowed =
     normalized !== undefined && taskAllowAlways?.has(normalized) && !hasSensitiveEnv(env);
   if (isAlwaysAllowed) {
@@ -148,10 +150,10 @@ export function explain(
       if (runMode === 'read_only') return deny('read_only');
 
       // Auto-allow via allowCommands requires simple commands without shell syntax.
-      const allowsShell = command !== undefined && !hasShellSyntax(command);
+      const allowsShell = allowTarget !== undefined && !hasShellSyntax(allowTarget);
       const isListedInAllowCommands =
         allowsShell &&
-        (rules.allowCommands ?? []).some((p) => matchesCommand(p, command));
+        (rules.allowCommands ?? []).some((p) => matchesCommand(p, allowTarget));
 
       if (isListedInAllowCommands) {
         if (hasSensitiveEnv(env)) {
@@ -281,7 +283,7 @@ function extractCommand(detail: unknown): string | undefined {
       ? raw.args.map(String)
       : undefined;
   if (typeof rawCommand === 'string') {
-    return rawArgs ? commandLineOf(rawCommand, rawArgs) : normalizeCommandLine(rawCommand);
+    return rawArgs ? commandLineOf(rawCommand, rawArgs) : rawCommand;
   }
   if (Array.isArray(rawCommand) && rawCommand.length > 0) {
     const [first, ...rest] = rawCommand.map(String);
@@ -445,7 +447,7 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
                 set = new Set();
                 taskAllowAlways.set(p.ctx.taskId, set);
               }
-              set.add(normalizeCommandLine(cmd));
+              set.add(normalizeCommandLine(canonicalizeAllowCommand(cmd)));
             }
           }
         } else {
@@ -559,11 +561,12 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
     if (targets.some((leaf) => deny.some((p) => matchesCommand(p, leaf)))) {
       return { verdict: 'deny', reason: 'deny_list' };
     }
-    const command = normalizeCommandLine(input.command);
+    const allowTarget = canonicalizeAllowCommand(input.command);
+    const command = normalizeCommandLine(allowTarget);
     if (input.source === 'plan' && input.autoApprovedPlan) {
       // Shell syntax first: a pattern such as `npm run *` would otherwise also cover `npm run x && rm …`.
       const allow = [...(rules.allowCommands ?? []), ...(input.allowCommands ?? [])];
-      const listed = !hasShellSyntax(input.command) && allow.some((p) => matchesCommand(p, command));
+      const listed = !hasShellSyntax(allowTarget) && allow.some((p) => matchesCommand(p, command));
       return listed
         ? { verdict: 'allow', reason: 'allow_list' }
         : { verdict: 'deny', reason: 'unapproved_plan_verify' };

@@ -975,3 +975,173 @@ describe('decideVerify', () => {
   });
 });
 
+describe('2>&1 stream redirects and safe shell unwrapping', () => {
+  const allowRules = { allowCommands: ['npm test', 'npm run *', 'echo *'] };
+
+  it('allows allowlisted commands with standalone unquoted [1|2]>&[1|2]', () => {
+    for (const cmd of ['npm test 2>&1', 'npm test 1>&2', 'npm test >&2']) {
+      expect(explain(input({ tool: 'terminal', command: cmd }), allowRules)).toEqual({
+        verdict: 'allow',
+        reason: 'allow_list',
+      });
+    }
+  });
+
+  it('still asks/denies pipes, file redirects, chained commands, unknown descriptors, quoted 2>&1, read_only, and sensitive_env', () => {
+    for (const cmd of [
+      'npm test 2>&1 | tee x',
+      'npm test > out.txt 2>&1',
+      'npm test 2>&3',
+      'npm test >&file',
+      'npm test 2>&1; rm x',
+      'echo "2>&1"',
+    ]) {
+      expect(explain(input({ tool: 'terminal', command: cmd }), allowRules).verdict, cmd).toBe('ask');
+    }
+    expect(explain(input({ tool: 'terminal', command: 'npm test 2>&1 && rm -rf x' }), allowRules)).toEqual({
+      verdict: 'deny',
+      reason: 'deny_list',
+    });
+    expect(explain(input({ tool: 'terminal', command: "pwsh -Command 'git push x'" }), allowRules)).toEqual({
+      verdict: 'deny',
+      reason: 'deny_list',
+    });
+    expect(
+      explain(input({ runMode: 'read_only', tool: 'terminal', command: 'npm test 2>&1' }), allowRules),
+    ).toEqual({ verdict: 'deny', reason: 'read_only' });
+    expect(
+      explain(input({ tool: 'terminal', command: 'npm test 2>&1', env: { PATH: '/evil' } }), allowRules),
+    ).toEqual({ verdict: 'ask', reason: 'sensitive_env' });
+  });
+
+  it('allows safe shell wrappers around allowlisted commands and still blocks unsafe wrappers or inner shell syntax', () => {
+    for (const cmd of [
+      "pwsh.exe -Command 'npm test 2>&1'",
+      "pwsh -NoProfile -Command 'npm test'",
+      "bash -lc 'npm test'",
+    ]) {
+      expect(explain(input({ tool: 'terminal', command: cmd }), allowRules), cmd).toEqual({
+        verdict: 'allow',
+        reason: 'allow_list',
+      });
+    }
+    for (const cmd of [
+      "pwsh -Command 'npm test; rm x'",
+      "pwsh -ExecutionPolicy Bypass -Command 'npm test'",
+      'pwsh -EncodedCommand AAA',
+      "bash -lc 'npm test' && echo ok",
+    ]) {
+      expect(explain(input({ tool: 'terminal', command: cmd }), allowRules).verdict, cmd).toBe('ask');
+    }
+  });
+
+  it('auto-allows onPermission rawInput.command wrapped in pwsh and records original detail', async () => {
+    const bus = createEventBus();
+    const asker = vi.fn<Asker>(async () => 'reject');
+    const broker = createPermissionBroker({
+      store: fx.store,
+      publisher: createEventPublisher(fx.store, bus),
+      clock: systemClock,
+      asker,
+      logger: createTestLogger(),
+      allowCommands: ['npm test'],
+    });
+    const runId = fx.insertRun();
+    const h = broker.hooksFor({ runId, taskId: fx.taskId, mode: 'edit', worktree: fx.worktree });
+    const rawCmd = String.raw`"C:\Program Files\PowerShell\7\pwsh.exe" -Command 'npm test 2>&1'`;
+    const res = await h.onPermission(
+      {
+        id: 'req-pwsh',
+        tool: 'PowerShell',
+        detail: { kind: 'execute', rawInput: { command: rawCmd } },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+      new AbortController().signal,
+    );
+    expect(res).toEqual({ optionId: 'allow' });
+    expect(asker).not.toHaveBeenCalled();
+    expect(fx.store.permissions.get('req-pwsh')).toMatchObject({
+      decision: 'allow_once',
+      decidedBy: 'policy',
+      detail: expect.objectContaining({ rawInput: { command: rawCmd }, reason: 'allow_list' }),
+    });
+  });
+
+  it('allow_always stored from npm test 2>&1 matches pwsh -Command and bare npm test in same task', async () => {
+    const bus = createEventBus();
+    const asker = vi.fn<Asker>(async () => 'allow_always');
+    const broker = createPermissionBroker({
+      store: fx.store,
+      publisher: createEventPublisher(fx.store, bus),
+      clock: systemClock,
+      asker,
+      logger: createTestLogger(),
+    });
+    const runId = fx.insertRun();
+    const h = broker.hooksFor({ runId, taskId: fx.taskId, mode: 'edit', worktree: fx.worktree });
+
+    expect(await h.onTerminal({ command: 'npm', args: ['test', '2>&1'], cwd: fx.worktree, env: {} })).toBe(
+      'allow',
+    );
+    expect(asker).toHaveBeenCalledTimes(1);
+
+    expect(
+      await h.onTerminal({ command: 'pwsh', args: ['-Command', 'npm test 2>&1'], cwd: fx.worktree, env: {} }),
+    ).toBe('allow');
+    expect(await h.onTerminal({ command: 'npm', args: ['test'], cwd: fx.worktree, env: {} })).toBe('allow');
+    expect(asker).toHaveBeenCalledTimes(1);
+
+    asker.mockResolvedValueOnce('deny');
+    expect(
+      await h.onTerminal({ command: 'npm', args: ['test', '>', 'out.txt', '2>&1'], cwd: fx.worktree, env: {} }),
+    ).toBe('deny');
+    expect(asker).toHaveBeenCalledTimes(2);
+  });
+
+  it('decideVerify with autoApprovedPlan applies redirect stripping and safe shell unwrapping', () => {
+    const bus = createEventBus();
+    const broker = createPermissionBroker({
+      store: fx.store,
+      publisher: createEventPublisher(fx.store, bus),
+      clock: systemClock,
+      logger: createTestLogger(),
+      allowCommands: ['npm test'],
+    });
+    expect(
+      broker.decideVerify({
+        taskId: fx.taskId,
+        command: 'npm test 2>&1',
+        source: 'plan',
+        autoApprovedPlan: true,
+      }),
+    ).toEqual({ verdict: 'allow', reason: 'allow_list' });
+    expect(
+      broker.decideVerify({
+        taskId: fx.taskId,
+        command: "pwsh -Command 'npm test 2>&1'",
+        source: 'plan',
+        autoApprovedPlan: true,
+      }),
+    ).toEqual({ verdict: 'allow', reason: 'allow_list' });
+    expect(
+      broker.decideVerify({
+        taskId: fx.taskId,
+        command: "pwsh -Command 'npm test && rm -rf /'",
+        source: 'plan',
+        autoApprovedPlan: true,
+      }),
+    ).toEqual({ verdict: 'deny', reason: 'deny_list' });
+    expect(
+      broker.decideVerify({
+        taskId: fx.taskId,
+        command: "pwsh -Command 'npm test | tee out'",
+        source: 'plan',
+        autoApprovedPlan: true,
+      }),
+    ).toEqual({ verdict: 'deny', reason: 'unapproved_plan_verify' });
+  });
+});
+
