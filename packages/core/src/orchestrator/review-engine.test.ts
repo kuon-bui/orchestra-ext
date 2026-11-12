@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { MOCK_AGENT_MAIN, scenarioPath } from '@orchestra/mock-agent';
 import type {
+  AgentConfigV1,
   AgentRole,
   ConfigV1,
   CoreEvent,
@@ -76,6 +77,7 @@ type AgentSpec = {
   stateful?: boolean;
   /** Replaces the mock agent's executable (an agent that cannot be started). */
   command?: string;
+  sessionModes?: AgentConfigV1['sessionModes'];
 };
 
 const IMPLEMENT = 'implement-per-subtask';
@@ -102,6 +104,7 @@ function mockAgent(id: string, spec: AgentSpec, roles: AgentRole[]) {
     model: spec.model,
     modelTiers: spec.modelTiers,
     modelByKind: spec.modelByKind,
+    ...(spec.sessionModes ? { sessionModes: spec.sessionModes } : {}),
   };
 }
 
@@ -1119,6 +1122,59 @@ describe('a task that stops mid-review', () => {
       ['rev', undefined, 'succeeded'],
       ['rev', 'm1', 'succeeded'],
     ]);
+    expectSlotsBalanced(h);
+  });
+
+  it('read_only reviewer with sessionModes gets fs_write rejected, falls back to resultInText, and records permission_requests', async () => {
+    const h = start({
+      agents: {
+        alpha: { scenario: IMPLEMENT },
+        rev: {
+          scenario: {
+            modes: ['read-only', 'workspace-write', 'agent'],
+            defaultMode: 'agent',
+            prompts: [
+              [
+                {
+                  writeFile: {
+                    path: 'ORCHESTRA_RESULT.json',
+                    content: JSON.stringify(review('approve')),
+                    via: 'acp',
+                    onDeny: 'continue',
+                  },
+                },
+                { resultInText: review('approve') },
+              ],
+            ],
+          },
+          sessionModes: { read_only: 'read-only', ask: 'workspace-write', allow_listed: 'workspace-write' },
+        },
+      },
+      reviewers: ['rev'],
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    const perms = store.permissions.listByTask(task.id);
+    expect(perms).toContainEqual(
+      expect.objectContaining({
+        tool: 'fs_write',
+        decision: 'reject',
+        decidedBy: 'policy',
+      }),
+    );
+    const revRun = runsOf(task.id).find((r) => r.kind === 'review')!;
+    const transcript = readTranscript(repo.path, revRun.id);
+    expect(
+      transcript.some(
+        (rec) =>
+          rec.dir === 'event' &&
+          typeof (rec.data as { line?: string }).line === 'string' &&
+          (rec.data as { line: string }).line.includes('"method":"session/set_config_option"') &&
+          (rec.data as { line: string }).line.includes('"value":"read-only"'),
+      ),
+    ).toBe(true);
     expectSlotsBalanced(h);
   });
 });

@@ -237,6 +237,7 @@ export type VerifyDecision = {
 };
 
 export type PermissionBroker = {
+  effectiveMode?(mode: SessionMode): PermissionMode;
   hooksFor(
     ctx: RunPermissionContext,
   ): Pick<SessionHooks, 'onPermission' | 'onFsRead' | 'onFsWrite' | 'onTerminal'>;
@@ -594,6 +595,7 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
   }
 
   return {
+    effectiveMode: (mode) => permissionModeOf(mode, resolveRules().defaultMode),
     decideVerify,
     respond(requestId: string, optionId: string): boolean {
       const active = activeQuestions.get(requestId);

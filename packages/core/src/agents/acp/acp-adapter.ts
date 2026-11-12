@@ -169,6 +169,17 @@ export class AcpAdapter implements AgentAdapter {
     opts: StartSessionOptions,
   ): Promise<void> {
     await this.establishSession(session, init, opts);
+    if (this.options.sessionModes !== undefined) {
+      const permMode = opts.permissionMode ?? (opts.mode === 'read_only' ? 'read_only' : 'ask');
+      const targetMode = this.options.sessionModes[permMode];
+      if (!targetMode) {
+        throw unavailable('mode_unavailable', {
+          permissionMode: permMode,
+          reason: 'unmapped_permission_mode',
+        });
+      }
+      await session.applyMode(targetMode);
+    }
     if (opts.model) {
       await session.applyModel(opts.model);
     }

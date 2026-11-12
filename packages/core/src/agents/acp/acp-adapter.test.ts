@@ -617,3 +617,86 @@ describe('model selection', () => {
     expect(events.map((e) => e.kind)).not.toContain('model_changed');
   });
 });
+
+describe('session mode enforcement', () => {
+  const modes = ['read-only', 'workspace-write', 'agent'];
+  const sessionModes = {
+    read_only: 'read-only',
+    ask: 'workspace-write',
+    allow_listed: 'workspace-write',
+  } as const;
+
+  it('sets mode before model when sessionModes is configured and keeps model working', async () => {
+    const hooks = recordingHooks();
+    const adapter = mockAdapter(
+      { modes, defaultMode: 'agent', models: ['a/x', 'b/y'], prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+      { sessionModes },
+    );
+    const session = await adapter.startSession(
+      { cwd: worktree.path, mode: 'edit', permissionMode: 'ask', model: 'b/y' },
+      hooks,
+    );
+    sessions.push(session);
+    expect(session.model).toBe('b/y');
+    const configCalls = hooks.stderr
+      .filter((l) => l.includes('"method":"session/set_config_option"'))
+      .map((l) => JSON.parse(l) as { params: { configId: string; value: string } });
+    expect(configCalls.map((c) => [c.params.configId, c.params.value])).toEqual([
+      ['mode', 'workspace-write'],
+      ['model', 'b/y'],
+    ]);
+  });
+
+  it('uses opts.permissionMode over opts.mode (edit + read_only selects read-only)', async () => {
+    const hooks = recordingHooks();
+    const adapter = mockAdapter(
+      { modes, defaultMode: 'agent', prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+      { sessionModes },
+    );
+    const session = await adapter.startSession(
+      { cwd: worktree.path, mode: 'edit', permissionMode: 'read_only' },
+      hooks,
+    );
+    sessions.push(session);
+    expect(
+      hooks.stderr.some(
+        (l) => l.includes('"method":"session/set_config_option"') && l.includes('"value":"read-only"'),
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    ['missing mode option', { prompts: [[{ say: 'ok' }]] }, sessionModes, 'ask' as const],
+    ['failModes rejects', { modes, defaultMode: 'agent', failModes: ['workspace-write'], prompts: [[{ say: 'ok' }]] }, sessionModes, 'ask' as const],
+    ['fuzzyModes mismatch', { modes, defaultMode: 'agent', fuzzyModes: { 'workspace-write': 'agent' }, prompts: [[{ say: 'ok' }]] }, sessionModes, 'ask' as const],
+    ['unmapped permissionMode', { modes, defaultMode: 'agent', prompts: [[{ say: 'ok' }]] }, { read_only: 'read-only', ask: 'workspace-write' }, 'allow_listed' as const],
+  ])('throws mode_unavailable and closes process without prompt when %s', async (_name, scenario, configuredModes, permMode) => {
+    const hooks = recordingHooks();
+    const adapter = mockAdapter(scenario, scratch.path, { sessionModes: configuredModes });
+    await expect(
+      adapter.startSession({ cwd: worktree.path, mode: 'edit', permissionMode: permMode }, hooks),
+    ).rejects.toMatchObject({
+      code: ErrorCodes.AgentUnavailable,
+      message: 'mode_unavailable',
+    });
+    expect(hooks.pids).toHaveLength(1);
+    expect(isAlive(hooks.pids[0]!)).toBe(false);
+    expect(hooks.stderr.some((l) => l.includes('session/prompt'))).toBe(false);
+  });
+
+  it('sends no mode set_config_option when sessionModes is omitted', async () => {
+    const hooks = recordingHooks();
+    const adapter = mockAdapter(
+      { modes, defaultMode: 'agent', prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+    );
+    const session = await adapter.startSession(
+      { cwd: worktree.path, mode: 'edit', permissionMode: 'ask' },
+      hooks,
+    );
+    sessions.push(session);
+    expect(hooks.stderr.some((l) => l.includes('session/set_config_option'))).toBe(false);
+  });
+});

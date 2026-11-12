@@ -59,6 +59,15 @@ describe('@orchestra/mock-agent', () => {
     expect(parsed.prompts[0]?.[0]).toEqual({ switchModel: 'ds/deepseek-v4-flash' });
   });
 
+  it('parses writeFile with optional onDeny', () => {
+    const parsed = parseScenario({
+      prompts: [[{ writeFile: { path: 'a.txt', content: 'x', via: 'acp', onDeny: 'continue' } }]],
+    });
+    expect(parsed.prompts[0]?.[0]).toEqual({
+      writeFile: { path: 'a.txt', content: 'x', via: 'acp', onDeny: 'continue' },
+    });
+  });
+
   it('parses scenario with modes, defaultMode, failModes, and fuzzyModes', () => {
     const parsed = parseScenario({
       modes: ['read-only', 'workspace-write', 'agent'],

@@ -20,7 +20,12 @@ export const stepSchemas = {
   say: z.strictObject({ say: z.string(), channel: z.enum(['answer', 'thought']).optional() }),
   tool: z.strictObject({ tool: z.strictObject({ title: z.string(), status: toolStatus }) }),
   writeFile: z.strictObject({
-    writeFile: z.strictObject({ path: z.string(), content: z.string(), via: z.enum(['acp', 'direct']) }),
+    writeFile: z.strictObject({
+      path: z.string(),
+      content: z.string(),
+      via: z.enum(['acp', 'direct']),
+      onDeny: z.enum(['throw', 'continue']).optional(),
+    }),
   }),
   readFile: z.strictObject({ readFile: z.strictObject({ path: z.string() }) }),
   terminal: z.strictObject({

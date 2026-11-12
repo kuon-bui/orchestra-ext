@@ -3,6 +3,7 @@ import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { AgentEvent, ConfigV1, ModelSource, RunKind, SessionMode } from '@orchestra/protocol';
 import type { AgentAdapter, AgentSession, SessionHooks } from '../agents/types.ts';
 import type { BudgetTracker } from '../policy/budget-tracker.ts';
+import { permissionModeOf } from '../policy/permission-broker.ts';
 import type { PermissionBroker } from '../policy/permission-broker.ts';
 import { createEventPublisher } from '../store/event-publisher.ts';
 import type { EventPublisher } from '../store/event-publisher.ts';
@@ -169,10 +170,12 @@ export class RunManager {
         emit: (batch) => this.publishOutput(runId, input.taskId, batch, transcript, log),
       });
       coalescer = out;
+      const permissionMode = this.broker.effectiveMode?.(input.mode) ?? permissionModeOf(input.mode);
       const policy = this.broker.hooksFor({
         runId,
         taskId: input.taskId,
         mode: input.mode,
+        permissionMode,
         worktree,
         signal: active.controller.signal,
       });
@@ -195,7 +198,7 @@ export class RunManager {
       };
 
       session = await adapter.startSession(
-        { cwd: input.cwd, mode: input.mode, model: input.model, timeouts: input.timeouts },
+        { cwd: input.cwd, mode: input.mode, permissionMode, model: input.model, timeouts: input.timeouts },
         hooks,
       );
       this.store.runs.update(runId, {

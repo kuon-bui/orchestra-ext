@@ -526,4 +526,44 @@ describe('RunManager with a scripted adapter', () => {
     expect(adapter.closed).toEqual(['closed']);
     expect(outputs(stored())).toEqual([]);
   });
+
+  it('forwards effective permissionMode from broker defaultMode: read_only even for edit runs', async () => {
+    const adapter = new ScriptedAdapter();
+    const bus = createEventBus();
+    const logger = createTestLogger();
+    const broker = createPermissionBroker({
+      store: fx.store,
+      publisher: createEventPublisher(fx.store, bus),
+      clock,
+      asker,
+      logger,
+      defaultMode: 'read_only',
+    });
+    const rm = new RunManager({
+      store: fx.store,
+      registry: new Map([[adapter.id, adapter]]),
+      broker,
+      transcripts: fx.transcripts,
+      bus,
+      logger,
+      clock,
+    });
+    const { done } = rm.start(input(adapter, { mode: 'edit' }));
+    await finish(adapter);
+    await done;
+    expect(adapter.startOptions?.permissionMode).toBe('read_only');
+  });
+
+  it('maps mode_unavailable from startSession to failed unavailable outcome', async () => {
+    const adapter = mockAdapter(
+      { prompts: [[{ say: 'ok' }]] },
+      scratch.path,
+      { sessionModes: { read_only: 'read-only', ask: 'workspace-write', allow_listed: 'workspace-write' } },
+    );
+    const outcome = await manager(adapter, clock).start(input(adapter)).done;
+    expect(outcome).toMatchObject({
+      state: 'failed',
+      error: { kind: 'unavailable', message: 'mode_unavailable' },
+    });
+  });
 });

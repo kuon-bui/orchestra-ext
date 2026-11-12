@@ -85,6 +85,7 @@ export class AcpSession implements AgentSession {
   model?: string;
   models?: string[];
   private modelConfigId?: string;
+  private modeConfigId?: string;
   private readonly proc: AgentProcess;
   private readonly config: AcpSessionConfig;
   private readonly conn: ClientConnection;
@@ -145,7 +146,9 @@ export class AcpSession implements AgentSession {
       this.conn.agent.request(methods.agent.session.new, { cwd, mcpServers: mcpServers.map(toMcpServer) }),
     );
     this.sessionId = res.sessionId;
-    this.extractModelOptions((res as Record<string, unknown>).configOptions as unknown[]);
+    const options = (res as Record<string, unknown>).configOptions as unknown[];
+    this.extractModeOptions(options);
+    this.extractModelOptions(options);
   }
 
   async loadSession(sessionId: string, cwd: string, mcpServers: McpServerConfig[]): Promise<void> {
@@ -159,8 +162,27 @@ export class AcpSession implements AgentSession {
       }),
     );
     if (res && isRecord(res)) {
-      this.extractModelOptions(res.configOptions as unknown[]);
+      const options = res.configOptions as unknown[];
+      this.extractModeOptions(options);
+      this.extractModelOptions(options);
     }
+  }
+
+  private findModeOption(options?: unknown[]): Record<string, unknown> | undefined {
+    if (!Array.isArray(options)) return undefined;
+    return (
+      options.find((o): o is Record<string, unknown> => isRecord(o) && o['category'] === 'mode') ??
+      options.find((o): o is Record<string, unknown> => isRecord(o) && o['id'] === 'mode')
+    );
+  }
+
+  private extractModeOptions(options?: unknown[]): void {
+    const option = this.findModeOption(options);
+    if (!option) {
+      this.modeConfigId = undefined;
+      return;
+    }
+    this.modeConfigId = typeof option['id'] === 'string' ? option['id'] : 'mode';
   }
 
   private findModelOption(options?: unknown[]): Record<string, unknown> | undefined {
@@ -207,6 +229,42 @@ export class AcpSession implements AgentSession {
     }
   }
 
+  async applyMode(mode: string): Promise<void> {
+    if (!this.modeConfigId) {
+      throw unavailable('mode_unavailable', { requested: mode, reason: 'no_mode_option' });
+    }
+    let res: Record<string, unknown>;
+    try {
+      res = (await this.startupCall(methods.agent.session.setConfigOption, () =>
+        this.conn.agent.request(methods.agent.session.setConfigOption, {
+          sessionId: this.sessionId,
+          configId: this.modeConfigId!,
+          value: mode,
+        }),
+      )) as Record<string, unknown>;
+    } catch (err) {
+      if (err instanceof RequestError || err instanceof AgentRequestError) {
+        throw unavailable('mode_unavailable', {
+          requested: mode,
+          message: err.message,
+          data: (err as { data?: unknown }).data,
+        });
+      }
+      throw err;
+    }
+    const configOptions = res?.['configOptions'];
+    const opts = Array.isArray(configOptions) ? configOptions : undefined;
+    const modeOption = this.findModeOption(opts);
+    const actual = typeof modeOption?.['currentValue'] === 'string' ? modeOption['currentValue'] : undefined;
+    if (actual !== mode) {
+      throw unavailable('mode_unavailable', { requested: mode, actual });
+    }
+    if (opts) {
+      this.extractModeOptions(opts);
+      if (this.findModelOption(opts)) this.extractModelOptions(opts);
+    }
+  }
+
   async applyModel(model: string): Promise<void> {
     if (!this.modelConfigId) {
       throw new ModelSelectionError('model_unsupported', model);
@@ -238,6 +296,7 @@ export class AcpSession implements AgentSession {
     }
     if (modelOption && Array.isArray(configOptions)) {
       this.extractModelOptions(configOptions);
+      if (this.findModeOption(configOptions)) this.extractModeOptions(configOptions);
     } else {
       this.model = model;
     }

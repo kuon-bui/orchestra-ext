@@ -100,11 +100,15 @@ async function execute(step: Step, ctx: StepContext): Promise<StopReason | undef
     const content = expand(ctx, step.writeFile.content);
     const abs = path.resolve(ctx.cwd, expand(ctx, step.writeFile.path));
     if (via === 'acp') {
-      await ctx.client.request(methods.client.fs.writeTextFile, {
-        sessionId: ctx.sessionId,
-        path: abs,
-        content,
-      });
+      try {
+        await ctx.client.request(methods.client.fs.writeTextFile, {
+          sessionId: ctx.sessionId,
+          path: abs,
+          content,
+        });
+      } catch (err) {
+        if (step.writeFile.onDeny !== 'continue') throw err;
+      }
     } else {
       mkdirSync(path.dirname(abs), { recursive: true });
       writeFileSync(abs, content);
