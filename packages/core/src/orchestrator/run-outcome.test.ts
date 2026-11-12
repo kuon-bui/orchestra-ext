@@ -9,6 +9,7 @@ describe('classifyRunEnd startup failures', () => {
   it.each([
     ['command_not_found', 'unavailable'],
     ['spawn_failed', 'unavailable'],
+    ['mode_unavailable', 'unavailable'],
     ['not_authenticated', 'auth'],
     // Transient: the agent can be launched, the attempt failed.
     ['startup_timeout', 'other'],

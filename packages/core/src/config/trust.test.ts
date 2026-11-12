@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { repoHash } from '../util/paths.ts';
 import {
+  agentRequiresTrust,
   canonicalJson,
   VERIFY_TRUST_KEY,
   checkRepoTrust,
@@ -126,6 +127,19 @@ describe('trust', () => {
         codex: { transport: 'acp', command: 'codex-acp', sessionModes: { read_only: 'read-only' } },
       }, homeDir);
       expect(res.untrusted).toEqual(['codex']);
+    });
+
+    it('requires trust when only sessionModes is set and clears after trustRepoAgent', () => {
+      expect(agentRequiresTrust({ sessionModes: { ask: 'workspace-write' } })).toBe(true);
+      const repoAgents = { codex: { sessionModes: { ask: 'workspace-write' } } };
+      writeFileSync(
+        path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+        JSON.stringify({ version: 1, agents: repoAgents }),
+      );
+      expect(checkRepoTrust(repoDir, repoAgents, homeDir).untrusted).toEqual(['codex']);
+      trustRepoAgent({ repoPath: repoDir, agentId: 'codex', homeDir });
+      expect(checkRepoTrust(repoDir, repoAgents, homeDir).trusted).toEqual(['codex']);
+      expect(checkRepoTrust(repoDir, repoAgents, homeDir).untrusted).toEqual([]);
     });
   });
 

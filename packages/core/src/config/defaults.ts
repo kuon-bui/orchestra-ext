@@ -19,9 +19,9 @@ export const DEFAULT_CONFIG: ConfigV1 = {
       roles: ['implementer', 'reviewer'],
       maxConcurrent: 2,
       sessionModes: {
-        read_only: '--mode read-only',
-        ask: '--mode ask',
-        allow_listed: '--mode allow-listed',
+        read_only: 'read-only',
+        ask: 'workspace-write',
+        allow_listed: 'workspace-write',
       },
     },
   },

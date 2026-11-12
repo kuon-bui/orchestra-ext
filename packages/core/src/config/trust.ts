@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { AgentConfigV1 } from '@orchestra/protocol';
+import type { AgentConfigV1, PermissionMode } from '@orchestra/protocol';
 import { orchestraHome, repoHash } from '../util/paths.ts';
 
 export type AgentExecSpec = {
@@ -9,7 +9,7 @@ export type AgentExecSpec = {
   args?: string[];
   env?: Record<string, string>;
   /** sessionModes affect trust because they change what the agent is allowed to do. */
-  sessionModes?: Partial<Record<string, string>>;
+  sessionModes?: Partial<Record<PermissionMode, string>>;
 };
 
 /** Canonical JSON with deterministically sorted keys, omitting undefined values. */
@@ -211,7 +211,7 @@ export function trustRepoAgent(opts: TrustAgentOptions): {
       throw new Error(`Agent "${opts.agentId}" not found in ${configFile}`);
     }
     if (!agentRequiresTrust(agent)) {
-      throw new Error(`Agent "${opts.agentId}" does not define command, args, or env in repo config`);
+      throw new Error(`Agent "${opts.agentId}" does not define command, args, env, or sessionModes in repo config`);
     }
     repoTrust[opts.agentId] = computeAgentTrustHash(agent);
     approved.push(opts.agentId);

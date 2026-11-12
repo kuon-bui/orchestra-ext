@@ -25,7 +25,7 @@ describe('DEFAULT_CONFIG', () => {
         command: 'codex-acp',
         roles: ['implementer', 'reviewer'],
         maxConcurrent: 2,
-        sessionModes: { read_only: '--mode read-only', ask: '--mode ask', allow_listed: '--mode allow-listed' },
+        sessionModes: { read_only: 'read-only', ask: 'workspace-write', allow_listed: 'workspace-write' },
       },
     });
 

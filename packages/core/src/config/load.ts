@@ -57,6 +57,28 @@ export function deepMerge<T extends Record<string, unknown>>(target: T, source: 
   return output as T;
 }
 
+function validateLayerSessionModes(layerAgents: unknown, sourceLabel: string): string[] {
+  const layerErrors: string[] = [];
+  if (!layerAgents || typeof layerAgents !== 'object' || Array.isArray(layerAgents)) return layerErrors;
+  for (const [id, agentVal] of Object.entries(layerAgents as Record<string, unknown>)) {
+    if (!agentVal || typeof agentVal !== 'object' || Array.isArray(agentVal)) continue;
+    const ag = agentVal as Record<string, unknown>;
+    if (ag['sessionModes'] === undefined) continue;
+    const probe = validateConfig({
+      version: 1,
+      agents: { [id]: { transport: 'acp', command: 'x', sessionModes: ag['sessionModes'] } },
+    });
+    if (!probe.ok) {
+      const relevant = probe.errors.filter((e) => e.includes('sessionModes'));
+      if (relevant.length > 0) {
+        layerErrors.push(`${sourceLabel} sessionModes for agent '${id}' invalid (${relevant.join('; ')}); ignoring`);
+        delete ag['sessionModes'];
+      }
+    }
+  }
+  return layerErrors;
+}
+
 /**
  * Loads and merges configuration in precedence order:
  * core defaults -> <home>/config.json -> <repo>/.orchestra/orchestra.config.json.
@@ -94,28 +116,7 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
           }
         }
 
-        // Per-layer sessionModes validation (home): reject invalid on this layer only.
-        // Invalid home sessionModes must error/warn even if repo later provides valid override.
-        if (homeObj['agents'] && typeof homeObj['agents'] === 'object' && !Array.isArray(homeObj['agents'])) {
-          const homeAgents = homeObj['agents'] as Record<string, unknown>;
-          for (const [id, agentVal] of Object.entries(homeAgents)) {
-            if (agentVal && typeof agentVal === 'object' && !Array.isArray(agentVal)) {
-              const ag = agentVal as Record<string, unknown>;
-              if (ag['sessionModes'] !== undefined) {
-                const probe = validateConfig({
-                  ...DEFAULT_CONFIG,
-                  agents: { [id]: { transport: 'acp', command: 'x', sessionModes: ag['sessionModes'] } as any },
-                });
-                if (!probe.ok && probe.errors.some((e) => e.includes('sessionModes'))) {
-                  errors.push(
-                    `home sessionModes for agent '${id}' invalid (${probe.errors.filter((e) => e.includes('sessionModes')).join('; ')}); ignoring`,
-                  );
-                  delete ag['sessionModes'];
-                }
-              }
-            }
-          }
-        }
+        errors.push(...validateLayerSessionModes(homeObj['agents'], 'home'));
 
         merged = deepMerge(merged, homeObj);
       } else {
@@ -161,28 +162,7 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
             }
           }
 
-          // Per-layer sessionModes validation (repo): reject invalid on this layer only.
-          // If repo has invalid sessionModes, delete from repoConfig before merge (so home/default remain).
-          if (repoConfig['agents'] && typeof repoConfig['agents'] === 'object' && !Array.isArray(repoConfig['agents'])) {
-            const repoAgents = repoConfig['agents'] as Record<string, unknown>;
-            for (const [id, agentVal] of Object.entries(repoAgents)) {
-              if (agentVal && typeof agentVal === 'object' && !Array.isArray(agentVal)) {
-                const ag = agentVal as Record<string, unknown>;
-                if (ag['sessionModes'] !== undefined) {
-                  const probe = validateConfig({
-                    ...DEFAULT_CONFIG,
-                    agents: { [id]: { transport: 'acp', command: 'x', sessionModes: ag['sessionModes'] } as any },
-                  });
-                  if (!probe.ok && probe.errors.some((e) => e.includes('sessionModes'))) {
-                    errors.push(
-                      `repo sessionModes for agent '${id}' invalid (${probe.errors.filter((e) => e.includes('sessionModes')).join('; ')}); ignoring`,
-                    );
-                    delete ag['sessionModes'];
-                  }
-                }
-              }
-            }
-          }
+          errors.push(...validateLayerSessionModes(repoConfig['agents'], 'repo'));
 
           merged = deepMerge(merged, repoConfig);
         } else {

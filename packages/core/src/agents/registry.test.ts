@@ -82,7 +82,11 @@ describe('builtin agents', () => {
     const [claude, codex] = builtinAgents();
     expect(claude).toMatchObject({ id: 'claude', roles: ['planner', 'implementer', 'reviewer'] });
     expect(claude?.hint).toBe('Sign in to Claude Code (run `claude` once and log in)');
-    expect(codex).toMatchObject({ id: 'codex', roles: ['implementer', 'reviewer'] });
+    expect(codex).toMatchObject({
+      id: 'codex',
+      roles: ['implementer', 'reviewer'],
+      sessionModes: { read_only: 'read-only', ask: 'workspace-write', allow_listed: 'workspace-write' },
+    });
     expect(codex?.hint).toBe('Install Codex CLI and run `codex login`');
   });
 

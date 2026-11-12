@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { PermissionOption, SessionMode } from '@orchestra/protocol';
+import type { PermissionMode, PermissionOption, SessionMode } from '@orchestra/protocol';
 import type { PermissionDecision, PermissionRequest, PolicyVerdict, SessionHooks } from '../agents/types.ts';
 import type { EventPublisher } from '../store/event-publisher.ts';
 import type { PermissionRequestRecord, Repos } from '../store/repos.ts';
@@ -16,8 +16,7 @@ import {
   normalizeCommandLine,
 } from './command-match.ts';
 
-/** `allow_listed` (spec §13) arrives with the config-driven modes. */
-export type PermissionMode = 'read_only' | 'ask' | 'allow_listed';
+export type { PermissionMode };
 export type ToolKind = 'fs_read' | 'fs_write' | 'terminal' | 'other';
 export type Verdict = 'allow' | 'deny' | 'ask';
 export type DecisionReason =

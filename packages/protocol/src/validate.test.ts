@@ -314,7 +314,7 @@ describe('validateConfig', () => {
       { sessionModes: { ask: 'agent' } },
       { sessionModes: { ask: 'agent-full-access' } },
       { sessionModes: { ask: '' } },
-      { sessionModes: { full: 'workspace-write' } as any },
+      { sessionModes: { full: 'workspace-write' } as Record<string, string> },
     ];
     for (const c of cases) {
       const res = validateConfig({ version: 1, agents: { codex: { ...badAgent, ...c } } });

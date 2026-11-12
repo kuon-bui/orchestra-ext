@@ -85,7 +85,7 @@ export type ConfigV1 = {
     modelCooldownSec?: number;
   };
   permissions?: {
-    defaultMode?: 'ask' | 'allow_listed' | 'read_only';
+    defaultMode?: PermissionMode;
     allowCommands?: string[];
     denyCommands?: string[];
     network?: 'ask' | 'allow' | 'deny';

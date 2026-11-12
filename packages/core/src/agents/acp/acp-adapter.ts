@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AuthMethod, InitializeResponse } from '@agentclientprotocol/sdk';
 import { OrchestraError } from '@orchestra/protocol';
-import type { AgentCapabilities, HealthStatus } from '@orchestra/protocol';
+import type { AgentCapabilities, HealthStatus, PermissionMode } from '@orchestra/protocol';
 import { CommandResolutionError, resolveCommand } from '../../util/which.ts';
 import type { ResolvedCommand } from '../../util/which.ts';
 import type { AgentAdapter, SessionHooks, StartSessionOptions } from '../types.ts';
@@ -28,6 +28,7 @@ export type AcpAdapterOptions = {
   startupTimeoutMs?: number;
   platform?: NodeJS.Platform;
   hint?: string;
+  sessionModes?: Partial<Record<PermissionMode, string>>;
 };
 
 const DEFAULTS: SessionTimeouts = {

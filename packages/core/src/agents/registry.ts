@@ -24,7 +24,7 @@ export type AgentConfig = {
   modelTiers?: AgentConfigV1['modelTiers'];
   modelByKind?: AgentConfigV1['modelByKind'];
   /** sessionModes passed through for PermissionBroker; changes affect launchKey (health stale). */
-  sessionModes?: Partial<Record<string, string>>;
+  sessionModes?: AgentConfigV1['sessionModes'];
   /** Shown with a failed health check when the agent is installed but did not answer `initialize`. */
   hint?: string;
   /** True when repo layer configured command/args/env without trust approval. */
@@ -60,6 +60,7 @@ export function builtinAgents(packageDir: string = CORE_PACKAGE_DIR): AgentConfi
       command: resolveBundledBin('codex-acp', packageDir),
       roles: ['implementer', 'reviewer'],
       maxConcurrent: 2,
+      sessionModes: { read_only: 'read-only', ask: 'workspace-write', allow_listed: 'workspace-write' },
       hint: 'Install Codex CLI and run `codex login`',
     },
   ];
@@ -395,6 +396,7 @@ export class AgentRegistry {
       command: config.command,
       args: config.args,
       env: config.env,
+      sessionModes: config.sessionModes,
       startupTimeoutMs,
       hint: config.hint,
     });

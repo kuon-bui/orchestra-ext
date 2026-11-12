@@ -344,7 +344,7 @@ describe('loadConfig', () => {
     const loaded = loadConfig(repoDir, { homeDir });
     expect(loaded.errors.some((e) => /home sessionModes for agent 'codex'/.test(e))).toBe(true);
     // home invalid stripped; repo valid should win in merged config
-    expect((loaded.config.agents?.codex as any)?.sessionModes?.ask).toBe('workspace-write');
+    expect(loaded.config.agents?.['codex']?.sessionModes?.ask).toBe('workspace-write');
   });
 
   it('reports error for invalid repo sessionModes on partial agent declaration', () => {
@@ -362,8 +362,8 @@ describe('loadConfig', () => {
     const loaded = loadConfig(repoDir, { homeDir });
     expect(loaded.errors.some((e) => /repo sessionModes for agent 'codex'/.test(e))).toBe(true);
     // invalid entry deleted from repo before merge; falls back to default (home/defaults preserved)
-    const codex = loaded.config.agents?.codex as any;
-    const defaultReadOnly = (DEFAULT_CONFIG.agents?.codex as any)?.sessionModes?.read_only;
+    const codex = loaded.config.agents?.['codex'];
+    const defaultReadOnly = DEFAULT_CONFIG.agents?.['codex']?.sessionModes?.read_only;
     expect(codex?.sessionModes?.read_only).toBe(defaultReadOnly);
     expect(codex?.sessionModes?.read_only).not.toBe('agent-full-access');
   });
@@ -500,9 +500,9 @@ describe('loadConfig', () => {
           roles: ['implementer', 'reviewer'],
           maxConcurrent: 2,
           sessionModes: {
-            read_only: '--mode read-only',
-            ask: '--mode ask',
-            allow_listed: '--mode allow-listed',
+            read_only: 'read-only',
+            ask: 'workspace-write',
+            allow_listed: 'workspace-write',
           },
         },
         agy: {
