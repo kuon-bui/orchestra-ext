@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { killTree } from '@orchestra/core';
+import { MOCK_AGENT_MAIN } from '@orchestra/mock-agent';
 import { MAIN, startCoreHarness } from '../helpers/core-harness.ts';
 import type { CoreHarness } from '../helpers/core-harness.ts';
 
@@ -469,6 +471,200 @@ describe('e2e/core', () => {
         await killTree(transport.pid).catch(() => {});
       }
     }
+  });
+
+  it('12 Codex sessionModes enforced on implementer (workspace-write) and reviewer (read-only) with permission_requests recorded', async () => {
+    const codexSessionModes = {
+      read_only: 'read-only',
+      ask: 'workspace-write',
+      allow_listed: 'workspace-write',
+    };
+    const scenarioAgent = (scenarioFile: string, roles: string[], sessionModes?: Record<string, string>) => ({
+      transport: 'acp',
+      command: process.execPath,
+      args: [MOCK_AGENT_MAIN],
+      env: { ORCHESTRA_MOCK_SCENARIO: scenarioFile },
+      roles,
+      maxConcurrent: 2,
+      ...(sessionModes ? { sessionModes } : {}),
+    });
+
+    h = await startCoreHarness({
+      scenarioCase: 'happy',
+      limits: { runHardTimeoutSec: 30, runIdleTimeoutSec: 20 },
+      roles: {
+        planner: 'mock-claude',
+        implementers: ['mock-codex'],
+        reviewers: ['mock-reviewer'],
+      },
+      agents: (home) => {
+        const plannerFile = path.join(home, 'planner.json');
+        const implFile = path.join(home, 'codex-impl.json');
+        const revFile = path.join(home, 'codex-rev.json');
+        writeFileSync(
+          plannerFile,
+          JSON.stringify({
+            prompts: [
+              [
+                {
+                  result: {
+                    summary: 'One subtask for mock-codex',
+                    subtasks: [
+                      {
+                        key: 'S1',
+                        title: 'Implement with wrapped npm test',
+                        description: 'Run wrapped npm test and write src/codex.txt',
+                        paths: ['src/codex.txt'],
+                        acceptance: ['src/codex.txt exists'],
+                        dependsOn: [],
+                        preferredAgent: 'mock-codex',
+                      },
+                    ],
+                  },
+                },
+              ],
+            ],
+          }),
+        );
+        const shellWrap =
+          process.platform === 'win32'
+            ? { command: 'powershell', args: ['-Command', 'npm test 2>&1'] }
+            : { command: 'sh', args: ['-c', 'npm test 2>&1'] };
+        writeFileSync(
+          implFile,
+          JSON.stringify({
+            modes: ['read-only', 'workspace-write', 'agent'],
+            defaultMode: 'agent',
+            prompts: [
+              [
+                { terminal: shellWrap },
+                { writeFile: { path: 'src/codex.txt', content: 'codex work\n', via: 'direct' } },
+                {
+                  result: {
+                    status: 'done',
+                    summary: 'codex done',
+                    changedFiles: ['src/codex.txt'],
+                    testsRun: ['npm test'],
+                  },
+                },
+              ],
+            ],
+          }),
+        );
+        writeFileSync(
+          revFile,
+          JSON.stringify({
+            modes: ['read-only', 'workspace-write', 'agent'],
+            defaultMode: 'agent',
+            prompts: [
+              [
+                {
+                  writeFile: {
+                    path: 'ORCHESTRA_RESULT.json',
+                    content: '{"verdict":"approve","summary":"blocked write","issues":[],"acceptanceCheck":[]}',
+                    via: 'acp',
+                    onDeny: 'continue',
+                  },
+                },
+                {
+                  resultInText: {
+                    verdict: 'approve',
+                    summary: 'approved via text fallback',
+                    issues: [],
+                    acceptanceCheck: [{ criterion: 'src/codex.txt exists', met: true }],
+                  },
+                },
+              ],
+            ],
+          }),
+        );
+        return {
+          'mock-claude': scenarioAgent(plannerFile, ['planner']),
+          'mock-codex': scenarioAgent(implFile, ['implementer'], codexSessionModes),
+          'mock-reviewer': scenarioAgent(revFile, ['reviewer'], codexSessionModes),
+        };
+      },
+    });
+
+    const detail = await h.createAndDrive({ title: 'codex sessionModes permission e2e' });
+    expect(detail.task.state).toBe('completed');
+
+    const implRun = detail.runs.find((r) => r.kind === 'implement' && r.agentId === 'mock-codex');
+    const revRun = detail.runs.find((r) => r.kind === 'review' && r.agentId === 'mock-reviewer');
+    expect(implRun?.state).toBe('succeeded');
+    expect(revRun?.state).toBe('succeeded');
+
+    const setModeValues = async (runId: string): Promise<string[]> => {
+      const transcript = await h!.client.call('transcript.get', { runId });
+      return transcript.lines
+        .map((line) => JSON.parse(line) as { data?: { kind?: string; line?: string } })
+        .filter((r) => r.data?.kind === 'stderr' && typeof r.data.line === 'string')
+        .flatMap((r) => {
+          try {
+            const parsed = JSON.parse(r.data!.line!) as {
+              method?: string;
+              params?: { configId?: string; value?: string };
+            };
+            if (parsed.method === 'session/set_config_option' && parsed.params?.configId === 'mode') {
+              return parsed.params.value ? [parsed.params.value] : [];
+            }
+          } catch {
+            // ignore non-JSON stderr lines
+          }
+          return [];
+        });
+    };
+
+    expect(await setModeValues(implRun!.id)).toContain('workspace-write');
+    expect(await setModeValues(revRun!.id)).toContain('read-only');
+
+    const resolved = h.events.filter((e) => e.taskId === detail.task.id && e.type === 'permission.resolved');
+    expect(
+      resolved.some(
+        (e) =>
+          e.runId === implRun!.id &&
+          (e.payload as { tool?: string; decision?: string }).tool === 'terminal' &&
+          (e.payload as { decision?: string }).decision === 'allow_once',
+      ),
+    ).toBe(true);
+    expect(
+      resolved.some(
+        (e) =>
+          e.runId === revRun!.id &&
+          (e.payload as { tool?: string; decision?: string }).tool === 'fs_write' &&
+          (e.payload as { decision?: string }).decision === 'reject',
+      ),
+    ).toBe(true);
+
+    const repoDir = readdirSync(path.join(h.home, 'repos'))[0]!;
+    const db = new DatabaseSync(path.join(h.home, 'repos', repoDir, 'orchestra.db'), { readOnly: true });
+    let rows: { agent_id: string; tool: string; decision: string | null; decided_by: string | null; detail_json: string }[];
+    try {
+      rows = db
+        .prepare(
+          `SELECT r.agent_id, p.tool, p.decision, p.decided_by, p.detail_json
+           FROM permission_requests p
+           JOIN runs r ON r.id = p.run_id
+           WHERE r.task_id = ?`,
+        )
+        .all(detail.task.id) as {
+        agent_id: string;
+        tool: string;
+        decision: string | null;
+        decided_by: string | null;
+        detail_json: string;
+      }[];
+    } finally {
+      db.close();
+    }
+
+    const codexRow = rows.find((r) => r.agent_id === 'mock-codex' && r.tool === 'terminal');
+    expect(codexRow).toMatchObject({ decision: 'allow_once', decided_by: 'policy' });
+    expect(JSON.parse(codexRow!.detail_json)).toMatchObject({ reason: 'allow_list' });
+
+    const reviewerRow = rows.find((r) => r.agent_id === 'mock-reviewer' && r.tool === 'fs_write');
+    expect(reviewerRow).toMatchObject({ decision: 'reject', decided_by: 'policy' });
+    expect(JSON.parse(reviewerRow!.detail_json)).toMatchObject({ reason: 'read_only' });
   });
 });
 

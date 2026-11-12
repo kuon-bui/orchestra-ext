@@ -57,12 +57,12 @@ Sample repo của cả hai lần đã bị script xoá. Chỉ còn DB, transcrip
 
 ### 2.2. Lỗi và rủi ro, theo mức nghiêm trọng
 
-1. **Codex bỏ qua PermissionBroker.**
+1. **[Đã sửa - Giai đoạn B (`f948d54`..`b7ef520`)] Codex bỏ qua PermissionBroker.**
    - Trong run `review` ở chế độ `read_only`, Codex tự chạy `pwsh … npm test` và tự ghi `ORCHESTRA_RESULT.json` bằng here-string. Việc này đi qua cơ chế "Guardian Review" riêng của Codex.
    - Bảng `permission_requests` không có dòng nào từ Codex. Xem transcript `01M6J6RKDAKAD5WBTEHPRGGRHE.jsonl` và `01M6J6TBRFTRQKSYH0NDB8AG5G.jsonl`.
    - `packages/core/src/agents/` không đặt session mode hay approval policy cho agent.
    - Hệ quả: `read_only`, `denyCommands` và `network: deny` **không có tác dụng với Codex**.
-   - **Phải sửa trước khi chạy agent thật lần nữa.**
+   - **Đã sửa:** thêm `sessionModes` cho `AgentConfigV1` (mặc định sẵn trên built-in `codex`, cấm `agent`/`agent-full-access`, bắt buộc `trust` ở config repo), đặt ACP `mode` trước `model` trong `AcpSession`, truyền `permissionMode` hiệu lực từ `RunManager`, và ghi giới hạn sandbox nội bộ của Codex vào `decisions.md`.
 2. **Script G1 đọc và sao chép credential.**
    - `scripts/run-g1-real.mjs` và `scripts/test-g1-mcp.mjs` copy `~/.codex/auth.json` sang thư mục tạm.
    - Việc này vi phạm quy tắc "không đọc, không lưu credential của agent" trong roadmap.
@@ -70,11 +70,12 @@ Sample repo của cả hai lần đã bị script xoá. Chỉ còn DB, transcrip
    - Script chỉ chờ 180 s, trong khi task cần 367 s.
    - Khi hết giờ, khối `finally` xoá `CODEX_HOME` trong lúc core vẫn chạy nền.
    - Lượt review S2 sau đó lỗi `not_authenticated` (`CODEX_API_KEY … not set`), rồi S2 chuyển `blocked`.
-4. **Implementer không chạy được test.**
+4. **[Đã sửa - Giai đoạn B (`5559e68`)] Implementer không chạy được test.**
    - `npm test 2>&1` khớp `npm *` nhưng vẫn rơi vào bước hỏi quyền, có thể do phần chuyển hướng.
    - Chạy qua CLI không có TTY: lệnh bị tự từ chối.
    - Chạy qua MCP: không ai trả lời nên lệnh bị từ chối sau 120 s.
    - S2 vì thế tự báo `partial`.
+   - **Đã sửa:** `canonicalizeAllowCommand` bỏ chuyển hướng stream an toàn (`[1|2]>&[1|2]`) và bóc tối đa 1 lớp bọc shell an toàn (`pwsh`/`powershell`/`bash`/`sh`/`zsh`/`dash`/`cmd`) cho `allowCommands`, `allow_always` và `verify` kế hoạch tự duyệt, giữ nguyên `denyCommands` và `isNetworkCommand`.
 5. **Codex không báo chi phí** (`cost_usd = null`), nên BudgetTracker không tính được phần của Codex.
 6. **Tài liệu lệch với code:**
    - `docs/decisions.md:117` vẫn ghi `@zed-industries/codex-acp@0.16.0`, trong khi `packages/core/package.json` là `@agentclientprotocol/codex-acp@2.5.0`.
@@ -308,7 +309,7 @@ Phạm vi là các bản sửa `MS.R1`–`MS.R8`. Các phát hiện đã sửa q
 Việc còn mở (ngoài phạm vi plan `MS.R9`–`MS.R12`):
 - `engine.ts:205` gọi `registry.ensureHealth()` cho mọi agent và giữ health cũ của agent đã probe. Chấp nhận, vì health cũ bị xoá khi config đổi. Chỉ ghi lại.
 - `integrator.ts:328`: agent `integrate_fix` có health `unknown` → `verify_failed` ngay. Nhánh không ghim cũng vậy, nên đây là lỗi có từ trước MS.R4.
-- `implement-flow`: khi model mặc định lỗi và hết model khác, selector trả `null` và agent có thể chạy lại đúng model mặc định của nó. Đã ghi ở phần phát hiện phụ trong handover §5. Ngày 2026-11-11 người dùng quyết định sửa trong giai đoạn B (handover §5, lộ trình), không sửa trong plan này.
+- `[Đã sửa - Giai đoạn B (`1d812cd`)]` `implement-flow`: khi model mặc định lỗi và hết model khác, selector trả `null` và agent có thể chạy lại đúng model mặc định của nó. Đã ghi ở phần phát hiện phụ trong handover §5. Ngày 2026-11-11 người dùng quyết định sửa trong giai đoạn B (handover §5, lộ trình), không sửa trong plan này. Đã sửa bằng `ModelSelector.selectSwitchTarget` thống nhất qua cả 4 luồng điều phối (`1d812cd`).
 
 ---
 

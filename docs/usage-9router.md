@@ -71,6 +71,8 @@ Thêm agent `9router` vào cấu hình Orchestra với khai báo `modelTiers` đ
 }
 ```
 
+> **Lưu ý cho agent tự cấu hình dùng `codex-acp`:** Nếu bạn khai báo thêm một agent chạy `codex-acp` dưới ID khác `"codex"` (ví dụ `"codex-fast"`), hãy khai báo tường minh `"sessionModes": { "read_only": "read-only", "ask": "workspace-write", "allow_listed": "workspace-write" }` trong mục `agents.<id>` (và chạy `orchestra trust --repo <repo>` nếu đặt trong config repo). Nếu bỏ trống, `codex-acp` mặc định vào mode `agent` và để Guardian tự duyệt quyền thay cho `PermissionBroker`. Agent built-in `"codex"` đã được điền sẵn bảng ánh xạ này.
+
 ---
 
 ## 4. Sử dụng qua CLI và MCP
