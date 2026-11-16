@@ -13,11 +13,12 @@ export const TASK_DESCRIPTION = `Plan must divide the work into exactly 2 indepe
 - Subtask S1 (preferredAgent: "claude"): implement multiply(a, b) in src/multiply.js and tests in test/multiply.test.js.
 - Subtask S2 (preferredAgent: "codex"): implement divide(a, b) in src/divide.js and tests in test/divide.test.js.
 
-Strict acceptance criteria for each function (reviewers must verify thoroughly and request changes if any criteria are missed):
-1. Both functions must throw a TypeError with the exact message "Arguments must be finite numbers" if either argument is not a finite number (e.g. NaN, Infinity, -Infinity, strings, null, undefined, objects).
+Strict acceptance criteria for each function (reviewers must verify each criterion thoroughly and request changes if any are missing or unmet):
+1. Both functions must throw a TypeError with the exact message "Arguments must be finite numbers" if either argument is not a finite number (e.g. NaN, Infinity, -Infinity, strings, null, undefined, objects, booleans, BigInt).
 2. divide(a, b) must throw a RangeError with the exact message "Division by zero" when b === 0.
-3. Complete JSDoc comments describing parameters, return type, and @throws specifications are mandatory on every function.
-4. Comprehensive unit tests covering normal calculations and all edge cases (NaN, Infinity, type mismatches, division by zero) must be provided and pass node --test.`;
+3. Modules must provide both a named export (multiply / divide) and a default export of the function.
+4. Complete JSDoc comments are mandatory: must include @summary, @version 1.0.0, @param tags, @returns tag, @throws {TypeError}, @throws {RangeError} (for divide), and at least two @example tags (one for normal calculation, one for error handling).
+5. Comprehensive unit tests covering normal calculations, signed zero (-0 preserves sign), and all 8 invalid types in both parameter positions must pass node --test.`;
 
 export const TASK_MODE = 'auto';
 
