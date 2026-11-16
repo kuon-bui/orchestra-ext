@@ -1,5 +1,7 @@
 # Bàn giao: đường tới G1 thật (giai đoạn A–E)
 
+> **Cập nhật 2026-11-16:** Giai đoạn A và B đã xong. Người làm tiếp **bắt đầu từ `docs/handover-g1-c.md`**. File đó có trạng thái mới nhất, các phát hiện khi đối chiếu code cho Giai đoạn C, task C.1–C.6, câu hỏi cần người dùng trả lời và runbook D. File này vẫn là nguồn chính cho lộ trình (§2), định nghĩa G1 (§6) và quy tắc (§7).
+
 Viết ngày 2026-11-11. Tài liệu này thay `docs/handover-ms.md` làm **điểm bắt đầu cho người làm tiếp**. `handover-ms.md` vẫn giữ làm lịch sử: bằng chứng G1 (§2), hợp đồng với 9router-acp (§4), các bước chạy thử chung (§6), bảng commit MS (§5).
 
 Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đọc §1 và §2 trước, rồi tới mục của giai đoạn đang làm.
@@ -164,6 +166,6 @@ pnpm vitest run <đường dẫn test>
 | A: MS.R12 | ✅ xong | `58970c1` |
 | B: spec | ✅ xong | `docs/superpowers/specs/2026-11-11-g1-phase-b-design.md` |
 | B: plan và code | ✅ xong | `f948d54`, `2b5c062` (B.1), `070e300` (B.2), `b7ef520` (B.3), `5559e68` (B.4), `1d812cd` (B.5), `4801d88` (B.6) + vá review |
-| C | chưa làm | |
+| C | ✅ xong | `ac4f6e6` (C.1), `ce8cff3` (C.2), `b334a46` (C.3), `c249f1b` (C.4), `3d30d2d` (C.5) |
 | D | chưa làm | cần người dùng cho phép |
 | E | chưa làm | |
