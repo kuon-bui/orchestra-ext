@@ -334,6 +334,20 @@ Không có phụ thuộc code: plan MS kiểm thử hoàn toàn bằng mock-agen
    - `orchestra agents` hiện model, hạng và cooldown.
 5. Ghi kết quả vào §5 của file này và §6 của handover bên 9router-acp.
 
+### Kết quả chạy thử chung với 9router thật (2026-11-16)
+
+Đã hoàn thành chạy thử chung trên sample repo `C:\Users\kuon\AppData\Local\Temp\orchestra-sample-UeHC8N\sample-repo` (repoHash `2aa60be8c56850ab`, task `01M7HMFC93PSGMV119AD11NGT0`):
+1. **Kiểm tra 9router-acp:** `node dist/cli.js --check` thoát mã 0, tìm thấy 76 model từ router `https://ai.kuon.id.vn`.
+2. **Cấu hình agent `9router`:** Thêm vào `~/.orchestra/config.json` với command `node C:\Users\kuon\code\9router-acp\dist\cli.js`, `modelTiers` gồm `ds/deepseek-v4-pro` (quality, deepseek), `ds/deepseek-v4.1-flash` (balanced, deepseek), `gcli/grok-4.6` (balanced, xai). `orchestra agents` nhận diện agent healthy.
+3. **Thực thi task:** `orchestra run "Add clamp(val, min, max) function to src/math.js and unit tests in test/math.test.js" --model plan=9router:ds/deepseek-v4-pro --mode step --yes`:
+   - Plan run ghim vào `9router:ds/deepseek-v4-pro` (`model_source: 'task'`), lập kế hoạch thành công (plan v1 approved).
+   - Implement run của S1 do `9router` chạy với model `ds/deepseek-v4.1-flash` (`model_source: 'auto'`), tạo hàm `clamp` và thành công.
+   - Các trường `model`, `model_requested`, `model_source` được lưu trữ đầy đủ, chính xác trên mọi run trong bảng `runs`.
+   - Vòng review-fix hoạt động đầy đủ: Codex review S2 đưa ra `request_changes`, Claude thực hiện fix 2 vòng.
+   - Verify lệnh `node --test` trên nhánh tích hợp thoát mã 0 (`integration.result` `ok: true`).
+   - Kết thúc task với `keep_branch`, giữ lại đầy đủ 3 nhánh `orchestra/*`.
+   - Kiểm tra an toàn: không có bất kỳ file rác `.claude/` nào trên các nhánh (kể cả `claude/settings.json`), `git status` của sample repo hoàn toàn sạch.
+
 ---
 
 ## 7. Chạy bằng subagent

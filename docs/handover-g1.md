@@ -167,5 +167,46 @@ pnpm vitest run <đường dẫn test>
 | B: spec | ✅ xong | `docs/superpowers/specs/2026-11-11-g1-phase-b-design.md` |
 | B: plan và code | ✅ xong | `f948d54`, `2b5c062` (B.1), `070e300` (B.2), `b7ef520` (B.3), `5559e68` (B.4), `1d812cd` (B.5), `4801d88` (B.6) + vá review |
 | C | ✅ xong | `ac4f6e6` (C.1), `ce8cff3` (C.2), `b334a46` (C.3), `c249f1b` (C.4), `3d30d2d` (C.5) |
-| D | chưa làm | cần người dùng cho phép |
-| E | chưa làm | |
+| D | ✅ xong | Chạy thật CLI + MCP smoke test + 9router joint run thành công (chi tiết xem §9) |
+| E | chưa làm | Chờ người dùng xác nhận nghiệm thu G1 |
+
+---
+
+## 9. Kết quả chạy thật Giai đoạn D (2026-11-16)
+
+Đã hoàn thành 3 kịch bản chạy thật:
+
+### 9.1. Lần chạy CLI với Claude + Codex (`scripts/run-g1-real.mjs`)
+- **Sample repo:** `C:\Users\kuon\AppData\Local\Temp\orchestra-sample-Z1FzW2\sample-repo`
+- **Repo hash:** `75218ec7faa8e595` (`~/.orchestra/repos/75218ec7faa8e595/orchestra.db`)
+- **Task ID:** `01M7H8MZZK8C9HMRW64F83C1S2`
+- **Kết quả:**
+  - Claude (S1) và Codex (S2) implement song song với thời gian chạy chồng nhau (~40s).
+  - Review chéo hoàn thành: Claude và Codex review worktree của nhau ở mode `read-only`.
+  - Integration verify (`node --test`) chạy thành công (`ok: true`, exitCode: 0).
+  - Quyết định `keep_branch` được áp dụng, task hoàn thành sạch sẽ.
+  - Các nhánh `orchestra/*` được giữ nguyên vẹn trên sample repo.
+
+### 9.2. Lần chạy MCP smoke test (`scripts/test-g1-mcp.mjs`)
+- **Sample repo:** `C:\Users\kuon\AppData\Local\Temp\orchestra-sample-xYfA8B\sample-repo`
+- **Repo hash:** `a2a7b880f20753c5` (`~/.orchestra/repos/a2a7b880f20753c5/orchestra.db`)
+- **Task ID:** `01M7HBVCPX5QG2F847427J6F8A`
+- **Kết quả:**
+  - Trình khách MCP test trọn vẹn RPC qua stdio (`orchestra_create_task`, polling status, `orchestra_decide`).
+  - Claude và Codex implement song song (~148s chạy chồng nhau).
+  - Integration verification thành công (`node --test`).
+  - Quyết định `keep_branch` qua `orchestra_decide` hoàn thành task sau 529s.
+
+### 9.3. Chạy thử chung với 9router (`scripts/run-9router-real.mjs`)
+- **Sample repo:** `C:\Users\kuon\AppData\Local\Temp\orchestra-sample-UeHC8N\sample-repo`
+- **Repo hash:** `2aa60be8c56850ab` (`~/.orchestra/repos/2aa60be8c56850ab/orchestra.db`)
+- **Task ID:** `01M7HMFC93PSGMV119AD11NGT0`
+- **Kết quả:**
+  - `9router-acp --check` thoát mã 0, 76 models sẵn sàng.
+  - Plan được ghim sang 9router qua `--model plan=9router:ds/deepseek-v4-pro`, thành công tạo plan v1.
+  - 9router chạy implement với model `ds/deepseek-v4.1-flash` (chọn tự động từ `modelTiers`).
+  - Toàn bộ 10 run ghi nhận chính xác các trường `model`, `model_requested`, `model_source` (task, auto, default).
+  - Review-fix loop hoạt động đầy đủ: Codex yêu cầu sửa (verdict: `request_changes`), Claude chạy fix 2 vòng.
+  - Kiểm tra an toàn: 0 file `.claude/` rác trên mọi nhánh; working tree của repo mẫu hoàn toàn sạch.
+  - Integration verify (`node --test`) thoát 0 (`ok: true`), hoàn tất với `keep_branch`.
+
