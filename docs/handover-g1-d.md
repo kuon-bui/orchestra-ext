@@ -12,14 +12,15 @@ Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đ
 
 ## 1. Trạng thái
 
-- **Nhánh và HEAD:** `main` tại `ae4f5ab`, chưa push.
+- **Nhánh và HEAD:** nhánh `main`, chưa push. HEAD là commit `G1.D-trap.3` mới nhất (xem `git log`).
   - Working tree chỉ có `orchestra-ext.code-workspace` chưa track. File này của người dùng, không động vào.
-- **Kiểm chứng gần nhất (2026-11-16):** `pnpm typecheck && pnpm lint && pnpm test` thoát `0`: 89 file test, 1373 pass, 3 skipped.
+- **Kiểm chứng gần nhất (2026-11-16, sau `G1.D-trap.2`):** `pnpm typecheck && pnpm lint && pnpm test` thoát `0`: 90 file test, 1380 pass, 3 skipped.
 - **Đã xong:**
   - Giai đoạn A, B và C.
   - Bản sửa sau review:
     - `ddf7ec0`: config và checklist.
     - `ae4f5ab`: sửa bằng chứng trong tài liệu.
+  - Task G1 mới có bẫy thật (`G1.D-trap.1`, `G1.D-trap.2`), xem §3.1. Task mới chưa được chạy thật lần nào.
 - **G1 chưa đạt.** Ngày 16/11 có 8 lần chạy thật, không lần nào đủ tiêu chí (`handover-g1.md` §9).
 - **P2 (`packages/web-ui`, `packages/vscode`) vẫn tạm dừng**, tới khi người dùng xác nhận G1.
 - **Việc kế tiếp:** chạy G1 thật với cấu hình mới (§5). **Phải được người dùng đồng ý trước khi tiêu hạn mức** (§4).
@@ -38,10 +39,12 @@ Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đ
 
 `scripts/g1/task.mjs` export lại từ file này và thêm `prepareSampleRepo()`.
 
-- **Task:** multiply/divide, chia đúng 2 subtask độc lập.
-  - S1 (`preferredAgent: claude`): `src/multiply.js`, `test/multiply.test.js`.
-  - S2 (`preferredAgent: 9router`, `preferredModel: ds/deepseek-v4.1-flash`): `src/divide.js`, `test/divide.test.js`.
-  - Tiêu chí nghiệm thu được viết chặt để reviewer dễ bắt lỗi (JSDoc có 3 `@example`; một block test tên "signed zero handling"; thông điệp lỗi chính xác).
+- **Task:** gồm 2 subtask độc lập, có bẫy thật để agent sai và review bắt được lỗi (tiêu chí 3). Thiết kế ở `docs/superpowers/specs/2026-11-16-g1-task-trap-design.md`.
+  - S1 (`preferredAgent: claude`): `compareVersions(a, b)` theo SemVer 2.0.0, file `src/compare-versions.js` và `test/compare-versions.test.js`. Bẫy nằm ở ngữ pháp phiên bản hợp lệ và ở thứ tự pre-release.
+  - S2 (`preferredAgent: 9router`, `preferredModel: ds/deepseek-v4.1-flash`): `allocate(totalCents, ratios)` theo phương pháp phần dư lớn nhất, file `src/allocate.js` và `test/allocate.test.js`. Bẫy nằm ở tổng âm, ở các phần dư bằng nhau và ở việc tổng phải khớp đúng.
+  - Sample repo có `docs/CONVENTIONS.md` gồm 8 quy ước (`G1_CONVENTIONS`), do `prepareSampleRepo()` ghi ra và commit. Mô tả task chỉ trỏ tới file này, và dặn planner không chép các quy ước vào plan.
+  - Mô tả chỉ nêu quy tắc, **không nêu giá trị bẫy**. Nếu nêu, agent sẽ tự viết test cho các giá trị đó và tự sửa trước khi tới review. `e2e/core/g1-task.test.ts` kiểm điều này.
+  - Task cũ (multiply/divide) bị thay vì sau 5 lần chạy, review đều `approve` ở vòng 0. Lý do là code agent viết ra đúng thật.
 - **Model ghim** (`TASK_MODELS`):
   - `plan=claude:opus`.
   - `integrate_fix=claude:sonnet`.
@@ -145,7 +148,8 @@ new (require('node:sqlite').DatabaseSync)(dbPath, { readOnly: true })
   - Cách gỡ: xem câu hỏi allowlist ở §4.
 - **Model 9router có thể không dùng được.** Các lần trước, `ag/gemini-3.8-flash-*` báo `model_unavailable`. `gcli/grok-4.6` chưa từng chạy thật.
   - Khi model lỗi, selector sẽ chuyển sang model khác (MS.7, B.5). Nếu hết model, run fail theo `failure-policy`.
-- **Reviewer quá dễ.** Ở 4 lần multiply/divide đã xong, reviewer đều `approve` ngay vòng 0. Sau `4a8191d`, prompt review đã yêu cầu kiểm từng tiêu chí một cách nguyên văn, nhưng chưa có lần chạy nào sau thay đổi này.
+- **Vẫn có thể không có vòng sửa.** Với task cũ, review `approve` ở vòng 0 là đúng, vì code đúng thật. Task mới có bẫy, nhưng model mạnh vẫn có thể làm đúng ngay, ví dụ khi chép regex chính thức của SemVer. Khi đó ghi vào §7 rồi hỏi người dùng (§4).
+- **Reviewer không chạy được test.** Ở chế độ `read_only`, policy từ chối `npm test` và `node -e`, nên reviewer chỉ bắt lỗi bằng cách đọc code và lập luận.
 - **Review của 9router dùng model `auto`.** Model được chọn theo complexity của subtask, nên có thể là `ds/deepseek-v4-pro` hoặc một model balanced.
 - **Các lần bỏ dở** vẫn ở trạng thái `running` trong DB riêng của chúng: `52e09fe6fc026899`, `9820e4e7f3942b28`, `60ec7dd82a118a8f`. Chúng không ảnh hưởng lần chạy mới, vì mỗi sample repo có hash riêng.
   - Nếu cần dọn, **chuyển** thư mục vào `~/.orchestra/archive/`, không xoá.

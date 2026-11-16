@@ -167,3 +167,8 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
   - **Lần chạy này chỉ là smoke test, không phải bằng chứng G1.** Thiếu Claude nên trượt tiêu chí 1 và 2 của checklist mặc định. Người dùng xác nhận lại ngày 2026-11-16: G1 phải chạy với Claude và 9router.
   - Muốn chấm lần chạy `--9router`, phải dùng `evidence.mjs … --planner 9router --agents 9router,9router`, và kết quả đó không được tính là G1.
   - Ở tiêu chí `parallel_implement`, hai run implement chạy chồng thời gian phải là hai run khác nhau (`x.id !== y.id`). Không có điều kiện này thì khi hai agent của cặp trùng nhau, một run sẽ tự ghép cặp với chính nó.
+- (G1.D, người dùng quyết 2026-11-16) Task G1 đổi sang `compareVersions` (S1, claude) và `allocate` (S2, 9router), cộng thêm `docs/CONVENTIONS.md` gồm 8 quy ước trong sample repo. Mục đích là để agent sai thật và review bắt được lỗi (tiêu chí 3).
+  - Mô tả chỉ nêu quy tắc, không nêu giá trị bẫy. Planner được dặn không chép quy ước vào plan.
+  - Không đổi agent, model, config, orchestrator hay checklist.
+  - Người dùng chọn `compareVersions` thay cho `roundTo`, vì bẫy `1.005` của `roundTo` quá nổi tiếng.
+  - Spec: `docs/superpowers/specs/2026-11-16-g1-task-trap-design.md`.
