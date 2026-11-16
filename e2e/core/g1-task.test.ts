@@ -54,6 +54,7 @@ describe('G1_CONVENTIONS', () => {
 
 describe('prepareSampleRepo', () => {
   it('commits docs/CONVENTIONS.md with the config and leaves the repo clean', async () => {
+    // @ts-expect-error -- scripts/g1/task.mjs is an untyped script; the assertions below check its shape.
     const { prepareSampleRepo, G1_CONVENTIONS: exported } = await import('../../scripts/g1/task.mjs');
     const home = mkdtempSync(path.join(os.tmpdir(), 'orchestra-g1-home-'));
     const repo = prepareSampleRepo({ home });
