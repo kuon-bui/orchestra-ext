@@ -147,6 +147,35 @@ describe('evaluateChecklist', () => {
     expect(crit(result, 'permissions')).toBe(false);
   });
 
+  it('evaluates all criteria successfully for 9router-only task', () => {
+    const db = createMockDb();
+    const id = 'task-9r';
+    db.exec(`
+      INSERT INTO tasks VALUES ('${id}', 't', 'd', 'completed', 'auto', 'base', 'orchestra/${id}', 1000, 2000, null);
+      INSERT INTO plans VALUES ('${id}-plan', '${id}', 1, '9router', '{}', 'approved', 1100);
+      INSERT INTO subtasks VALUES ('${id}-s1', '${id}', '${id}-plan', 'S1', 'S1', '{}', 'merged', '9router', null, 1);
+      INSERT INTO subtasks VALUES ('${id}-s2', '${id}', '${id}-plan', 'S2', 'S2', '{}', 'merged', '9router', null, 0);
+      INSERT INTO runs VALUES ('${id}-impl-1', '${id}', '${id}-s1', 'implement', '9router', 'succeeded', 1200, 1600);
+      INSERT INTO runs VALUES ('${id}-impl-2', '${id}', '${id}-s2', 'implement', '9router', 'succeeded', 1300, 1700);
+      INSERT INTO runs VALUES ('${id}-rev-1', '${id}', '${id}-s1', 'review', '9router', 'succeeded', 1650, 1700);
+      INSERT INTO reviews VALUES ('${id}-review-1', '${id}-s1', '${id}-rev-1', 0, 'request_changes', '{}');
+      INSERT INTO runs VALUES ('${id}-fix-1', '${id}', '${id}-s1', 'fix', '9router', 'succeeded', 1710, 1800);
+      INSERT INTO permission_requests VALUES
+        ('${id}-perm-1', '${id}-impl-2', 'Edit src/divide.js', '{}', 'allow_once', 'policy', 1350);
+      INSERT INTO events (task_id, type, payload_json, ts) VALUES
+        ('${id}', 'integration.result', '{"scope":"attempt","ok":true,"attempt":1}', 1850),
+        ('${id}', 'task.state_changed', '{"from":"awaiting_user_review","to":"completed","reason":"review approved (keep_branch)"}', 1900);
+    `);
+    const result = evaluateChecklist(db, cleanGit(id), {
+      planner: '9router',
+      agents: ['9router', '9router'],
+    });
+    expect(result.criteria).toHaveLength(9);
+    expect(result.criteria.filter((c) => !c.ok)).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.taskId).toBe(id);
+  });
+
   it('evaluates the review-fix loop of a live mock-agent run', async () => {
     const h = await startCoreHarness({ scenarioCase: 'review-fix' });
     try {

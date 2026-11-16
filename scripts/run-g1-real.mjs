@@ -10,8 +10,39 @@ import {
   taskModelArgs,
 } from './g1/task.mjs';
 
+const use9router =
+  process.argv.includes('--9router') ||
+  process.argv.includes('--9router-only') ||
+  process.env.G1_9ROUTER === '1';
+
+const repoConfigOverrides = use9router
+  ? {
+      roles: {
+        planner: '9router',
+        implementers: ['9router'],
+        reviewers: ['9router'],
+      },
+    }
+  : {};
+
+const taskDescription = use9router
+  ? TASK_DESCRIPTION.replace(
+      'preferredAgent: "claude"',
+      'preferredAgent: "9router", preferredModel: "gcli/grok-4.6"',
+    )
+  : TASK_DESCRIPTION;
+
+const modelArgs = use9router
+  ? [
+      '--model',
+      'plan=9router:ds/deepseek-v4-pro',
+      '--model',
+      'integrate_fix=9router:ds/deepseek-v4.1-flash',
+    ]
+  : taskModelArgs();
+
 // 1. Set up fresh sample repo with config committed and trusted
-const sampleRepo = prepareSampleRepo();
+const sampleRepo = prepareSampleRepo({ config: repoConfigOverrides });
 const hash = repoHash(sampleRepo.path);
 const dataDir = path.join(orchestraHome(), 'repos', hash);
 
@@ -19,8 +50,10 @@ console.log('Sample repo prepared at:', sampleRepo.path);
 console.log('Repo hash:', hash);
 console.log('Orchestra data dir:', dataDir);
 
-console.log('\nStarting orchestra run with real Claude and 9router...');
-console.log('Model pins:', taskModelArgs().filter((a) => a !== '--model').join(' '));
+console.log(
+  `\nStarting orchestra run with ${use9router ? '9router only' : 'real Claude and 9router'}...`,
+);
+console.log('Model pins:', modelArgs.filter((a) => a !== '--model').join(' '));
 console.log('Task title:', TASK_TITLE);
 
 const child = spawn(
@@ -28,14 +61,14 @@ const child = spawn(
   [
     MAIN_CLI,
     'run',
-    TASK_DESCRIPTION,
+    taskDescription,
     '--title',
     TASK_TITLE,
     '--repo',
     sampleRepo.path,
     '--mode',
     TASK_MODE,
-    ...taskModelArgs(),
+    ...modelArgs,
     '--yes',
   ],
   {
@@ -58,8 +91,11 @@ child.on('close', (code) => {
   console.log('Sample repo path:', sampleRepo.path);
   console.log('Repo hash:', hash);
   console.log('Data directory:', dataDir);
+  const evidenceCmd = use9router
+    ? `node scripts/g1/evidence.mjs "${sampleRepo.path}" --planner 9router --agents 9router,9router`
+    : `node scripts/g1/evidence.mjs "${sampleRepo.path}"`;
   console.log(`To evaluate evidence, run:`);
-  console.log(`  node scripts/g1/evidence.mjs "${sampleRepo.path}"`);
+  console.log(`  ${evidenceCmd}`);
 
   // Intentionally NO cleanup: preserve sample repo and data for evidence inspection
   process.exit(code ?? 1);

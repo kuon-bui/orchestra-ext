@@ -109,6 +109,7 @@ export function evaluateChecklist(
     let overlap = '';
     for (const x of a) {
       for (const y of b) {
+        if (x.id === y.id) continue;
         if (x.started_at === null || y.started_at === null) continue;
         const xEnd = x.ended_at ?? Number.MAX_SAFE_INTEGER;
         const yEnd = y.ended_at ?? Number.MAX_SAFE_INTEGER;
