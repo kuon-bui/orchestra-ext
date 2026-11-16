@@ -1,5 +1,7 @@
 # Bàn giao: Giai đoạn C (viết lại script G1) và chuẩn bị Giai đoạn D
 
+> **Cập nhật 2026-11-16:** Giai đoạn C đã xong. Người làm tiếp **bắt đầu từ `docs/handover-g1-d.md`**. File này giữ làm lịch sử: phát hiện khi viết script (§3) và bản sửa sau review (§6). Runbook ở §7 đã được thay bằng §5 của file mới.
+
 Viết ngày 2026-11-16. Đây là **điểm bắt đầu cho người làm tiếp**. Tài liệu này nối tiếp `docs/handover-g1.md`. Lộ trình A–E, các quy tắc (§7) và định nghĩa G1 (§6) vẫn lấy theo file đó, ở đây không chép lại.
 
 Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đọc §1 và §2 trước, sau đó làm theo §4.

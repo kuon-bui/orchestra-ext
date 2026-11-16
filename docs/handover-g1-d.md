@@ -1,0 +1,167 @@
+# Bàn giao: chạy lại Giai đoạn D với Claude và 9router
+
+Viết ngày 2026-11-16. Đây là **điểm bắt đầu cho người làm tiếp**, thay cho `docs/handover-g1-c.md`.
+
+Hai file cũ vẫn là nguồn tham chiếu:
+- `docs/handover-g1.md`: lộ trình A–E (§2), định nghĩa G1 (§6), quy tắc (§7), bằng chứng D đã sửa (§9).
+- `docs/handover-g1-c.md`: các phát hiện khi viết script ở Giai đoạn C (§3) và danh sách bản sửa sau review (§6).
+
+Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đọc §1–§3 trước, rồi làm theo §5.
+
+---
+
+## 1. Trạng thái
+
+- **Nhánh và HEAD:** `main` tại `ae4f5ab`, chưa push.
+  - Working tree chỉ có `orchestra-ext.code-workspace` chưa track. File này của người dùng, không động vào.
+- **Kiểm chứng gần nhất (2026-11-16):** `pnpm typecheck && pnpm lint && pnpm test` thoát `0`: 89 file test, 1373 pass, 3 skipped.
+- **Đã xong:**
+  - Giai đoạn A, B và C.
+  - Bản sửa sau review:
+    - `ddf7ec0`: config và checklist.
+    - `ae4f5ab`: sửa bằng chứng trong tài liệu.
+- **G1 chưa đạt.** Ngày 16/11 có 8 lần chạy thật, không lần nào đủ tiêu chí (`handover-g1.md` §9).
+- **P2 (`packages/web-ui`, `packages/vscode`) vẫn tạm dừng**, tới khi người dùng xác nhận G1.
+- **Việc kế tiếp:** chạy G1 thật với cấu hình mới (§5). **Phải được người dùng đồng ý trước khi tiêu hạn mức** (§4).
+
+## 2. Người dùng đã quyết (2026-11-16)
+
+1. **G1 chạy với Claude và 9router, dùng nhiều model khác nhau của cả hai. Không dùng Codex.**
+   - Mục 2 của định nghĩa G1 (`roadmap.md:145`) ghi "Claude và Codex làm song song", nay hiểu là Claude và 9router.
+   - Quyết định này đã ghi trong `decisions.md`.
+2. Nếu sau này cần chạy Codex thật, phải hỏi lại người dùng. Ngày 16/11, Codex đã bị dùng dù người dùng từ chối từ trước, và việc này đã được báo cho người dùng.
+3. Model của Codex, nếu có dùng lại: giữ model trong `~/.codex/config.toml`, không tạo `CODEX_HOME` tạm.
+
+## 3. Những gì đang có
+
+### 3.1. Task và config: `e2e/helpers/g1-task.ts`
+
+`scripts/g1/task.mjs` export lại từ file này và thêm `prepareSampleRepo()`.
+
+- **Task:** multiply/divide, chia đúng 2 subtask độc lập.
+  - S1 (`preferredAgent: claude`): `src/multiply.js`, `test/multiply.test.js`.
+  - S2 (`preferredAgent: 9router`, `preferredModel: ds/deepseek-v4.1-flash`): `src/divide.js`, `test/divide.test.js`.
+  - Tiêu chí nghiệm thu được viết chặt để reviewer dễ bắt lỗi (JSDoc có 3 `@example`; một block test tên "signed zero handling"; thông điệp lỗi chính xác).
+- **Model ghim** (`TASK_MODELS`):
+  - `plan=claude:opus`.
+  - `integrate_fix=claude:sonnet`.
+  - CLI truyền bằng `--model`, MCP truyền bằng tham số `models`.
+- **Model không ghim:** implement và review không ghim được theo agent, vì ghim kèm agent sẽ dồn mọi subtask của loại đó về một agent.
+  - Claude dùng model mặc định. Lần trước là `fable` cho implement và `opus` cho review.
+  - 9router chọn model theo `modelTiers` trong `~/.orchestra/config.json`: `ds/deepseek-v4-pro` (quality), `ds/deepseek-v4.1-flash` và `gcli/grok-4.6` (balanced).
+- **Config repo:**
+  - `roles`: planner `claude`; implementers và reviewers `claude`, `9router`.
+  - `orchestration`: `auto`, `maxParallelRuns: 2`, `maxReviewRounds: 2`, `maxIntegrationFixes: 1`, `requireDifferentReviewer: true`.
+  - `verify: ['node --test']`.
+  - `permissions: { network: 'deny' }`.
+  - `keepBranches: true`.
+- **Vì sao config không có `allowCommands` và `defaultMode`:** config repo chỉ được siết chặt hơn (`config/tighten.ts`). Hai khoá này sẽ bị bỏ, kèm cảnh báo.
+  - Run chạy ở mode mặc định `ask`. Allowlist mặc định có `npm test`, `npm run *`, `git status`, `git diff *` (`config/defaults.ts:49`).
+  - Test `e2e/core/evidence.test.ts` › "G1 task config" kiểm rằng config này không sinh cảnh báo quyền.
+
+### 3.2. Script
+
+| Script | Việc |
+|---|---|
+| `scripts/run-g1-real.mjs` | G1 qua CLI: `orchestra run … --mode auto --model … --yes`. Chờ xong, in đường dẫn repo, repo hash và lệnh xem bằng chứng. Không dọn dẹp gì |
+| `scripts/test-g1-mcp.mjs` | Smoke cho đường MCP, dùng MCP SDK qua stdio. Cùng task và cùng model. Poll tới khi xong, chọn `keep_branch`, ngưỡng an toàn 60 phút. **Không thay** bước Claude Code CLI |
+| `scripts/run-9router-real.mjs` | Chạy thử chung với 9router (`handover-ms.md` §6): 9router lập plan (`ds/deepseek-v4-pro`), Claude là agent còn lại. Task clamp, mode `step` |
+| `scripts/g1/evidence.mjs <repo> [--task <id>] [--planner <id>] [--agents a,b]` | In checklist 9 tiêu chí, thoát `0` khi đạt hết. Mở DB ở chế độ chỉ đọc. Mặc định: task mới nhất, planner `claude`, cặp `claude,9router` |
+
+`orchestra run --yes` tự duyệt plan và tự chọn quyết định cuối `keep_branch`. Nó **không** trả lời câu hỏi quyền: một câu hỏi `ask` không ai trả lời sẽ hết giờ sau 120 s rồi bị từ chối.
+
+### 3.3. Checklist G1: `e2e/helpers/checklist.ts`
+
+Chỉ xét **một task**.
+
+1. Plan được duyệt do `claude` lập.
+2. Có run implement của `claude` và `9router` chạy chồng thời gian.
+3. Có review `request_changes`, sau đó là run `fix` **cùng subtask**, bắt đầu **sau** review.
+4. Có `integration.result` với `ok: true`.
+5. Verify xanh, và **không subtask nào bị `skipped`**.
+6. Có sự kiện `task.state_changed` → `completed` với lý do `keep_branch`.
+7. Có `permission_requests` của `9router`, và **không câu hỏi nào `decided_by: timeout`**.
+8. `git status --porcelain` của repo chính rỗng.
+9. Có các nhánh `orchestra/<taskId>*`.
+
+---
+
+## 4. Trước khi chạy: hỏi người dùng
+
+- **Hạn mức:** mỗi lần chạy G1 tốn hạn mức Claude và 9router, mất khoảng 10–15 phút.
+  - Người dùng đã cho phép chạy Claude thật cho G1 (2026-11-03).
+  - Phải báo trước khi tiêu hạn mức 9router. Ngày 16/11, người dùng đã chọn dùng 9router nhưng **chưa nói rõ được chạy bao nhiêu lần**. Hỏi lại trước khi chạy.
+- **Không ép được vòng sửa.** Nếu reviewer `approve` ngay vòng 0, lần đó không tính. Ghi lại rồi hỏi người dùng trước khi chạy lại.
+  - Không giả lập vòng sửa.
+  - Không sửa DB.
+  - Không skip subtask bằng tay để task xong.
+- **Câu hỏi nên đặt cho người dùng:**
+  - Có muốn thêm allowlist vào `~/.orchestra/config.json` không? Ví dụ `"permissions": { "allowCommands": ["npm test", "npm run *", "git status", "git diff *", "node --test", "node --test *"] }`.
+  - Nếu có, agent chạy `node --test` sẽ không còn chờ 120 s rồi bị từ chối, và tiêu chí 7 dễ đạt hơn.
+  - Đây là config của người dùng: **không tự sửa**.
+
+## 5. Runbook D
+
+1. `pnpm test` phải xanh.
+2. `cd C:\Users\kuon\code\9router-acp && node dist/cli.js --check` phải thoát `0`. Chỉ đọc kết quả, không đọc config hay API key của 9router-acp.
+3. `node packages/core/src/cli/main.ts agents` phải cho thấy `claude` và `9router` đều `ready=true`, và các model trong `modelTiers` có mặt.
+4. **G1 qua CLI:** `node scripts/run-g1-real.mjs`. Chờ tới khi kết thúc. Script in đường dẫn sample repo.
+5. `node scripts/g1/evidence.mjs "<sample repo>"`.
+   - Đạt hết 9 tiêu chí thì sang bước 6.
+   - Còn ❌ thì ghi nguyên nhân vào §7 (task ID, hash, tiêu chí nào fail và vì sao), rồi hỏi người dùng.
+6. **Lặp lại cùng task qua Claude Code CLI:**
+   - Chuẩn bị một sample repo mới:
+
+     ```bash
+     node -e "import('./scripts/g1/task.mjs').then(m => console.log(m.prepareSampleRepo().path))"
+     ```
+
+   - Thêm server (`docs/usage-mcp.md` §2.1):
+
+     ```bash
+     claude mcp add orchestra -- node C:/Users/kuon/code/orchestra-ext/packages/core/src/cli/main.ts mcp --repo <sample repo>
+     ```
+
+   - Trong Claude Code, gọi `orchestra_create_task` với đúng `TASK_TITLE` và `TASK_DESCRIPTION`, `mode: auto`, cùng `models` bằng `TASK_MODELS`. Chờ xong, rồi `orchestra_decide` với `keep_branch`.
+   - Chạy `evidence.mjs` cho repo đó.
+   - Có thể chạy `node scripts/test-g1-mcp.mjs` trước để kiểm đường MCP. Lần chạy này cũng tốn hạn mức.
+7. (Tuỳ chọn) Chạy thử chung với 9router: `node scripts/run-9router-real.mjs`, rồi chấm bằng `evidence.mjs "<repo>" --planner 9router --agents 9router,claude`.
+8. Báo cho người dùng các bảng `tasks`, `subtasks`, `runs` (gồm `model`, `model_source`), `reviews`, `permission_requests` và `events`, cùng `git status` và `git branch` (`handover-g1.md` §6).
+   - **Không tự tuyên bố G1 đạt.** Giai đoạn E là việc của người dùng.
+
+**Đọc DB nhanh**, ở chế độ chỉ đọc, giống cách đã làm khi review:
+
+```js
+// node -e "…": mở ~/.orchestra/repos/<hash>/orchestra.db
+new (require('node:sqlite').DatabaseSync)(dbPath, { readOnly: true })
+```
+
+Để tìm repo hash của một sample repo, chạy `repoHash(path)` từ `packages/core/src/util/paths.ts`. Script cũng in sẵn hash.
+
+## 6. Rủi ro đã biết
+
+- **Lệnh ngoài allowlist vẫn có thể bị hỏi.** Prompt implement và fix bảo agent chạy lệnh trần, từng lệnh một; task bảo dùng `npm test`. Agent vẫn có thể thử `node --test …` hoặc lệnh có pipe.
+  - Ở mode `ask`, các lệnh đó sẽ chờ 120 s rồi bị từ chối, và tiêu chí 7 fail.
+  - Cách gỡ: xem câu hỏi allowlist ở §4.
+- **Model 9router có thể không dùng được.** Các lần trước, `ag/gemini-3.8-flash-*` báo `model_unavailable`. `gcli/grok-4.6` chưa từng chạy thật.
+  - Khi model lỗi, selector sẽ chuyển sang model khác (MS.7, B.5). Nếu hết model, run fail theo `failure-policy`.
+- **Reviewer quá dễ.** Ở 4 lần multiply/divide đã xong, reviewer đều `approve` ngay vòng 0. Sau `4a8191d`, prompt review đã yêu cầu kiểm từng tiêu chí một cách nguyên văn, nhưng chưa có lần chạy nào sau thay đổi này.
+- **Review của 9router dùng model `auto`.** Model được chọn theo complexity của subtask, nên có thể là `ds/deepseek-v4-pro` hoặc một model balanced.
+- **Các lần bỏ dở** vẫn ở trạng thái `running` trong DB riêng của chúng: `52e09fe6fc026899`, `9820e4e7f3942b28`, `60ec7dd82a118a8f`. Chúng không ảnh hưởng lần chạy mới, vì mỗi sample repo có hash riêng.
+  - Nếu cần dọn, **chuyển** thư mục vào `~/.orchestra/archive/`, không xoá.
+
+## 7. Nhật ký chạy D (người làm cập nhật)
+
+| Ngày | Đường | Hash / sample repo | Task | Model thực tế | Kết quả `evidence.mjs` | Ghi chú |
+|---|---|---|---|---|---|---|
+| | | | | | | |
+
+Các lần chạy cũ (Claude + Codex, trước khi chuyển sang 9router) nằm ở `handover-g1.md` §9.
+
+## 8. Quy tắc
+
+- `docs/conventions.md`: TDD, mỗi task một commit, trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, không push.
+- Không test nào được gọi agent thật hay mạng. Không chạy agent thật khi người dùng chưa cho phép.
+- Không đọc, copy hay lưu credential: `~/.codex/auth.json`, config và API key của 9router-acp, `.env.spike`. `~/.orchestra/config.json` chỉ được đọc phần `agents`, `modelTiers` và `permissions`; không sửa khi người dùng chưa đồng ý.
+- Không sửa `packages/web-ui`, `packages/vscode`. Chỉ sửa repo `9router-acp` khi người dùng yêu cầu.
+- Bằng chứng phải lấy từ DB và git thật. Ghi đúng hash, thư mục và task ID, rồi kiểm lại bằng `evidence.mjs` trước khi ghi vào tài liệu.

@@ -1,6 +1,6 @@
 # Bàn giao: đường tới G1 thật (giai đoạn A–E)
 
-> **Cập nhật 2026-11-16:** Giai đoạn A, B và C đã xong. **Giai đoạn D chưa đạt:** chưa lần chạy thật nào đủ tiêu chí G1 (xem §9, đã sửa lại theo dữ liệu thật trong DB). Người làm tiếp **bắt đầu từ `docs/handover-g1-c.md`**, gồm §6 (bản sửa sau review) và §7 (runbook D). File này vẫn là nguồn chính cho lộ trình (§2), định nghĩa G1 (§6) và quy tắc (§7).
+> **Cập nhật 2026-11-16:** Giai đoạn A, B và C đã xong. **Giai đoạn D chưa đạt:** chưa lần chạy thật nào đủ tiêu chí G1 (xem §9, đã sửa lại theo dữ liệu thật trong DB). Người làm tiếp **bắt đầu từ `docs/handover-g1-d.md`**. File đó có trạng thái, cấu hình Claude + 9router, runbook D và nhật ký chạy. File này vẫn là nguồn chính cho lộ trình (§2), định nghĩa G1 (§6) và quy tắc (§7).
 >
 > **Người dùng quyết định ngày 2026-11-16:** G1 chạy với **Claude và 9router**, dùng nhiều model khác nhau của cả hai. Codex không dùng nữa, nên ở mọi chỗ trong file này, "Codex" của G1 được thay bằng 9router.
 
