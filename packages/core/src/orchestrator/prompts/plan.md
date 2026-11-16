@@ -5,4 +5,4 @@ Split the task into small subtasks that can be implemented and reviewed independ
 Set complexity (low, medium or high) for every subtask. It means difficulty, not size: a small change that is hard to get right is high.
 Set preferredModel only when you have a concrete reason to want a particular model, and only to a model listed under "Available models" in ORCHESTRA_TASK.md; otherwise leave it out and the model is chosen from the complexity.
 
-When you are done, write ORCHESTRA_RESULT.json in the current directory, a single JSON object conforming to orchestra/plan.v1 (the schema is inlined in ORCHESTRA_TASK.md).
+When you are done, end your final message with a single JSON object in a ```json block conforming to orchestra/plan.v1 (the schema is inlined in ORCHESTRA_TASK.md), or write ORCHESTRA_RESULT.json in the current directory (do not run terminal commands to write files).
