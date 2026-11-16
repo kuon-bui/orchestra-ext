@@ -241,6 +241,15 @@ describe('buildCorrectionPrompt', () => {
     expect(prompt).toContain(RESULT_FILE);
   });
 
+  it('asks a read-only run for the corrected JSON in its final message, not in the result file', () => {
+    for (const schema of ['plan.v1', 'review.v1'] as const) {
+      const prompt = buildCorrectionPrompt(['/summary must be string'], schema);
+      expect(prompt).toContain(`orchestra/${schema}`);
+      expect(prompt).toContain('end your final message with the corrected JSON object');
+      expect(prompt).not.toContain(RESULT_FILE);
+    }
+  });
+
   it('caps a very long error list', () => {
     const errors = Array.from({ length: 30 }, (_, i) => `error ${i}`);
     const prompt = buildCorrectionPrompt(errors);

@@ -220,6 +220,25 @@ describe('buildTaskFile', () => {
     );
   });
 
+  it('asks read-only runs for the result in the final message and the others for the result file', () => {
+    const plain = { task, depSummaries: [], round: 0 };
+    for (const file of [
+      buildTaskFile({ ...plain, runKind: 'plan' }),
+      buildTaskFile({ ...base, runKind: 'review', subtask: subtask('S1') }),
+    ]) {
+      expect(file).toContain('End your final message with one JSON object in a ```json block');
+      expect(file).toContain('do not try to write ORCHESTRA_RESULT.json');
+      expect(file).not.toContain('Write ORCHESTRA_RESULT.json');
+    }
+    for (const file of [
+      buildTaskFile({ ...base, subtask: subtask('S1') }),
+      buildTaskFile({ ...base, runKind: 'fix', round: 1, subtask: subtask('S1') }),
+      buildTaskFile({ ...base, runKind: 'integrate_fix' }),
+    ]) {
+      expect(file).toContain('Write ORCHESTRA_RESULT.json in the worktree root');
+    }
+  });
+
   it('refuses a subtask run without a subtask', () => {
     for (const runKind of ['implement', 'review', 'fix'] as const) {
       expect(() => buildTaskFile({ ...base, runKind })).toThrow('needs a subtask');

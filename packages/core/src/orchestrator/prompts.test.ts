@@ -23,8 +23,14 @@ describe('buildPrompt', () => {
     const prompt = promptFor(kind).trimEnd();
     expect(prompt.startsWith('Read ORCHESTRA_TASK.md')).toBe(true);
     const lastLine = prompt.split('\n').at(-1) ?? '';
-    expect(lastLine).toContain('write ORCHESTRA_RESULT.json');
     expect(lastLine).toContain(`conforming to orchestra/${resultSchemaFor(kind)}`);
+    if (kind === 'plan' || kind === 'review') {
+      // A read-only run cannot write the result file: its result is the JSON block of its final message.
+      expect(lastLine).toContain('end your final message with a single JSON object in a ```json block');
+      expect(lastLine).toContain('Do not write ORCHESTRA_RESULT.json');
+    } else {
+      expect(lastLine).toContain('When you are done, write ORCHESTRA_RESULT.json');
+    }
   });
 
   it('keeps read-only kinds from editing and points the reviewer at the diff file', () => {
@@ -44,7 +50,9 @@ describe('buildPrompt', () => {
     const prompt = buildPrompt('integrate_fix', { failingLog: `${'x'.repeat(20_000)}\nTHE END` });
     expect(prompt).toContain('earlier output omitted');
     expect(prompt).toContain('THE END');
-    expect(prompt.length).toBeLessThan(10_000);
+    // The template plus at most 8000 characters of log, the omission marker and the fences.
+    const templateLength = buildPrompt('integrate_fix', { failingLog: '' }).length;
+    expect(prompt.length).toBeLessThan(templateLength + 8_100);
   });
 
   it('uses the templates embedded by the single executable build when they are defined', async () => {

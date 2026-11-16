@@ -338,13 +338,12 @@ It must be covered by tests.
 
 ## Allowed edit area
 
-This run is read-only: do not modify any file (ORCHESTRA_RESULT.json is the only file you write).
+This run is read-only: do not modify any file.
 
 ## Output contract
 
-Write ORCHESTRA_RESULT.json in the worktree root: one JSON object conforming to \`orchestra/plan.v1\`, with no
-text around it. Do not commit it. If you cannot write files, end your final message with the same
-JSON object in a \`\`\`json block.
+End your final message with one JSON object in a \`\`\`json block conforming to \`orchestra/plan.v1\`.
+This run cannot write files, so do not try to write ORCHESTRA_RESULT.json.
 
 \`\`\`json
 {
@@ -480,13 +479,12 @@ The only models \`preferredModel\` may name (models cooling down after a failure
 
 ## Allowed edit area
 
-This run is read-only: do not modify any file (ORCHESTRA_RESULT.json is the only file you write).
+This run is read-only: do not modify any file.
 
 ## Output contract
 
-Write ORCHESTRA_RESULT.json in the worktree root: one JSON object conforming to \`orchestra/plan.v1\`, with no
-text around it. Do not commit it. If you cannot write files, end your final message with the same
-JSON object in a \`\`\`json block.
+End your final message with one JSON object in a \`\`\`json block conforming to \`orchestra/plan.v1\`.
+This run cannot write files, so do not try to write ORCHESTRA_RESULT.json.
 
 \`\`\`json
 {
@@ -626,7 +624,7 @@ Document greet().
 
 ### Allowed edit area
 
-This run is read-only: do not modify any file (ORCHESTRA_RESULT.json is the only file you write).
+This run is read-only: do not modify any file.
 
 ### Acceptance criteria
 
@@ -634,9 +632,8 @@ This run is read-only: do not modify any file (ORCHESTRA_RESULT.json is the only
 
 ## Output contract
 
-Write ORCHESTRA_RESULT.json in the worktree root: one JSON object conforming to \`orchestra/review.v1\`, with no
-text around it. Do not commit it. If you cannot write files, end your final message with the same
-JSON object in a \`\`\`json block.
+End your final message with one JSON object in a \`\`\`json block conforming to \`orchestra/review.v1\`.
+This run cannot write files, so do not try to write ORCHESTRA_RESULT.json.
 
 \`\`\`json
 {

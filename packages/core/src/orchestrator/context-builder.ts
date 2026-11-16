@@ -114,7 +114,7 @@ function planSection({ plan, subtask, runKind }: BuildTaskFileInput): string[] {
 
 function editArea({ runKind, subtask }: BuildTaskFileInput): string[] {
   if (READ_ONLY_KINDS.includes(runKind))
-    return [`This run is read-only: do not modify any file (${RESULT_FILE} is the only file you write).`];
+    return ['This run is read-only: do not modify any file.'];
   if (!subtask) return ['Any file needed to make the failing command pass; keep the change minimal.'];
   if (subtask.spec.paths.length === 0) {
     return ['No paths were declared: edit only what the description requires.'];
@@ -217,12 +217,21 @@ function conflictsSection({ mergeConflicts }: BuildTaskFileInput): string[] {
 
 function contractSection({ runKind }: BuildTaskFileInput): string[] {
   const id = resultSchemaFor(runKind);
+  // The policy refuses every write of a read-only run, the result file included: its result is its last message.
+  const how = READ_ONLY_KINDS.includes(runKind)
+    ? [
+        `End your final message with one JSON object in a \`\`\`json block conforming to \`orchestra/${id}\`.`,
+        `This run cannot write files, so do not try to write ${RESULT_FILE}.`,
+      ]
+    : [
+        `Write ${RESULT_FILE} in the worktree root: one JSON object conforming to \`orchestra/${id}\`, with no`,
+        'text around it. Do not commit it. If you cannot write files, end your final message with the same',
+        'JSON object in a ```json block.',
+      ];
   return [
     '## Output contract',
     '',
-    `Write ${RESULT_FILE} in the worktree root: one JSON object conforming to \`orchestra/${id}\`, with no`,
-    'text around it. Do not commit it. If you cannot write files, end your final message with the same',
-    'JSON object in a ```json block.',
+    ...how,
     '',
     '```json',
     JSON.stringify(RESULT_SCHEMAS[id], null, 2),

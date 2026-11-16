@@ -210,12 +210,17 @@ export function buildCorrectionPrompt(errors: string[], schema?: ResultSchemaId)
   const listed = errors.slice(0, MAX_LISTED_ERRORS).map((e) => `- ${e}`);
   if (errors.length > MAX_LISTED_ERRORS) listed.push(`- ... and ${errors.length - MAX_LISTED_ERRORS} more`);
   const target = schema === undefined ? 'the required schema' : `orchestra/${schema}`;
+  // Plans and reviews come from read-only runs, which cannot write the result file.
+  const readOnly = schema === 'plan.v1' || schema === 'review.v1';
+  const how = readOnly
+    ? 'Fix them and end your final message with the corrected JSON object in a ```json block (the whole object, not only the corrected parts; no changes to the repository).'
+    : `Fix them and write the corrected ${RESULT_FILE} (a single JSON object, no other changes to the repository).`;
   return [
     `Your result does not conform to ${target}. Problems found:`,
     '',
     ...listed,
     '',
-    `Fix them and write the corrected ${RESULT_FILE} (a single JSON object, no other changes to the repository).`,
+    how,
     'The schema is inlined in ORCHESTRA_TASK.md.',
   ].join('\n');
 }
