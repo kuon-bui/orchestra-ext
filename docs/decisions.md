@@ -162,6 +162,8 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
   - Lý do: config repo chỉ được siết chặt hơn (`config/tighten.ts`), nên hai khoá này bị bỏ kèm cảnh báo, và run ở mode `ask` với allowlist rỗng.
   - Thay vào đó, dùng giá trị mặc định (`ask`, có `npm test`) và chỉ siết `network: deny`.
   - Task bảo agent chạy test bằng `npm test`. Một test e2e kiểm rằng config này qua `loadConfig` mà không sinh cảnh báo quyền.
-- (G1.D, người dùng quyết 2026-11-16) Hỗ trợ chạy G1 thuần 9router qua CLI (cờ `--9router` trên `scripts/run-g1-real.mjs`):
-  - Không tốn quota Claude hay Codex: 9router đảm nhiệm cả lập kế hoạch (`ds/deepseek-v4-pro`), implement song song (S1: `gcli/grok-4.6`, S2: `ds/deepseek-v4.1-flash`), và review chéo giữa các provider (`xai` review `deepseek`, `deepseek` review `xai`).
-  - Tiêu chí `parallel_implement` trong checklist kiểm hai lượt implement chạy chồng thời gian phải là hai run riêng biệt (`x.id !== y.id`).
+- (G1.D) Cờ `--9router` của `scripts/run-g1-real.mjs` chạy cùng task G1 chỉ với 9router, nên không tốn quota Claude:
+  - 9router lo cả plan (`ds/deepseek-v4-pro`), implement song song (S1: `gcli/grok-4.6`, S2: `ds/deepseek-v4.1-flash`) và review chéo giữa hai model (model này review bài của model kia).
+  - **Lần chạy này chỉ là smoke test, không phải bằng chứng G1.** Thiếu Claude nên trượt tiêu chí 1 và 2 của checklist mặc định. Người dùng xác nhận lại ngày 2026-11-16: G1 phải chạy với Claude và 9router.
+  - Muốn chấm lần chạy `--9router`, phải dùng `evidence.mjs … --planner 9router --agents 9router,9router`, và kết quả đó không được tính là G1.
+  - Ở tiêu chí `parallel_implement`, hai run implement chạy chồng thời gian phải là hai run khác nhau (`x.id !== y.id`). Không có điều kiện này thì khi hai agent của cặp trùng nhau, một run sẽ tự ghép cặp với chính nó.
