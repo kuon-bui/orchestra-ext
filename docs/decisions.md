@@ -162,3 +162,6 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
   - Lý do: config repo chỉ được siết chặt hơn (`config/tighten.ts`), nên hai khoá này bị bỏ kèm cảnh báo, và run ở mode `ask` với allowlist rỗng.
   - Thay vào đó, dùng giá trị mặc định (`ask`, có `npm test`) và chỉ siết `network: deny`.
   - Task bảo agent chạy test bằng `npm test`. Một test e2e kiểm rằng config này qua `loadConfig` mà không sinh cảnh báo quyền.
+- (G1.D, người dùng quyết 2026-11-16) Hỗ trợ chạy G1 thuần 9router qua CLI (cờ `--9router` trên `scripts/run-g1-real.mjs`):
+  - Không tốn quota Claude hay Codex: 9router đảm nhiệm cả lập kế hoạch (`ds/deepseek-v4-pro`), implement song song (S1: `gcli/grok-4.6`, S2: `ds/deepseek-v4.1-flash`), và review chéo giữa các provider (`xai` review `deepseek`, `deepseek` review `xai`).
+  - Tiêu chí `parallel_implement` trong checklist kiểm hai lượt implement chạy chồng thời gian phải là hai run riêng biệt (`x.id !== y.id`).

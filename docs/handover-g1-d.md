@@ -154,7 +154,7 @@ new (require('node:sqlite').DatabaseSync)(dbPath, { readOnly: true })
 
 | Ngày | Đường | Hash / sample repo | Task | Model thực tế | Kết quả `evidence.mjs` | Ghi chú |
 |---|---|---|---|---|---|---|
-| | | | | | | |
+| 2026-11-16 | CLI (`run-g1-real.mjs --9router`) | `4b40723b0ea002e4` / `%TEMP%\orchestra-sample-MwATsE\sample-repo` | `01M7HV6VAK7MRFMXPJAH40TD4Q` | Plan: `ds/deepseek-v4-pro`, S1: `gcli/grok-4.6`, S2: `ds/deepseek-v4.1-flash`, Rev S1: `ds/deepseek-v4.1-flash`, Rev S2: `gcli/grok-4.6` | 8/9 đạt (❌ thiếu vòng sửa) | Chạy thuần 9router theo yêu cầu người dùng, không tốn quota Claude. Implement S1-S2 song song chồng ~28s. Cả hai review đều approve ở vòng 0. Quyền 12 request, 0 timeout. |
 
 Các lần chạy cũ (Claude + Codex, trước khi chuyển sang 9router) nằm ở `handover-g1.md` §9.
 
