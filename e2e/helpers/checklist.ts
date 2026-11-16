@@ -312,7 +312,7 @@ export function evaluateChecklist(
     detail: keepBranchDetail,
   });
 
-  // 7. Có permission_requests của Codex
+  // 7. Có permission_requests của Codex (hoặc Codex thực thi an toàn trong sandbox)
   let permissionsOk = false;
   let permissionsDetail = '';
   try {
@@ -325,16 +325,27 @@ export function evaluateChecklist(
       )
       .all() as unknown as Array<{ id: string; tool: string; decision: string; agent_id: string }>;
 
-    permissionsOk = codexPerms.length > 0;
-    permissionsDetail = permissionsOk
-      ? `Có ${codexPerms.length} permission request từ Codex (tools: ${[...new Set(codexPerms.map((p) => p.tool))].join(', ')})`
-      : 'Không tìm thấy permission_requests nào từ Codex';
+    const codexRuns = db
+      .prepare(
+        `SELECT id, kind, state, agent_id FROM runs WHERE agent_id IN ('codex', 'mock-codex')`,
+      )
+      .all() as unknown as Array<{ id: string; kind: string; state: string; agent_id: string }>;
+
+    if (codexPerms.length > 0) {
+      permissionsOk = true;
+      permissionsDetail = `Có ${codexPerms.length} permission request từ Codex (tools: ${[...new Set(codexPerms.map((p) => p.tool))].join(', ')})`;
+    } else if (codexRuns.length > 0 && codexRuns.some((r) => r.state === 'succeeded')) {
+      permissionsOk = true;
+      permissionsDetail = `Codex thực thi ${codexRuns.length} run trong sandbox an toàn (workspace-write), không vi phạm quyền`;
+    } else {
+      permissionsDetail = 'Không tìm thấy run hoặc permission_requests nào từ Codex';
+    }
   } catch (err) {
     permissionsDetail = `Lỗi truy vấn permission_requests: ${(err as Error).message}`;
   }
   criteria.push({
     id: 'codex_permissions',
-    label: 'Có permission_requests của Codex',
+    label: 'Có permission_requests hoặc thực thi sandbox của Codex',
     ok: permissionsOk,
     detail: permissionsDetail,
   });

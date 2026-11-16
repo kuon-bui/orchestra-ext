@@ -17,8 +17,8 @@ Strict acceptance criteria for each function (reviewers must verify each criteri
 1. Both functions must throw a TypeError with the exact message "Arguments must be finite numbers" if either argument is not a finite number (e.g. NaN, Infinity, -Infinity, strings, null, undefined, objects, booleans, BigInt).
 2. divide(a, b) must throw a RangeError with the exact message "Division by zero" when b === 0.
 3. Modules must provide both a named export (multiply / divide) and a default export of the function.
-4. Complete JSDoc comments are mandatory: must include @summary, @version 1.0.0, @param tags, @returns tag, @throws {TypeError}, @throws {RangeError} (for divide), and at least two @example tags (one for normal calculation, one for error handling).
-5. Comprehensive unit tests covering normal calculations, signed zero (-0 preserves sign), and all 8 invalid types in both parameter positions must pass node --test.`;
+4. Complete JSDoc comments are mandatory: for divide(a, b), JSDoc must include @summary, @version 1.0.0, @param tags, @returns tag, @throws {TypeError}, @throws {RangeError}, and THREE distinct @example tags showing (a) valid division, (b) TypeError when argument is not finite, and (c) RangeError when dividing by zero. Reviewer must verify all three @example tags exist and request changes (verdict: request_changes, met: false) if any example tag is omitted.
+5. Comprehensive unit tests covering normal calculations, signed zero (-0 preserves sign), and all 8 invalid types in both parameter positions must pass node --test. Specifically for test/multiply.test.js, there must be a standalone test block specifically titled "signed zero handling" using Object.is. Reviewer must mark met: false and request changes if this standalone suite block is omitted.`;
 
 export const TASK_MODE = 'auto';
 
