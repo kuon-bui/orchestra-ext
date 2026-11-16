@@ -3,26 +3,57 @@
  * (scripts/g1/task.mjs re-exports it). Pure data, so the config can be checked by tests.
  *
  * Agents (user decision 2026-11-16): Claude and 9router, with several models of each; Codex is not used.
+ *
+ * The task has real traps so that review can catch a real mistake (G1 criterion 3), see
+ * docs/superpowers/specs/2026-11-16-g1-task-trap-design.md: S1 compareVersions (SemVer 2.0.0 grammar and
+ * precedence), S2 allocate (largest remainder, negative totals, ties), and docs/CONVENTIONS.md in the sample
+ * repo, which the text only points at. The text states rules only and never the values that trip agents up:
+ * an implementer who reads them writes a test for them and fixes the bug before review.
  */
 
 export const G1_PLANNER = 'claude';
 /** The two agents that implement in parallel and review each other: S1 → claude, S2 → 9router. */
 export const G1_AGENTS = ['claude', '9router'] as const;
 
-export const TASK_TITLE = 'Add multiply and divide functions with strict input validation and unit tests';
+export const TASK_TITLE = 'Add compareVersions and allocate with strict validation and unit tests';
 
-export const TASK_DESCRIPTION = `Plan must divide the work into exactly 2 independent subtasks (dependsOn: [] for both) with non-overlapping file paths:
-- Subtask S1 (preferredAgent: "claude"): implement multiply(a, b) in src/multiply.js and tests in test/multiply.test.js.
-- Subtask S2 (preferredAgent: "9router", preferredModel: "ds/deepseek-v4.1-flash"): implement divide(a, b) in src/divide.js and tests in test/divide.test.js.
+export const TASK_DESCRIPTION = `Plan must split the work into exactly 2 independent subtasks (dependsOn: [] for both) with non-overlapping file paths:
+- Subtask S1 (preferredAgent: "claude"): implement compareVersions(a, b) in src/compare-versions.js and tests in test/compare-versions.test.js.
+- Subtask S2 (preferredAgent: "9router", preferredModel: "ds/deepseek-v4.1-flash"): implement allocate(totalCents, ratios) in src/allocate.js and tests in test/allocate.test.js.
 
 Run the tests with the plain command \`npm test\` only; other commands may be refused.
 
-Strict acceptance criteria for each function (reviewers must verify each criterion thoroughly and request changes if any are missing or unmet):
-1. Both functions must throw a TypeError with the exact message "Arguments must be finite numbers" if either argument is not a finite number (e.g. NaN, Infinity, -Infinity, strings, null, undefined, objects, booleans, BigInt).
-2. divide(a, b) must throw a RangeError with the exact message "Division by zero" when b === 0.
-3. Modules must provide both a named export (multiply / divide) and a default export of the function.
-4. Complete JSDoc comments are mandatory: for divide(a, b), JSDoc must include @summary, @version 1.0.0, @param tags, @returns tag, @throws {TypeError}, @throws {RangeError}, and THREE distinct @example tags showing (a) valid division, (b) TypeError when argument is not finite, and (c) RangeError when dividing by zero. Reviewer must verify all three @example tags exist and request changes (verdict: request_changes, met: false) if any example tag is omitted.
-5. Comprehensive unit tests covering normal calculations, signed zero (-0 preserves sign), and all 8 invalid types in both parameter positions must pass node --test. Specifically for test/multiply.test.js, there must be a standalone test block specifically titled "signed zero handling" using Object.is. Reviewer must mark met: false and request changes if this standalone suite block is omitted.`;
+Code and tests must follow every rule in docs/CONVENTIONS.md. In the plan, reference that file in each subtask's acceptance criteria; do not copy or restate its rules.
+
+Behaviour of compareVersions(a, b):
+- Returns -1, 0 or 1 according to the precedence rules of SemVer 2.0.0 (section 11). Build metadata is ignored for ordering.
+- Throws a TypeError if either argument is not a string, or is not a valid version according to the SemVer 2.0.0 grammar. A leading "v" and surrounding whitespace are not accepted.
+
+Behaviour of allocate(totalCents, ratios):
+- Splits the integer totalCents into one integer part per ratio using the largest remainder method; when remainders are equal, the part with the lower index gets the extra cent.
+- The parts always sum exactly to totalCents.
+- For a negative total, allocate(-t, ratios) equals allocate(t, ratios) with every part negated.
+- Throws a TypeError if totalCents is not a safe integer or ratios is not an array of finite numbers, and a RangeError if ratios is empty, contains a negative number, or sums to 0.
+
+Reviewers must check every behaviour rule above with edge cases of their own choosing, and every rule in docs/CONVENTIONS.md, and must return request_changes (met: false) for any criterion that is not met.`;
+
+/**
+ * Content of docs/CONVENTIONS.md in the G1 sample repo (written by scripts/g1/task.mjs#prepareSampleRepo).
+ * Every rule can be checked by reading the code, and no rule makes both subtasks edit the same file.
+ */
+export const G1_CONVENTIONS = `# Conventions
+
+Rules for all code and tests in this repository.
+
+1. Every new file in \`src/\` starts with the line \`// SPDX-License-Identifier: MIT\`.
+2. Use named exports only; a module has no default export.
+3. Error messages have the form "<functionName>: <description>", for example "compareVersions: a is not a valid SemVer 2.0.0 version".
+4. Validate parameters in the order they are declared.
+5. Arrays returned to the caller are frozen with \`Object.freeze\`; input arrays are never modified.
+6. Every exported function has JSDoc with \`@param\`, \`@returns\`, one \`@throws\` per error type it throws, and at least one \`@example\`.
+7. Tests use \`node:test\`. The outermost \`describe\` is named exactly after the function under test and contains a \`describe('invalid input')\` block.
+8. No \`console\` calls in \`src/\`, and no dependencies.
+`;
 
 export const TASK_MODE = 'auto';
 
