@@ -49,7 +49,7 @@ Phần này là kết quả đối chiếu code, để người làm không ph�
 | 5 | Hai script làm hai task khác nhau (multiply, divide). G1 yêu cầu "lặp lại **cùng task đó**" | `run-g1-real.mjs:63`, `test-g1-mcp.mjs:70-71` | Đưa task ra một module dùng chung (C.1) |
 | 6 | `git.keepBranches: false` xoá các nhánh subtask, làm mất bằng chứng | config trong cả hai script | Bỏ dòng này. Mặc định là `true` (`config/defaults.ts:55`, xem `workspace-manager.ts:180`) |
 | 7 | Config `.orchestra/orchestra.config.json` được ghi **sau** commit đầu tiên, nên repo chính có file chưa track. Khi đó tiêu chí "repo chính không đổi" bị nhiễu | sau `makeSampleRepo()` | Ghi config rồi commit nó vào `main` (`git add .orchestra && git commit`) **trước** khi chạy. Sau đó `git status --porcelain` phải rỗng |
-| 8 | `allowCommands` có `pwsh *`, `powershell *`, `cmd *`. Các mục này cho phép mọi lệnh đi qua shell | config | Bỏ. Từ B.4, broker tự bóc một lớp `pwsh -Command`/`bash -lc` trước khi so allowlist. Chỉ giữ `node *`, `npm *`, `git *` hoặc dùng mặc định (`config/defaults.ts:44`) |
+| 8 | `allowCommands` có `pwsh *`, `powershell *`, `cmd *`. Các mục này cho phép mọi lệnh đi qua shell | config | Bỏ. Từ B.4, broker tự bóc một lớp `pwsh -Command`/`bash -lc` trước khi so allowlist. **Sửa 2026-11-16:** dùng mặc định (`config/defaults.ts:49`). Config repo không thêm được `node *`, `npm *`, `git *`, vì `tighten.ts` bỏ mọi lệnh không có sẵn trong config gốc (xem §6) |
 | 9 | Script MCP dùng MCP SDK để gọi tool. G1 yêu cầu lặp lại **từ Claude Code CLI** qua `orchestra-mcp` | `test-g1-mcp.mjs` | Giữ script này làm bước kiểm tra trước (smoke) cho đường MCP. Bước G1 thật làm bằng `claude mcp add` (§7) |
 
 ### 3.2. Làm sao để Claude và Codex chạy song song
@@ -140,11 +140,35 @@ Phần câu hỏi gốc giữ lại bên dưới để làm ngữ cảnh.
 | C.5 | ✅ xong | `3d30d2d`: test checklist trên mock-agent scenario `review-fix` |
 | C.6 | ✅ xong | cập nhật tài liệu (`docs/handover-g1.md` và `docs/handover-g1-c.md`) |
 
+### Sửa sau review ngày 2026-11-16 (`G1.D-fix`)
+
+Review các commit `ac4f6e6..6688398` đối chiếu với DB thật. Kết quả ghi ở `handover-g1.md` §9. Các chỗ đã sửa:
+
+- **Config repo (§3.1 mục 8 viết sai).**
+  - Config repo không thể nới `defaultMode` hay thêm `allowCommands` (`config/tighten.ts`). Khối `permissions` cũ vì vậy bị bỏ, và implementer phải chờ 120 s cho mỗi lệnh `node --test`.
+  - Config và task giờ nằm ở `e2e/helpers/g1-task.ts`; `scripts/g1/task.mjs` export lại từ đó.
+  - Config chỉ còn `network: deny`. Task bảo agent chạy test bằng `npm test`.
+  - Có test kiểm rằng config qua `loadConfig` mà không sinh cảnh báo (`e2e/core/evidence.test.ts`).
+- **Agent và model (người dùng quyết ngày 2026-11-16).**
+  - Claude và 9router thay Codex: S1 là `claude`, S2 là `9router` (`preferredModel: ds/deepseek-v4.1-flash`).
+  - Ghim `plan=claude:opus` và `integrate_fix=claude:sonnet` (`TASK_MODELS`). CLI dùng `--model`, MCP dùng tham số `models`.
+- **Checklist (`e2e/helpers/checklist.ts`).**
+  - Chỉ xét task mới nhất, hoặc task chỉ định bằng `--task`.
+  - Cặp agent truyền được bằng `--agents a,b`. Mặc định là `claude,9router`.
+  - Tiêu chí 3: run fix phải cùng subtask và chạy **sau** review `request_changes`.
+  - Tiêu chí 5: không subtask nào bị `skipped`.
+  - Tiêu chí 6: phải có sự kiện `keep_branch`; task chỉ ở trạng thái `completed` thì không tính.
+  - Tiêu chí 7: phải có `permission_requests` của agent thứ hai, và không có câu hỏi nào `decided_by: timeout`.
+  - Tiêu chí 8: không còn lọc bỏ các dòng `.orchestra`.
+- **`scripts/run-9router-real.mjs`.**
+  - Ghim `plan=9router:ds/deepseek-v4-pro`, cho khớp với lần đã chạy.
+  - Bỏ Codex, giữ đủ các trường `orchestration`, và mở DB ở chế độ chỉ đọc.
+
 ---
 
 ## 7. Runbook Giai đoạn D (chỉ chạy khi người dùng đã cho phép)
 
-> Ngày 2026-11-16, người dùng **chưa cho phép dùng hạn mức Codex** (§5). Bước 5 (9router) làm được trước. Các bước 2–4 phải chờ người dùng cho phép.
+> Từ ngày 2026-11-16, G1 chạy với Claude và 9router (§6) và **không dùng Codex**. Trước khi tiêu hạn mức 9router hoặc Claude, phải báo người dùng.
 
 1. Chạy `pnpm test`; phải xanh.
 2. Chạy `node scripts/run-g1-real.mjs` (CLI). Chờ tới khi kết thúc.

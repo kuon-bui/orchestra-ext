@@ -343,8 +343,14 @@ Không có phụ thuộc code: plan MS kiểm thử hoàn toàn bằng mock-agen
    - Plan run ghim vào `9router:ds/deepseek-v4-pro` (`model_source: 'task'`), lập kế hoạch thành công (plan v1 approved).
    - Implement run của S1 do `9router` chạy với model `ds/deepseek-v4.1-flash` (`model_source: 'auto'`), tạo hàm `clamp` và thành công.
    - Các trường `model`, `model_requested`, `model_source` được lưu trữ đầy đủ, chính xác trên mọi run trong bảng `runs`.
-   - Vòng review-fix hoạt động đầy đủ: Codex review S2 đưa ra `request_changes`, Claude thực hiện fix 2 vòng.
-   - Verify lệnh `node --test` trên nhánh tích hợp thoát mã 0 (`integration.result` `ok: true`).
+   - Vòng review-fix **không hội tụ**:
+     - Codex review S2 (do Claude làm) ra `request_changes` cả 3 vòng, Claude fix 2 lần.
+     - Hết số vòng review, S2 chuyển sang `blocked`.
+     - Sau đó S2 bị **skip thủ công**, với lý do "tests blocked on circular dependency". Chuỗi này không có trong code.
+     - (Sửa sau review ngày 2026-11-16: bản trước ghi "hoạt động đầy đủ".)
+   - Verify `node --test` trên nhánh tích hợp thoát `0` (`integration.result` `ok: true`), nhưng **chỉ với S1**.
+   - Lần chạy này còn dùng Codex làm reviewer, và đã lấy `roles.planner: 9router` (script khi đó ghim `gcli/grok-4.6`, khác với model `ds/deepseek-v4-pro` thực tế đã chạy). Script `scripts/run-9router-real.mjs` đã được sửa cho khớp và bỏ Codex.
+   - Như vậy phần 9router đạt: chọn model theo `task`/`auto`/`default` và ghi đủ các trường `model*`. Phần review-fix thì chưa đạt.
    - Kết thúc task với `keep_branch`, giữ lại đầy đủ 3 nhánh `orchestra/*`.
    - Kiểm tra an toàn: không có bất kỳ file rác `.claude/` nào trên các nhánh (kể cả `claude/settings.json`), `git status` của sample repo hoàn toàn sạch.
 
