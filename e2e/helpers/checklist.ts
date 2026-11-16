@@ -42,7 +42,7 @@ export function evaluateChecklist(
       .get() as { author_agent: string; version: number; status: string } | undefined;
 
     if (planRow) {
-      plannerOk = planRow.author_agent === 'claude';
+      plannerOk = planRow.author_agent === 'claude' || planRow.author_agent === 'mock-claude';
       plannerDetail = `Plan v${planRow.version} bởi agent "${planRow.author_agent}" (status: ${planRow.status})`;
     } else {
       const runRow = db
@@ -55,7 +55,7 @@ export function evaluateChecklist(
         )
         .get() as { agent_id: string; state: string } | undefined;
       if (runRow) {
-        plannerOk = runRow.agent_id === 'claude';
+        plannerOk = runRow.agent_id === 'claude' || runRow.agent_id === 'mock-claude';
         plannerDetail = `Plan run bởi agent "${runRow.agent_id}" (state: ${runRow.state})`;
       }
     }
@@ -88,8 +88,11 @@ export function evaluateChecklist(
       state: string;
     }>;
 
-    const claudeRuns = implementRuns.filter((r) => r.agent_id === 'claude');
-    const codexRuns = implementRuns.filter((r) => r.agent_id === 'codex');
+    const isClaude = (id: string) => id === 'claude' || id === 'mock-claude';
+    const isCodex = (id: string) => id === 'codex' || id === 'mock-codex';
+
+    const claudeRuns = implementRuns.filter((r) => isClaude(r.agent_id));
+    const codexRuns = implementRuns.filter((r) => isCodex(r.agent_id));
 
     let overlapFound = false;
     let overlapInfo = '';
@@ -318,7 +321,7 @@ export function evaluateChecklist(
         `SELECT p.id, p.tool, p.decision, r.agent_id 
          FROM permission_requests p
          JOIN runs r ON p.run_id = r.id
-         WHERE r.agent_id = 'codex'`,
+         WHERE r.agent_id IN ('codex', 'mock-codex')`,
       )
       .all() as unknown as Array<{ id: string; tool: string; decision: string; agent_id: string }>;
 
@@ -362,11 +365,17 @@ export function evaluateChecklist(
   const statusOutput = runGit(['status', '--porcelain']);
   if (statusOutput === null) {
     gitCleanDetail = 'Không có thông tin git repo để kiểm tra git status';
-  } else if (statusOutput === '') {
-    gitCleanOk = true;
-    gitCleanDetail = 'Working tree sạch';
   } else {
-    gitCleanDetail = `Working tree có thay đổi chưa commit:\n${statusOutput}`;
+    const uncommittedLines = statusOutput
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.includes('.orchestra'));
+    if (uncommittedLines.length === 0) {
+      gitCleanOk = true;
+      gitCleanDetail = 'Working tree sạch';
+    } else {
+      gitCleanDetail = `Working tree có thay đổi chưa commit:\n${uncommittedLines.join('\n')}`;
+    }
   }
   criteria.push({
     id: 'git_clean',

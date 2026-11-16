@@ -1,6 +1,9 @@
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { repoHash } from '@orchestra/core';
 import { evaluateChecklist } from '../helpers/checklist.ts';
+import { startCoreHarness } from '../helpers/core-harness.ts';
 
 function createMockDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
@@ -164,5 +167,35 @@ describe('evaluateChecklist', () => {
     expect(result.criteria.find((c) => c.id === 'codex_permissions')?.ok).toBe(false);
     expect(result.criteria.find((c) => c.id === 'git_clean')?.ok).toBe(false);
     expect(result.criteria.find((c) => c.id === 'orchestra_branches')?.ok).toBe(false);
+  });
+
+  it('evaluates review-fix loop correctly on live mock-agent harness run', async () => {
+    const h = await startCoreHarness({ scenarioCase: 'review-fix' });
+    try {
+      const detail = await h.createAndDrive({ title: 'review-fix-test' });
+      expect(detail.task.state).toBe('completed');
+
+      const dbPath = path.join(h.home, 'repos', repoHash(h.repo.path), 'orchestra.db');
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const result = evaluateChecklist(db, h.repo);
+        // In review-fix scenario: review request_changes then fix run took place!
+        const reviewFixCrit = result.criteria.find((c) => c.id === 'review_fix_loop');
+        expect(reviewFixCrit?.ok).toBe(true);
+
+        const plannerCrit = result.criteria.find((c) => c.id === 'planner_claude');
+        expect(plannerCrit?.ok).toBe(true);
+
+        const gitCleanCrit = result.criteria.find((c) => c.id === 'git_clean');
+        expect(gitCleanCrit?.ok).toBe(true);
+
+        const branchCrit = result.criteria.find((c) => c.id === 'orchestra_branches');
+        expect(branchCrit?.ok).toBe(true);
+      } finally {
+        db.close();
+      }
+    } finally {
+      await h.cleanup();
+    }
   });
 });
