@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { G1_CONVENTIONS, TASK_DESCRIPTION, TASK_TITLE } from '../helpers/g1-task.ts';
 
@@ -47,4 +50,24 @@ describe('G1_CONVENTIONS', () => {
   it('applies the SPDX rule to new files only, so the existing src/math.js stays valid', () => {
     expect(G1_CONVENTIONS).toMatch(/new file[^\n]*SPDX/i);
   });
+});
+
+describe('prepareSampleRepo', () => {
+  it('commits docs/CONVENTIONS.md with the config and leaves the repo clean', async () => {
+    const { prepareSampleRepo, G1_CONVENTIONS: exported } = await import('../../scripts/g1/task.mjs');
+    const home = mkdtempSync(path.join(os.tmpdir(), 'orchestra-g1-home-'));
+    const repo = prepareSampleRepo({ home });
+    try {
+      expect(exported).toBe(G1_CONVENTIONS);
+      expect(readFileSync(path.join(repo.path, 'docs', 'CONVENTIONS.md'), 'utf8')).toBe(G1_CONVENTIONS);
+      expect(repo.git(['status', '--porcelain'])).toBe('');
+      expect(repo.git(['show', '--name-only', '--format=', 'HEAD']).split('\n').sort()).toEqual([
+        '.orchestra/orchestra.config.json',
+        'docs/CONVENTIONS.md',
+      ]);
+    } finally {
+      repo.cleanup();
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 60_000);
 });

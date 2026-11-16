@@ -3,10 +3,11 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeSampleRepo } from '../../e2e/helpers/make-sample-repo.ts';
-import { buildRepoConfig } from '../../e2e/helpers/g1-task.ts';
+import { G1_CONVENTIONS, buildRepoConfig } from '../../e2e/helpers/g1-task.ts';
 
 export {
   G1_AGENTS,
+  G1_CONVENTIONS,
   G1_PLANNER,
   TASK_DESCRIPTION,
   TASK_MODE,
@@ -22,7 +23,7 @@ export const MAIN_CLI = path.join(root, 'packages', 'core', 'src', 'cli', 'main.
 export const REPO_CONFIG = buildRepoConfig();
 
 /**
- * Prepares a clean sample repo with orchestra config committed on main,
+ * Prepares a clean sample repo with orchestra config and docs/CONVENTIONS.md committed on main,
  * and runs orchestra trust --repo and --check to ensure verify is trusted.
  *
  * @param {object} [options]
@@ -42,7 +43,11 @@ export function prepareSampleRepo(options = {}) {
     JSON.stringify(config, null, 2) + '\n',
   );
 
-  sampleRepo.git(['add', '.orchestra']);
+  const docsDir = path.join(sampleRepo.path, 'docs');
+  mkdirSync(docsDir, { recursive: true });
+  writeFileSync(path.join(docsDir, 'CONVENTIONS.md'), G1_CONVENTIONS);
+
+  sampleRepo.git(['add', '.orchestra', 'docs']);
   sampleRepo.git(['commit', '-q', '-m', 'Add orchestra config']);
 
   const porcelain = sampleRepo.git(['status', '--porcelain']);
