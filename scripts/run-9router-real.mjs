@@ -2,21 +2,20 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { orchestraHome, repoHash } from '../packages/core/src/util/paths.ts';
-import { MAIN_CLI, prepareSampleRepo } from './g1/task.mjs';
+import { MAIN_CLI, REPO_CONFIG, prepareSampleRepo } from './g1/task.mjs';
+
+// Joint smoke check with 9router (handover-ms.md §6): 9router plans with a pinned model and implements with
+// a model it picks from modelTiers; Claude is the other implementer and reviewer. Codex is not used.
+const PLAN_PIN = 'plan=9router:ds/deepseek-v4-pro';
 
 const sampleRepo = prepareSampleRepo({
   config: {
     roles: {
       planner: '9router',
-      implementers: ['9router', 'claude', 'codex'],
-      reviewers: ['claude', 'codex', '9router'],
+      implementers: ['9router', 'claude'],
+      reviewers: ['claude', '9router'],
     },
-    orchestration: {
-      mode: 'step',
-      maxParallelRuns: 2,
-      maxReviewRounds: 2,
-      requireDifferentReviewer: true,
-    },
+    orchestration: { ...REPO_CONFIG.orchestration, mode: 'step' },
   },
 });
 
@@ -34,7 +33,7 @@ const taskTitle = 'Add clamp function';
 
 console.log('\nStarting orchestra run with 9router...');
 console.log('Task title:', taskTitle);
-console.log('Model override: plan=9router:gcli/grok-4.6');
+console.log('Model override:', PLAN_PIN);
 
 const child = spawn(
   process.execPath,
@@ -47,7 +46,7 @@ const child = spawn(
     '--repo',
     sampleRepo.path,
     '--model',
-    'plan=9router:gcli/grok-4.6',
+    PLAN_PIN,
     '--mode',
     'step',
     '--yes',
@@ -93,7 +92,7 @@ child.on('close', (code) => {
 
   // Inspect runs in DB
   try {
-    const db = new DatabaseSync(dbPath);
+    const db = new DatabaseSync(dbPath, { readOnly: true });
     console.log('\nDB Runs:');
     const runs = db
       .prepare('SELECT id, kind, agent_id, state, model, model_requested, model_source FROM runs')
@@ -108,5 +107,7 @@ child.on('close', (code) => {
   }
 
   console.log('\n--- Next Steps ---');
-  console.log(`Inspect evidence at: node scripts/g1/evidence.mjs "${sampleRepo.path}"`);
+  console.log(
+    `Inspect evidence at: node scripts/g1/evidence.mjs "${sampleRepo.path}" --planner 9router --agents 9router,claude`,
+  );
 });

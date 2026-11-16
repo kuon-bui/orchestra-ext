@@ -6,6 +6,7 @@ import {
   MAIN_CLI,
   TASK_DESCRIPTION,
   TASK_MODE,
+  TASK_MODELS,
   TASK_TITLE,
   prepareSampleRepo,
 } from './g1/task.mjs';
@@ -43,6 +44,7 @@ try {
       title: TASK_TITLE,
       description: TASK_DESCRIPTION,
       mode: TASK_MODE,
+      models: TASK_MODELS,
     },
   });
 

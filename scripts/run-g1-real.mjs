@@ -7,6 +7,7 @@ import {
   TASK_MODE,
   TASK_TITLE,
   prepareSampleRepo,
+  taskModelArgs,
 } from './g1/task.mjs';
 
 // 1. Set up fresh sample repo with config committed and trusted
@@ -18,7 +19,8 @@ console.log('Sample repo prepared at:', sampleRepo.path);
 console.log('Repo hash:', hash);
 console.log('Orchestra data dir:', dataDir);
 
-console.log('\nStarting orchestra run with real Claude and Codex...');
+console.log('\nStarting orchestra run with real Claude and 9router...');
+console.log('Model pins:', taskModelArgs().filter((a) => a !== '--model').join(' '));
 console.log('Task title:', TASK_TITLE);
 
 const child = spawn(
@@ -33,6 +35,7 @@ const child = spawn(
     sampleRepo.path,
     '--mode',
     TASK_MODE,
+    ...taskModelArgs(),
     '--yes',
   ],
   {
