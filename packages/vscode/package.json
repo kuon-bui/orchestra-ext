@@ -5,6 +5,10 @@
   "version": "0.1.0",
   "publisher": "orchestra",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kuon-bui/orchestra-ext.git"
+  },
   "type": "module",
   "engines": {
     "vscode": "^1.90.0"
@@ -136,6 +140,7 @@
     "@types/vscode": "^1.90.0",
     "@types/ws": "^8.18.2",
     "@vscode/test-electron": "2.5.2",
+    "@vscode/vsce": "4.1.1",
     "esbuild": "^0.25.12",
     "glob": "11.0.3",
     "mocha": "11.7.1"

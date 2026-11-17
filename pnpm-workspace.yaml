@@ -2,4 +2,5 @@ packages:
   - packages/*
   - e2e
 allowBuilds:
+  '@vscode/vsce-sign': true
   esbuild: true

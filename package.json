@@ -13,6 +13,7 @@
     "format": "prettier --write .",
     "build:vscode": "pnpm --filter orchestra-vscode build",
     "build:web": "pnpm --filter @orchestra/web-ui build",
+    "package:vsix": "node scripts/package-vsix.mjs",
     "core": "node packages/core/src/cli/main.ts",
     "build:sea": "node scripts/build-sea.mjs"
   },
