@@ -182,3 +182,4 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
 - (G1.D, người dùng quyết 2026-11-17) S2 đổi `preferredModel` sang `gcli/grok-4.5`.
   - Lý do: ở run `5a4a99c9032e9f12`, `deepseek-web/deepseek-v4-pro-think-search` không gọi công cụ nào. Model này chỉ trả một câu rồi `end_turn`, nên S2 hỏng vì `invalid_report`.
   - Không dùng `gcli/grok-build` dù nó có trong config, vì router không báo về model đó. Khi ấy plan-validate sẽ bỏ `preferredModel`.
+- (G1.D, người dùng quyết 2026-11-17) Mô tả task G1 dặn planner viết tiêu chí nghiệm thu bằng lời chung, không thêm ví dụ đầu vào hay kết quả cụ thể. Lý do: ở run `5a4a99c9032e9f12`, planner opus tự chép các giá trị bẫy (`'1.0.0-0a'`, `1.0.0+001`, tiền tố `v`) vào plan, nên agent implement thấy hết bẫy.

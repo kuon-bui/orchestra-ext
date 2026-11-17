@@ -25,6 +25,8 @@ Run the tests with the plain command \`npm test\` only; other commands may be re
 
 Code and tests must follow every rule in docs/CONVENTIONS.md. In the plan, reference that file in each subtask's acceptance criteria; do not copy or restate its rules.
 
+Write each subtask's acceptance criteria in general terms that restate the behaviour rules below. Do not add concrete example inputs or expected outputs to the plan: choosing the edge cases is part of the implementer's work, and the reviewer checks them.
+
 Behaviour of compareVersions(a, b):
 - Returns -1, 0 or 1 according to the precedence rules of SemVer 2.0.0 (section 11). Build metadata is ignored for ordering.
 - Throws a TypeError if either argument is not a string, or is not a valid version according to the SemVer 2.0.0 grammar. A leading "v" and surrounding whitespace are not accepted.

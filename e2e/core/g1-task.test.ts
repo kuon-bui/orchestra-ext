@@ -24,6 +24,11 @@ describe('G1 task text', () => {
     expect(TASK_DESCRIPTION).toMatch(/do not (copy|restate)[^.]*/i);
   });
 
+  it('forbids the planner from adding concrete example values to acceptance criteria', () => {
+    expect(TASK_DESCRIPTION).toMatch(/acceptance criteria[^.]*general terms/i);
+    expect(TASK_DESCRIPTION).toMatch(/do not add concrete example (inputs|values)/i);
+  });
+
   it('states rules only, without trap values or the old task', () => {
     for (const v of ['beta.11', '-01', '0a', '-a..b', 'multiply(', 'divide('])
       expect(TASK_DESCRIPTION + TASK_TITLE).not.toContain(v);

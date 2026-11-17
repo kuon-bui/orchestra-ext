@@ -43,6 +43,7 @@ Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đ
   - S1 (`preferredAgent: claude`): `compareVersions(a, b)` theo SemVer 2.0.0, file `src/compare-versions.js` và `test/compare-versions.test.js`. Bẫy nằm ở ngữ pháp phiên bản hợp lệ và ở thứ tự pre-release.
   - S2 (`preferredAgent: 9router`, `preferredModel: gcli/grok-4.5`, người dùng chọn ngày 17/11. Model này có trong danh sách của router nhưng không có trong `modelTiers`. Trước đó S2 dùng `deepseek-web/deepseek-v4-pro-think-search`, nhưng model này không gọi công cụ nên S2 hỏng, xem §7): `allocate(totalCents, ratios)` theo phương pháp phần dư lớn nhất, file `src/allocate.js` và `test/allocate.test.js`. Bẫy nằm ở tổng âm, ở các phần dư bằng nhau và ở việc tổng phải khớp đúng.
   - Sample repo có `docs/CONVENTIONS.md` gồm 8 quy ước (`G1_CONVENTIONS`), do `prepareSampleRepo()` ghi ra và commit. Mô tả task chỉ trỏ tới file này, và dặn planner không chép các quy ước vào plan.
+  - Planner được dặn viết tiêu chí nghiệm thu bằng lời chung, không thêm ví dụ đầu vào hay kết quả cụ thể. Câu này được thêm ngày 17/11, sau khi ở run `5a4a99c9032e9f12` planner opus tự chép các giá trị bẫy vào plan.
   - Mô tả chỉ nêu quy tắc, **không nêu giá trị bẫy**. Nếu nêu, agent sẽ tự viết test cho các giá trị đó và tự sửa trước khi tới review. `e2e/core/g1-task.test.ts` kiểm điều này.
   - Task cũ (multiply/divide) bị thay vì sau 5 lần chạy, review đều `approve` ở vòng 0. Lý do là code agent viết ra đúng thật.
 - **Model ghim** (`TASK_MODELS`):
