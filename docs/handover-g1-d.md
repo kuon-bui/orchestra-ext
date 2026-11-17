@@ -53,7 +53,7 @@ Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đ
   - Claude dùng model mặc định. Lần trước là `fable` cho implement và `opus` cho review.
   - 9router chọn model theo `modelTiers` trong `~/.orchestra/config.json`. Từ 2026-11-17, người dùng cấu hình:
     - `ag/gemini-3.8-flash-high` (quality, provider `antigravity`): là model mặc định.
-    - `modelByKind.plan` là `gcli/grok-4.7`, đọc lúc 07:57 ngày 17/11. Model này **không có trong `modelTiers`** (ở đó chỉ có `gcli/grok-4.6`). Cần hỏi người dùng xem có phải lỗi gõ không. G1 và các script không bị ảnh hưởng, vì đều ghim plan bằng `--model`.
+    - `modelByKind.plan` là `gcli/grok-4.7`, đọc lúc 07:57 ngày 17/11. Model này không có trong `modelTiers` (ở đó chỉ có `gcli/grok-4.6`), nhưng router có cung cấp nó: `orchestra agents` ngày 17/11 liệt kê `gcli/grok-4.7` ở tier quality. G1 và các script không bị ảnh hưởng, vì đều ghim plan bằng `--model`.
     - `gcli/grok-4.6` (quality, `xai`).
     - `deepseek-web/deepseek-v4-pro-think-search` (fast, `deepseek-web`).
     - Các model `ds/deepseek-v4-pro` và `ds/deepseek-v4.1-flash` không còn trong config.
