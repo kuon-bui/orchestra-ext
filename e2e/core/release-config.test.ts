@@ -1,0 +1,33 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+function readJson(rel: string) {
+  return JSON.parse(readFileSync(path.join(rootDir, rel), 'utf8'));
+}
+
+describe('release config and conventions', () => {
+  it('release-please manifest matches the extension version', () => {
+    const manifest = readJson('.release-please-manifest.json');
+    const ext = readJson('packages/vscode/package.json');
+    expect(manifest['.']).toBe(ext.version);
+  });
+
+  it('release-please config releases one version for the repo and bumps the extension', () => {
+    const cfg = readJson('release-please-config.json');
+    expect(cfg.packages['.']['release-type']).toBe('node');
+    expect(cfg['bootstrap-sha']).toMatch(/^[0-9a-f]{40}$/);
+    expect(JSON.stringify(cfg.packages['.']['extra-files'])).toContain('packages/vscode/package.json');
+  });
+
+  it('conventions require Conventional Commits with the task code as scope and no unasked push', () => {
+    const doc = readFileSync(path.join(rootDir, 'docs/conventions.md'), 'utf8');
+    expect(doc).toMatch(/Conventional Commits/);
+    expect(doc).toMatch(/feat\(P\d/);
+    expect(doc).not.toMatch(/Never push, never create remotes/);
+    expect(doc).toMatch(/push[^\n]*only when the user/i);
+  });
+});

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "2441148e46ec50db63cb8d10e0f6c641d3d4167a",
+  "packages": {
+    ".": {
+      "release-type": "node",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "packages/vscode/package.json",
+          "jsonpath": "$.version"
+        }
+      ]
+    }
+  }
+}

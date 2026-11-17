@@ -47,6 +47,6 @@ When something is ambiguous, pick the simplest option consistent with the spec a
 - Tests must pass on Windows (the dev machine) — no POSIX-only shell commands in tests.
 
 ## Git
-- Work happens on the current branch; commit per task with message prefix = task code, e.g. `P0.3: store + migrations`. End commit messages with:
+- Work happens on the current branch. Commits follow Conventional Commits with the task code as scope, e.g. `feat(P2.6): …`, `fix(P2.6): …`, `docs(G2): …`, `chore(P2.5): …`. End commit messages with:
   `Co-Authored-By: <the model that wrote the commit> <noreply@anthropic.com>` (follow your session attribution instruction).
-- Never push, never create remotes, never rewrite history.
+- Push and publish only when the user explicitly asks for that action; never rewrite history.
