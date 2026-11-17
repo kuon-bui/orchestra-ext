@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Button } from '../components/Button.tsx';
+import { TESTIDS } from '../testids.ts';
 import type { PendingPermission } from '../store/types.ts';
 import type { TranslationDict } from '../store/i18n.ts';
 
@@ -52,7 +53,7 @@ export function PermissionScreen({
     <div className="space-y-4 text-xs">
       <div className="border-b border-neutral-800 pb-2">
         <h3 className="text-base font-semibold text-neutral-100">{t.permissionTitle}</h3>
-        <p className="text-neutral-400 mt-1">{t.permissionPrompt}</p>
+        <p className="text-neutral-400 mt-1" data-testid={TESTIDS.permissionPrompt}>{t.permissionPrompt}</p>
       </div>
 
       <div className="p-3 bg-neutral-950 border border-neutral-800 rounded-lg space-y-2 font-mono">
@@ -84,18 +85,25 @@ export function PermissionScreen({
       </div>
 
       <div className="flex flex-col gap-2 pt-2 border-t border-neutral-800">
-        {request.options.map((opt) => (
-          <Button
-            key={opt.optionId}
-            variant={opt.kind.startsWith('allow') ? 'primary' : 'danger'}
-            size="md"
-            disabled={responding}
-            onClick={() => handleSelectOption(opt.optionId)}
-            className="w-full text-left justify-start"
-          >
-            {opt.name}
-          </Button>
-        ))}
+        {request.options.map((opt) => {
+          const isAllowOnce =
+            opt.kind === 'allow_once' ||
+            opt.name.toLowerCase().includes('allow once') ||
+            opt.name.toLowerCase().includes('cho phép 1 lần');
+          return (
+            <Button
+              key={opt.optionId}
+              variant={opt.kind.startsWith('allow') ? 'primary' : 'danger'}
+              size="md"
+              data-testid={isAllowOnce ? TESTIDS.permissionAllowOnce : undefined}
+              disabled={responding}
+              onClick={() => handleSelectOption(opt.optionId)}
+              className="w-full text-left justify-start"
+            >
+              {opt.name}
+            </Button>
+          );
+        })}
       </div>
     </div>
   );

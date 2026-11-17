@@ -11,6 +11,7 @@ import { PermissionScreen } from './screens/PermissionScreen.tsx';
 import { ResultReviewScreen } from './screens/ResultReviewScreen.tsx';
 import { AgentsScreen } from './screens/AgentsScreen.tsx';
 import { Modal } from './components/Modal.tsx';
+import { TESTIDS } from './testids.ts';
 
 export function App({ store }: { store: OrchestraStoreInstance }): React.ReactElement {
   const state = useStore(store);
@@ -102,17 +103,47 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
         </div>
       </header>
 
+      {/* Dismissible Notices */}
+      {state.notices.length > 0 && (
+        <div className="px-4 pt-2 space-y-1 shrink-0">
+          {state.notices.map((n) => (
+            <div
+              key={n.at}
+              data-testid={TESTIDS.notice}
+              className={`p-2.5 rounded border text-xs flex items-center justify-between gap-3 ${
+                n.kind === 'budget_exceeded' || n.kind === 'permission_rejected'
+                  ? 'bg-rose-950/80 border-rose-800 text-rose-200'
+                  : 'bg-amber-950/80 border-amber-800 text-amber-200'
+              }`}
+            >
+              <span>{n.text}</span>
+              <button
+                type="button"
+                onClick={() => store.getState().dismissNotice(n.at)}
+                className="text-neutral-400 hover:text-neutral-100 text-xs px-1.5 py-0.5 rounded border border-neutral-700/60 cursor-pointer"
+              >
+                {t.dismiss}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Main Content Area */}
       <main className="flex-1 overflow-y-auto p-4 max-w-6xl w-full mx-auto">
         {state.currentScreen === 'board' && (
           <TaskBoardScreen
             tasks={state.tasks}
             activeTaskId={state.activeTaskId}
+            subtasks={state.activeTask?.subtasks ?? []}
             onSelectTask={(id) => {
               void store.getState().selectTask(id);
               store.getState().navigate('activity');
             }}
             onNewTask={() => store.getState().navigate('create')}
+            onRetrySubtask={(id) => void store.getState().retrySubtask(id)}
+            onSkipSubtask={(id, reason) => void store.getState().skipSubtask(id, reason)}
+            onReassignSubtask={(id, agent) => void store.getState().reassignSubtask(id, agent)}
             t={t}
           />
         )}
@@ -151,7 +182,11 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
         )}
 
         {state.currentScreen === 'activity' && (
-          <ActivityFeedScreen runs={state.activeTask?.runs ?? []} t={t} />
+          <ActivityFeedScreen
+            runs={state.activeTask?.runs ?? []}
+            onCancelRun={(id) => void store.getState().cancelRun(id)}
+            t={t}
+          />
         )}
 
         {state.currentScreen === 'result' && state.activeTask && (
@@ -167,6 +202,9 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
             onOpenFile={(path, line) => {
               void store.getState().openFile(path, line);
             }}
+            onRetrySubtask={(id) => void store.getState().retrySubtask(id)}
+            onSkipSubtask={(id, reason) => void store.getState().skipSubtask(id, reason)}
+            onReassignSubtask={(id, agent) => void store.getState().reassignSubtask(id, agent)}
             t={t}
           />
         )}
@@ -175,6 +213,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
           <AgentsScreen
             agents={state.agents}
             onRefresh={() => store.getState().fetchAgents()}
+            onCheckHealth={() => store.getState().checkAgents()}
             t={t}
           />
         )}

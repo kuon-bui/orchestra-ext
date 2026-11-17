@@ -2,18 +2,22 @@ import React, { useState } from 'react';
 import type { AgentInfo } from '@orchestra/protocol';
 import { Badge } from '../components/Badge.tsx';
 import { Button } from '../components/Button.tsx';
+import { TESTIDS } from '../testids.ts';
 import type { TranslationDict } from '../store/i18n.ts';
 
 export function AgentsScreen({
   agents,
   onRefresh,
+  onCheckHealth,
   t,
 }: {
   agents: AgentInfo[];
   onRefresh: () => Promise<void>;
+  onCheckHealth?: () => Promise<void>;
   t: TranslationDict;
 }): React.ReactElement {
   const [refreshing, setRefreshing] = useState(false);
+  const [checking, setChecking] = useState(false);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -24,6 +28,16 @@ export function AgentsScreen({
     }
   };
 
+  const handleCheckHealth = async () => {
+    if (!onCheckHealth) return;
+    setChecking(true);
+    try {
+      await onCheckHealth();
+    } finally {
+      setChecking(false);
+    }
+  };
+
   return (
     <div className="space-y-4 text-xs">
       <div className="flex items-center justify-between pb-3 border-b border-neutral-800">
@@ -31,9 +45,22 @@ export function AgentsScreen({
           <h2 className="text-lg font-semibold text-neutral-100">{t.agents}</h2>
           <p className="text-xs text-neutral-400">{t.agentTitle}</p>
         </div>
-        <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
-          {refreshing ? t.loading : '↻ Refresh'}
-        </Button>
+        <div className="flex items-center gap-2">
+          {onCheckHealth && (
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid={TESTIDS.agentsCheck}
+              onClick={handleCheckHealth}
+              disabled={checking}
+            >
+              {checking ? t.loading : t.checkAllAgents}
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
+            {refreshing ? t.loading : '↻ Refresh'}
+          </Button>
+        </div>
       </div>
 
       <div className="grid gap-3">

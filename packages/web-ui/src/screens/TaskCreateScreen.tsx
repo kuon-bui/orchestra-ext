@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { AgentInfo, TaskMode } from '@orchestra/protocol';
 import { Button } from '../components/Button.tsx';
+import { TESTIDS } from '../testids.ts';
 import type { TranslationDict } from '../store/i18n.ts';
 
 export function TaskCreateScreen({
@@ -77,6 +78,7 @@ export function TaskCreateScreen({
             type="text"
             required
             maxLength={120}
+            data-testid={TESTIDS.taskTitleInput}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder={t.titlePlaceholder}
@@ -89,6 +91,7 @@ export function TaskCreateScreen({
           <textarea
             required
             rows={5}
+            data-testid={TESTIDS.taskDescriptionInput}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder={t.descriptionPlaceholder}
@@ -98,7 +101,7 @@ export function TaskCreateScreen({
 
         <div className="space-y-2">
           <label className="block font-medium text-neutral-200">{t.modeLabel}</label>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3" data-testid={TESTIDS.taskModeSelect}>
             <div
               onClick={() => setMode('step')}
               className={`p-3 rounded border cursor-pointer transition-all ${
@@ -157,7 +160,7 @@ export function TaskCreateScreen({
           <Button variant="ghost" onClick={onCancel} disabled={submitting}>
             {t.cancel}
           </Button>
-          <Button variant="primary" type="submit" disabled={submitting}>
+          <Button variant="primary" type="submit" data-testid={TESTIDS.taskCreateSubmit} disabled={submitting}>
             {submitting ? t.loading : t.submitTask}
           </Button>
         </div>

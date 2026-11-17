@@ -2,6 +2,8 @@ import React from 'react';
 import type { RunRecord, RunState } from '@orchestra/protocol';
 import { Badge } from '../components/Badge.tsx';
 import type { BadgeVariant } from '../components/Badge.tsx';
+import { Button } from '../components/Button.tsx';
+import { TESTIDS } from '../testids.ts';
 import type { TranslationDict } from '../store/i18n.ts';
 
 function runStateBadgeVariant(state: RunState): BadgeVariant {
@@ -22,9 +24,11 @@ function runStateBadgeVariant(state: RunState): BadgeVariant {
 
 export function ActivityFeedScreen({
   runs,
+  onCancelRun,
   t,
 }: {
   runs: RunRecord[];
+  onCancelRun?: (runId: string) => void;
   t: TranslationDict;
 }): React.ReactElement {
   return (
@@ -42,6 +46,7 @@ export function ActivityFeedScreen({
         <div className="grid gap-3">
           {runs.map((r) => {
             const cost = typeof r.costUsd === 'number' ? `$${r.costUsd.toFixed(2)}` : null;
+            const isRunning = r.state === 'running' || r.state === 'starting';
             return (
               <div
                 key={r.id}
@@ -57,6 +62,16 @@ export function ActivityFeedScreen({
                   </div>
                   <div className="flex items-center gap-2 text-neutral-400 font-mono">
                     {cost && <span className="text-emerald-400 font-semibold">{cost}</span>}
+                    {isRunning && onCancelRun && (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        data-testid={TESTIDS.runCancel(r.id)}
+                        onClick={() => onCancelRun(r.id)}
+                      >
+                        {t.stopRun}
+                      </Button>
+                    )}
                     {r.startedAt && (
                       <span>
                         {new Date(r.startedAt).toLocaleTimeString([], {

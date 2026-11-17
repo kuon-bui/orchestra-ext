@@ -25,6 +25,8 @@ export function Button({
   disabled = false,
   className = '',
   type = 'button',
+  'data-testid': testId,
+  ...rest
 }: {
   children: React.ReactNode;
   variant?: ButtonVariant;
@@ -33,7 +35,8 @@ export function Button({
   disabled?: boolean;
   className?: string;
   type?: 'button' | 'submit' | 'reset';
-}): React.ReactElement {
+  'data-testid'?: string;
+} & React.ButtonHTMLAttributes<HTMLButtonElement>): React.ReactElement {
   const base =
     'inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed select-none';
   const vClass = VARIANT_STYLES[variant];
@@ -44,7 +47,9 @@ export function Button({
       type={type}
       onClick={onClick}
       disabled={disabled}
+      data-testid={testId}
       className={`${base} ${vClass} ${sClass} ${className}`}
+      {...rest}
     >
       {children}
     </button>

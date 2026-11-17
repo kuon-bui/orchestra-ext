@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import type { PlanSubtaskV1, PlanV1, TaskRecord } from '@orchestra/protocol';
 import { Badge } from '../components/Badge.tsx';
 import { Button } from '../components/Button.tsx';
+import { TESTIDS } from '../testids.ts';
 import type { TranslationDict } from '../store/i18n.ts';
 
 export type FileOverlap = {
@@ -92,7 +93,12 @@ export function PlanApprovalScreen({
           <Button variant="outline" onClick={onEdit} disabled={approving}>
             {t.editPlanBtn}
           </Button>
-          <Button variant="primary" onClick={handleApprove} disabled={approving}>
+          <Button
+            variant="primary"
+            data-testid={TESTIDS.planApprove}
+            onClick={handleApprove}
+            disabled={approving}
+          >
             {approving ? t.loading : t.approvePlanBtn}
           </Button>
         </div>
