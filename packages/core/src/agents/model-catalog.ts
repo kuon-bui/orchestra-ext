@@ -25,6 +25,8 @@ const PREFIX_PROVIDERS: Record<string, string> = {
   ds: 'deepseek',
   gemini: 'google',
   qw: 'alibaba',
+  ag: 'google',
+  'deepseek-web': 'deepseek-web',
 };
 
 const AGENT_PROVIDERS: Record<string, string> = {
@@ -37,7 +39,10 @@ export function autoModelsEnabled(cfg?: Pick<AgentConfig, 'modelTiers'> | null):
   return cfg?.modelTiers !== undefined;
 }
 
-export function tierOf(cfg: Pick<AgentConfig, 'modelTiers'> | undefined, model: string): ModelTier | undefined {
+export function tierOf(
+  cfg: Pick<AgentConfig, 'modelTiers'> | undefined,
+  model: string,
+): ModelTier | undefined {
   if (!autoModelsEnabled(cfg)) {
     return undefined;
   }

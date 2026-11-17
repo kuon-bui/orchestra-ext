@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  autoModelsEnabled,
-  providerOf,
-  tierOf,
-} from './model-catalog.ts';
+import { autoModelsEnabled, providerOf, tierOf } from './model-catalog.ts';
 
 describe('model-catalog', () => {
   it('default patterns, first match wins', () => {
@@ -47,6 +43,8 @@ describe('model-catalog', () => {
     expect(providerOf('9router', 'gemini/x')).toBe('google');
     expect(providerOf('9router', 'cc/x')).toBe('anthropic');
     expect(providerOf('9router', 'qw/x')).toBe('alibaba');
+    expect(providerOf('9router', 'ag/gemini-3.8-flash-high')).toBe('google');
+    expect(providerOf('9router', 'deepseek-web/deepseek-v4-pro-think-search')).toBe('deepseek-web');
     expect(providerOf('9router', 'zz/x')).toBe('zz');
 
     expect(providerOf('claude', 'sonnet')).toBe('anthropic');
