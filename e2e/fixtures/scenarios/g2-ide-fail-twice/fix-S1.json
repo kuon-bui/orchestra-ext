@@ -1,0 +1,16 @@
+{
+  "prompts": [
+    [
+      { "writeFile": { "path": "src/note.txt", "content": "note\nfooter\n", "via": "direct" } },
+      { "usage": { "inputTokens": 100, "outputTokens": 40, "costUsd": 0.01 } },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Added footer.",
+          "changedFiles": ["src/note.txt"],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

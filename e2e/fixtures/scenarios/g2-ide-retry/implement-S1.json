@@ -1,0 +1,75 @@
+{
+  "prompts": [
+    [
+      {
+        "writeFile": {
+          "path": "src/note.txt",
+          "content": "half\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "finished",
+          "summary": 42
+        }
+      }
+    ],
+    [
+      {
+        "writeFile": {
+          "path": "src/note.txt",
+          "content": "half\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "finished",
+          "summary": 42
+        }
+      }
+    ],
+    [
+      {
+        "writeFile": {
+          "path": "src/note.txt",
+          "content": "half\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "finished",
+          "summary": 42
+        }
+      }
+    ],
+    [
+      {
+        "writeFile": {
+          "path": "src/note.txt",
+          "content": "note\n",
+          "via": "direct"
+        }
+      },
+      {
+        "usage": {
+          "inputTokens": 100,
+          "outputTokens": 40,
+          "costUsd": 0.01
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Wrote note.",
+          "changedFiles": [
+            "src/note.txt"
+          ],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

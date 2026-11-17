@@ -2,14 +2,21 @@
 // runs the G1 task from the Orchestra board webview (every click goes through a web-ui data-testid), opens a diff,
 // keeps the branch, then grades the run with scripts/g2/evidence.mjs.
 //
-//   node scripts/g2/run-g2.mjs --ide vscode|antigravity [--mock] [--ide-path <exe>] [--vsix <file> | --dev]
+//   node scripts/g2/run-g2.mjs --ide vscode|antigravity [--mock [--scenario <name>]] [--ide-path <exe>]
+//                              [--vsix <file> | --dev]
 //
 // --mock: a temp ORCHESTRA_HOME (passed with the `orchestra.coreEnv` setting) declares `claude` and `9router` as the
-// mock agent on e2e/fixtures/scenarios/g2-ide, and the grading is strict (parallel implement + review→fix required).
+// mock agent on e2e/fixtures/scenarios/<scenario> (default g2-ide; g2-ide-retry fails S1 once so the driver clicks
+// Retry; see scripts/g2/mock-home.mjs), and the grading is strict (parallel implement + review→fix required).
 // Without --mock the user's real ~/.orchestra is used, as in G1. The IDE always runs on a temp --user-data-dir and
 // --extensions-dir. Not part of `pnpm test`: it needs a GUI.
+//
+// On success the IDE and the core are closed. On a driver failure (including a subtask that fails again after its
+// one Retry) the driver stops and leaves the IDE, the core and every file as they are, prints how to clean up, and
+// exits 1 (spec §5.5).
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -18,12 +25,13 @@ import { _electron as electron } from 'playwright';
 import { repoHash } from '../../packages/core/src/util/paths.ts';
 import { TESTIDS } from '../../packages/web-ui/src/testids.ts';
 import { prepareSampleRepo, TASK_DESCRIPTION, TASK_TITLE } from '../g1/task.mjs';
-import { writeMockHome } from './mock-home.mjs';
+import { cleanupInstructions, retryAccepted, retryStep } from './driver-logic.mjs';
+import { G2_DEFAULT_SCENARIO, G2_SCENARIOS, writeMockHome } from './mock-home.mjs';
 import { describeEditors, openBoard, tid, waitForOrchestraGitTab } from './webview.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const USAGE =
-  'Usage: node scripts/g2/run-g2.mjs --ide vscode|antigravity [--mock] [--ide-path <exe>] [--vsix <file> | --dev]';
+  'Usage: node scripts/g2/run-g2.mjs --ide vscode|antigravity [--mock [--scenario <name>]] [--ide-path <exe>] [--vsix <file> | --dev]';
 
 const IDES = {
   vscode: {
@@ -45,6 +53,7 @@ try {
     options: {
       ide: { type: 'string' },
       mock: { type: 'boolean', default: false },
+      scenario: { type: 'string' },
       'ide-path': { type: 'string' },
       vsix: { type: 'string' },
       dev: { type: 'boolean', default: false },
@@ -70,6 +79,15 @@ if (values.vsix && values.dev) {
 }
 if (!values.vsix && !values.dev) {
   console.error(`one of --vsix <file> or --dev is required\n${USAGE}`);
+  process.exit(2);
+}
+if (values.scenario && !values.mock) {
+  console.error(`--scenario needs --mock\n${USAGE}`);
+  process.exit(2);
+}
+const scenario = values.scenario ?? G2_DEFAULT_SCENARIO;
+if (!Object.hasOwn(G2_SCENARIOS, scenario)) {
+  console.error(`unknown --scenario ${scenario} (known: ${Object.keys(G2_SCENARIOS).join(', ')})`);
   process.exit(2);
 }
 const ideExe = path.resolve(values['ide-path'] ?? ide.exe);
@@ -140,8 +158,8 @@ mkdirSync(extensionsDir, { recursive: true });
 
 let mockHome;
 if (values.mock) {
-  ({ home: mockHome } = writeMockHome(path.join(tmpRoot, 'orchestra-home')));
-  log(`Mock ORCHESTRA_HOME: ${mockHome}`);
+  ({ home: mockHome } = writeMockHome(path.join(tmpRoot, 'orchestra-home'), { scenario }));
+  log(`Mock ORCHESTRA_HOME: ${mockHome} (scenario ${scenario})`);
 }
 const dataHome = mockHome ?? process.env.ORCHESTRA_HOME ?? path.join(os.homedir(), '.orchestra');
 
@@ -150,6 +168,7 @@ const repo = prepareSampleRepo({
   ...(mockHome ? { home: mockHome } : {}),
 });
 const hash = repoHash(repo.path);
+const dbPath = path.join(dataHome, 'repos', hash, 'orchestra.db');
 log(`Sample repo: ${repo.path} (hash ${hash})`);
 
 const corePath = values.dev ? path.join(root, 'dist', 'sea', process.platform === 'win32' ? 'orchestra-core.exe' : 'orchestra-core') : undefined;
@@ -209,7 +228,9 @@ const launchEnv = cleanEnv(mockHome ? { ORCHESTRA_HOME: mockHome } : {});
 
 log(`Launching ${ide.appName}: ${ideExe}`);
 const app = await electron.launch({ executablePath: ideExe, args: launchArgs, env: launchEnv, timeout: 120_000 });
-const idePid = app.process().pid;
+// The IDE's Electron main process. On Windows `app.process()` can be a short-lived launcher wrapper, so ask the
+// main process itself; that is the pid to kill (with its tree) or to print in the cleanup hint.
+const idePid = await app.evaluate(() => process.pid).catch(() => app.process().pid);
 
 let shot = 0;
 let page;
@@ -251,7 +272,34 @@ try {
       return false;
     }
   };
-  const click = (selector) => frame.locator(selector).first().click({ timeout: 10_000 });
+  const rawClick = (selector, timeout = 10_000) => frame.locator(selector).first().click({ timeout });
+
+  const answerPermission = async () => {
+    if (!(await visible(tid(TESTIDS.permissionAllowOnce)))) return false;
+    const text = ((await frame.locator(tid(TESTIDS.permissionPrompt)).first().locator('xpath=../..').textContent().catch(() => '')) ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    await screenshot(`permission-${permissions.length + 1}`);
+    await rawClick(tid(TESTIDS.permissionAllowOnce));
+    permissions.push(text);
+    log(`Permission answered with Allow once: ${text.slice(0, 160)}`);
+    await sleep(500);
+    return true;
+  };
+
+  /**
+   * Every click first answers a pending permission question, and a click the permission modal blocks is retried
+   * after answering it, so a question never waits behind board navigation (120 s auto-deny).
+   */
+  const click = async (selector) => {
+    await answerPermission();
+    try {
+      await rawClick(selector, 5_000);
+    } catch (err) {
+      if (!(await answerPermission())) throw err;
+      await rawClick(selector);
+    }
+  };
 
   await click(tid(TESTIDS.newTaskButton));
   await frame.locator(tid(TESTIDS.taskTitleInput)).fill(TASK_TITLE);
@@ -282,20 +330,22 @@ try {
     await click(tid(TESTIDS.navTab(screen)));
   };
 
-  const answerPermission = async () => {
-    if (!(await visible(tid(TESTIDS.permissionAllowOnce)))) return false;
-    const text = ((await frame.locator(tid(TESTIDS.permissionPrompt)).first().locator('xpath=../..').textContent().catch(() => '')) ?? '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    await screenshot(`permission-${permissions.length + 1}`);
-    await click(tid(TESTIDS.permissionAllowOnce));
-    permissions.push(text);
-    log(`Permission answered with Allow once: ${text.slice(0, 160)}`);
-    await sleep(500);
-    return true;
+  /** Events of this task from the core DB (read-only), to confirm what a click did. */
+  const taskEvents = () => {
+    if (!existsSync(dbPath)) return [];
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return db.prepare('SELECT seq, type, payload_json FROM events WHERE task_id = ? ORDER BY seq').all(taskId);
+    } finally {
+      db.close();
+    }
   };
+  const lastSeq = () => taskEvents().at(-1)?.seq ?? 0;
 
-  /** Clicks Retry on a failed/blocked subtask once; a second failure of the same subtask stops the run. */
+  /**
+   * Clicks Retry once on each failed/blocked subtask and checks in the core DB that the retry was accepted; a
+   * refused Retry and a second failure after the accepted retry both stop the run.
+   */
   const handleFailedSubtasks = async () => {
     const buttons = frame.locator('[data-testid^="subtaskRetry-"]');
     const n = await buttons.count().catch(() => 0);
@@ -303,13 +353,29 @@ try {
       const button = buttons.nth(i);
       if (!(await button.isVisible().catch(() => false))) continue;
       const key = (await button.getAttribute('data-testid')).slice('subtaskRetry-'.length);
-      if (retried.includes(key)) {
-        throw new Error(`subtask ${key} failed again after one retry; stopping and leaving everything in place`);
+      const step = retryStep(retried, key);
+      if (step.action === 'stop') {
+        await screenshot(`failed-again-${key}`);
+        throw new Error(step.reason);
       }
+      await answerPermission();
       await screenshot(`retry-${key}`);
+      const sinceSeq = lastSeq();
       await button.click({ timeout: 10_000 });
-      retried.push(key);
+      const entry = { key, clickedAt: new Date().toISOString(), accepted: false };
+      retried.push(entry);
       log(`Subtask ${key} failed: clicked Retry (the one allowed retry)`);
+      const until = Date.now() + 15_000;
+      while (!entry.accepted && Date.now() < until) {
+        entry.accepted = retryAccepted(taskEvents(), key, sinceSeq);
+        if (!entry.accepted) await sleep(250);
+      }
+      if (!entry.accepted) {
+        throw new Error(
+          `Retry of subtask ${key} was not accepted: no "user retry" transition in the core within 15 s of the click (the subtask.retry call failed or was refused)`,
+        );
+      }
+      log(`Retry of subtask ${key} accepted by the core.`);
     }
   };
 
@@ -377,7 +443,11 @@ try {
     // The board only refreshes the selected task's subtasks on task.get: re-select now and then to see failures.
     if (Date.now() - lastRefresh > 10_000) {
       lastRefresh = Date.now();
-      await openTaskScreen('board').catch(() => {});
+      try {
+        await openTaskScreen('board');
+      } catch (err) {
+        log(`Board refresh failed (will try again): ${err instanceof Error ? err.message.split('\n')[0] : err}`);
+      }
       await handleFailedSubtasks();
     }
     await sleep(500);
@@ -386,36 +456,61 @@ try {
 } catch (err) {
   failure = err instanceof Error ? err : new Error(String(err));
   log(`Driver error: ${failure.message}`);
-  if (page) await screenshot('error');
-} finally {
+  if (page && !page.isClosed()) await screenshot('error');
+}
+
+const corePid = (() => {
+  const lockFile = path.join(repo.path, '.orchestra', 'core.lock');
+  try {
+    return JSON.parse(readFileSync(lockFile, 'utf8')).pid;
+  } catch {
+    return undefined;
+  }
+})();
+
+if (!failure) {
   log('Closing the IDE...');
   await Promise.race([app.close().catch(() => {}), sleep(20_000)]);
   killTree(idePid);
 }
 
 // -------------------------------------------------------------------------------------------------------------
-// 5. Grade with evidence.mjs (the core is still running and owns the DB), then stop the core
+// 5. Summary, then grade with evidence.mjs (read-only on the DB and the repo; the core still owns the DB)
 // -------------------------------------------------------------------------------------------------------------
 const summary = {
   ide: ide.appName,
   ideExe,
   mock: values.mock,
+  scenario: values.mock ? scenario : null,
   extension: vsix ?? 'dev',
   repo: repo.path,
   repoHash: hash,
   dataHome,
-  db: path.join(dataHome, 'repos', hash, 'orchestra.db'),
+  db: dbPath,
   taskId: taskId ?? null,
   permissionsAnswered: permissions,
   retried,
   diffEvidence: diffEvidence ?? null,
   driverError: failure?.message ?? null,
+  idePid,
+  corePid: corePid ?? null,
+  leftRunning: Boolean(failure),
+  tmpRoot,
   resultsDir,
 };
 writeFileSync(path.join(resultsDir, 'run.json'), `${JSON.stringify(summary, null, 2)}\n`);
 
+console.log('');
+console.log(`Repo:        ${repo.path}`);
+console.log(`Repo hash:   ${hash}`);
+console.log(`Task:        ${taskId ?? '(none)'}`);
+console.log(`Screenshots: ${resultsDir}`);
+console.log(`Retries:     ${retried.length === 0 ? 'none' : retried.map((r) => `${r.key} (${r.accepted ? 'accepted' : 'not accepted'})`).join(', ')}`);
+if (failure) console.log(`Driver:      FAILED (${failure.message})`);
+console.log('');
+
 let evidenceCode = 1;
-if (existsSync(summary.db)) {
+if (existsSync(dbPath)) {
   const args = [path.join(root, 'scripts', 'g2', 'evidence.mjs'), repo.path, '--ide-name', ide.appName];
   if (taskId) args.push('--task', taskId);
   if (diffEvidence) args.push('--diff-evidence', path.join(resultsDir, 'diff-evidence.json'));
@@ -437,26 +532,23 @@ if (existsSync(summary.db)) {
   evidenceCode = await new Promise((resolve) => child.on('close', (code) => resolve(code ?? 1)));
   writeFileSync(path.join(resultsDir, 'evidence.txt'), out);
 } else {
-  console.error(`Orchestra DB not found at ${summary.db}`);
+  console.error(`Orchestra DB not found at ${dbPath}`);
 }
 
-const lockFile = path.join(repo.path, '.orchestra', 'core.lock');
-if (existsSync(lockFile)) {
-  try {
-    const { pid } = JSON.parse(readFileSync(lockFile, 'utf8'));
-    log(`Stopping the core started by the extension (pid ${pid}).`);
-    killTree(pid);
-  } catch {
-    // unreadable lock: nothing to stop
-  }
+if (failure) {
+  // Spec §5.5: stop, keep the IDE, the core and the state as they are, and report. Playwright kills the processes
+  // it launched when this process exits; drop its exit/signal handlers so the IDE survives the driver.
+  for (const signal of ['exit', 'SIGINT', 'SIGTERM', 'SIGHUP']) process.removeAllListeners(signal);
+  console.log('');
+  console.log(`G2 FAIL: the driver stopped (${failure.message}).`);
+  console.log(cleanupInstructions({ platform: process.platform, idePid, corePid, tmpRoot, repoPath: repo.path }));
+  process.exit(1);
 }
 
-console.log('');
-console.log(`Repo:        ${repo.path}`);
-console.log(`Repo hash:   ${hash}`);
-console.log(`Task:        ${taskId ?? '(none)'}`);
-console.log(`Screenshots: ${resultsDir}`);
-if (failure) console.log(`Driver:      FAILED (${failure.message})`);
-const pass = !failure && evidenceCode === 0;
+if (corePid) {
+  log(`Stopping the core started by the extension (pid ${corePid}).`);
+  killTree(corePid);
+}
+const pass = evidenceCode === 0;
 console.log(pass ? 'G2 PASS' : 'G2 FAIL');
 process.exit(pass ? 0 : 1);

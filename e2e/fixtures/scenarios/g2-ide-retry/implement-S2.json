@@ -1,0 +1,25 @@
+{
+  "prompts": [
+    [
+      {
+        "permission": {
+          "tool": "npm test",
+          "options": [
+            { "optionId": "allow", "name": "Allow once", "kind": "allow_once" },
+            { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
+          ]
+        }
+      },
+      { "writeFile": { "path": "src/other.txt", "content": "other\n", "via": "direct" } },
+      { "usage": { "inputTokens": 100, "outputTokens": 40, "costUsd": 0.01 } },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Wrote other.",
+          "changedFiles": ["src/other.txt"],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

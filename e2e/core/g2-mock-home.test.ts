@@ -1,10 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '@orchestra/core';
 import { MOCK_AGENT_MAIN } from '@orchestra/mock-agent';
-import { G2_MOCK_SCENARIO_DIR, writeMockHome } from '../../scripts/g2/mock-home.mjs';
+import { G2_MOCK_SCENARIO_DIR, G2_SCENARIOS, g2ScenarioDir, writeMockHome } from '../../scripts/g2/mock-home.mjs';
 import { SCENARIOS_ROOT } from '../helpers/core-harness.ts';
 
 describe('writeMockHome (run-g2.mjs --mock)', () => {
@@ -35,6 +35,39 @@ describe('writeMockHome (run-g2.mjs --mock)', () => {
     }
     expect(cfg.agents.claude.roles).toContain('planner');
     expect(cfg.agents['9router'].roles).toEqual(expect.arrayContaining(['implementer', 'reviewer']));
+  });
+
+  it('uses the default scenario without state files, and a named scenario with its stateful agents', () => {
+    const def = JSON.parse(readFileSync(path.join(writeMockHome(tmpDir).home, 'config.json'), 'utf8'));
+    expect(def.agents.claude.env.ORCHESTRA_MOCK_STATE_FILE).toBeUndefined();
+
+    const retryHome = path.join(tmpDir, 'retry');
+    writeMockHome(retryHome, { scenario: 'g2-ide-retry' });
+    const cfg = JSON.parse(readFileSync(path.join(retryHome, 'config.json'), 'utf8'));
+    expect(cfg.agents.claude.env).toEqual({
+      ORCHESTRA_MOCK_SCENARIO_DIR: g2ScenarioDir('g2-ide-retry'),
+      ORCHESTRA_MOCK_STATE_FILE: path.join(retryHome, 'mock-state-claude'),
+    });
+    expect(cfg.agents['9router'].env).toEqual({ ORCHESTRA_MOCK_SCENARIO_DIR: g2ScenarioDir('g2-ide-retry') });
+    expect(() => writeMockHome(path.join(tmpDir, 'x'), { scenario: 'nope' })).toThrow(/unknown G2 mock scenario/);
+  });
+
+  it('has a folder for every named scenario, and the retry ones only differ from g2-ide in implement-S1', () => {
+    const base = readdirSync(G2_MOCK_SCENARIO_DIR).sort();
+    for (const name of Object.keys(G2_SCENARIOS)) {
+      const dir = g2ScenarioDir(name);
+      expect(readdirSync(dir).sort(), name).toEqual(base);
+      for (const file of base.filter((f) => f !== 'implement-S1.json')) {
+        expect(readFileSync(path.join(dir, file), 'utf8'), `${name}/${file}`).toBe(
+          readFileSync(path.join(G2_MOCK_SCENARIO_DIR, file), 'utf8'),
+        );
+      }
+    }
+    const retryS1 = JSON.parse(readFileSync(path.join(g2ScenarioDir('g2-ide-retry'), 'implement-S1.json'), 'utf8'));
+    // claude's index: plan 0, two invalid S1 reports 1-2, the retried run 3+ (last list) is valid.
+    expect(retryS1.prompts).toHaveLength(4);
+    expect(retryS1.prompts[3].at(-1).result.status).toBe('done');
+    expect(retryS1.prompts[2].at(-1).result.status).toBe('finished');
   });
 
   it('is a valid home layer for the core config loader', () => {

@@ -6,19 +6,65 @@ import { MOCK_AGENT_MAIN } from '../../packages/mock-agent/src/index.ts';
 export { MOCK_AGENT_MAIN };
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+const SCENARIOS_ROOT = path.join(root, 'e2e', 'fixtures', 'scenarios');
 
-/** Scenario folder shared by both mock agents (kind[-subtaskKey][-rN].json files, see mock-agent). */
-export const G2_MOCK_SCENARIO_DIR = path.join(root, 'e2e', 'fixtures', 'scenarios', 'g2-ide');
+/**
+ * Mock scenarios for `run-g2.mjs --mock --scenario <name>` (folders of kind[-subtaskKey][-rN].json files under
+ * e2e/fixtures/scenarios, shared by both mock agents). `statefulAgents` get ORCHESTRA_MOCK_STATE_FILE, so the
+ * index into a file's `prompts` advances across the agent's runs.
+ * - g2-ide: S1 (claude) and S2 (9router) in parallel, 9router asks for `npm test`, S1 review → fix → approve.
+ * - g2-ide-retry: the same, but claude's first S1 implement attempts return an invalid report, so S1 ends
+ *   `failed`; the next one (after the user's Retry) succeeds. claude's prompt index: plan 0, S1 attempts 1-2,
+ *   anything from 3 on is the good list.
+ * - g2-ide-fail-twice: S1 never produces a valid report, so it fails again after the one Retry: checks the
+ *   driver's failure path (stop, keep the IDE and core running). Not a passing G2 run.
+ */
+export const G2_SCENARIOS = {
+  'g2-ide': { statefulAgents: [] },
+  'g2-ide-retry': { statefulAgents: ['claude'] },
+  'g2-ide-fail-twice': { statefulAgents: [] },
+};
+export const G2_DEFAULT_SCENARIO = 'g2-ide';
+
+/** Scenario folder for a G2 mock scenario name. */
+export function g2ScenarioDir(scenario = G2_DEFAULT_SCENARIO) {
+  if (!Object.hasOwn(G2_SCENARIOS, scenario)) {
+    throw new Error(`unknown G2 mock scenario "${scenario}" (known: ${Object.keys(G2_SCENARIOS).join(', ')})`);
+  }
+  return path.join(SCENARIOS_ROOT, scenario);
+}
+
+/** Scenario folder of the default G2 mock run. */
+export const G2_MOCK_SCENARIO_DIR = g2ScenarioDir(G2_DEFAULT_SCENARIO);
 
 /** Same shape as `mockAgent()` in e2e/helpers/core-harness.ts, without pulling @orchestra/core into a script. */
-function mockAgent(scenarioDir, roles) {
+function mockAgent(scenarioDir, roles, stateFile) {
   return {
     transport: 'acp',
     command: process.execPath,
     args: [MOCK_AGENT_MAIN],
-    env: { ORCHESTRA_MOCK_SCENARIO_DIR: scenarioDir },
+    env: {
+      ORCHESTRA_MOCK_SCENARIO_DIR: scenarioDir,
+      ...(stateFile ? { ORCHESTRA_MOCK_STATE_FILE: stateFile } : {}),
+    },
     roles,
     maxConcurrent: 2,
+  };
+}
+
+/**
+ * The `claude` and `9router` agent entries of a G2 mock scenario; state files (if any) go in `stateDir`.
+ *
+ * @param {string} scenario
+ * @param {string} stateDir
+ */
+export function g2MockAgents(scenario, stateDir) {
+  const dir = g2ScenarioDir(scenario);
+  const { statefulAgents } = G2_SCENARIOS[scenario];
+  const state = (id) => (statefulAgents.includes(id) ? path.join(stateDir, `mock-state-${id}`) : undefined);
+  return {
+    claude: mockAgent(dir, ['planner', 'implementer', 'reviewer'], state('claude')),
+    '9router': mockAgent(dir, ['implementer', 'reviewer'], state('9router')),
   };
 }
 
@@ -29,17 +75,12 @@ function mockAgent(scenarioDir, roles) {
  * sample repo config, exactly as in a real G2 run.
  *
  * @param {string} dir
+ * @param {{ scenario?: string }} [options]
  * @returns {{ home: string }}
  */
-export function writeMockHome(dir) {
+export function writeMockHome(dir, options = {}) {
   mkdirSync(dir, { recursive: true });
-  const config = {
-    version: 1,
-    agents: {
-      claude: mockAgent(G2_MOCK_SCENARIO_DIR, ['planner', 'implementer', 'reviewer']),
-      '9router': mockAgent(G2_MOCK_SCENARIO_DIR, ['implementer', 'reviewer']),
-    },
-  };
+  const config = { version: 1, agents: g2MockAgents(options.scenario ?? G2_DEFAULT_SCENARIO, dir) };
   writeFileSync(path.join(dir, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
   return { home: dir };
 }

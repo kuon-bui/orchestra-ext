@@ -1,3 +1,7 @@
 export const MOCK_AGENT_MAIN: string;
+export const G2_SCENARIOS: Record<string, { statefulAgents: string[] }>;
+export const G2_DEFAULT_SCENARIO: string;
 export const G2_MOCK_SCENARIO_DIR: string;
-export function writeMockHome(dir: string): { home: string };
+export function g2ScenarioDir(scenario?: string): string;
+export function g2MockAgents(scenario: string, stateDir: string): Record<string, Record<string, unknown>>;
+export function writeMockHome(dir: string, options?: { scenario?: string }): { home: string };
