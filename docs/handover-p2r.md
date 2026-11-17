@@ -42,7 +42,7 @@ Chưa gọi:
 - **`subtask.retry`, `subtask.skip`, `subtask.reassign`, `run.cancel`: quan trọng nhất.**
   - Ở run G1 `5a4a99c9032e9f12`, S2 `failed` và task kẹt mãi ở `running`.
   - Không có các nút này, người dùng IDE không có lối ra nào ngoài huỷ cả task. G2 khó đạt nếu thiếu chúng.
-- **`plan.forecast`:** màn Duyệt kế hoạch chưa cho xem agent, độ phức tạp, tier và model dự kiến của từng subtask.
+- **`plan.forecast`:** màn Duyệt kế hoạch chưa cho xem agent, độ phức tạp, tier và model dự kiến của từng subtask. Để sang P4 (§3.2).
 - **`transcript.get`:** Dòng hoạt động chưa mở được transcript của run.
 - **`agents.check` và `config.get`:** màn Agent chưa kiểm sức khoẻ theo yêu cầu, chưa hiện model và `modelTiers`.
 
@@ -50,7 +50,7 @@ Chưa gọi:
 
 - Màn Tạo task chưa có `models`. Đây là cách ghim model theo loại run, MCP và CLI đều đã có (`--model kind=agent:model`).
 - Dòng hoạt động chưa hiện `run.model_changed`, và chưa hiện `model`/`model_source` của từng run.
-- Chưa rõ spec §10 có bắt buộc những phần này cho G2 không. **Hỏi người dùng** xem làm trong P2 hay để P4.
+- **Người dùng quyết (2026-11-17): để sang P4.** P2 không làm UI chọn model. `plan.forecast` ở màn Duyệt kế hoạch cũng để sang P4.
 
 ### 3.3. Đóng gói và phát hành
 
@@ -68,19 +68,19 @@ Theo `roadmap.md` §4, G2 nghĩa là: task trọn vòng từ VS Code và từ An
 
 ## 4. Việc tiếp theo (đề xuất thứ tự)
 
-0. **Hỏi người dùng hai câu trước khi lập kế hoạch:**
-   - UI chọn model (§3.2) làm trong P2 hay để P4?
-   - G2 chạy agent thật với Claude và 9router như G1, hay chỉ dùng mock?
-   - Sau đó brainstorm, viết spec và plan theo `docs/conventions.md`.
+0. **Người dùng đã quyết (2026-11-17):**
+   - UI chọn model để sang P4.
+   - G2 chạy agent thật bằng Claude và 9router, giống G1, không dùng Codex.
+   - Bước tiếp theo: brainstorm, viết spec và plan theo `docs/conventions.md`.
 1. **Rà đồng bộ web-ui với protocol hiện tại.** So từng method và event trong `packages/protocol/src/rpc.ts` với `packages/web-ui/src`. Sửa các kiểu đã đổi sau `8831738`. Lệnh `git diff 8831738..HEAD -- packages/protocol` cho thấy 9 file đổi, khoảng 168 dòng thêm.
 2. **Xử lý subtask hỏng trong UI** (§3.1): các nút Retry, Skip, Reassign trên subtask, Cancel trên run đang chạy. Viết test với mock bridge.
-3. **Theo quyết định ở bước 0:** forecast ở màn Duyệt kế hoạch, model ở Tạo task và Dòng hoạt động, model ở màn Agent.
+3. ~~UI chọn model~~: để sang P4 (bước 0). Trong P2, màn Agent vẫn nên hiện `agents.check`, vì đó là sức khoẻ agent, không phải chọn model.
 4. **Đóng gói:** VSIX theo nền tảng, SEA các nền tảng còn lại (cần runner tương ứng, hoặc để CI ở P4 nếu người dùng đồng ý).
 5. **Checklist G2:**
    - Viết theo kiểu `e2e/helpers/checklist.ts`, chấm bằng DB thật.
    - Thêm các mục chỉ IDE mới có: duyệt quyền qua `permission.respond` từ webview, mở diff `orchestra-git:`, `keep_branch` từ nút chính.
    - Dùng lại task có bẫy của G1 (`e2e/helpers/g1-task.ts`), vì nó đã chứng minh tạo được vòng sửa.
-6. **Chạy G2 thật** trên VS Code rồi trên Antigravity. **Cần người dùng cho phép**, vì tốn hạn mức. Báo bằng chứng rồi chờ xác nhận.
+6. **Chạy G2 thật** bằng Claude và 9router (bước 0), trên VS Code rồi trên Antigravity. Người dùng đã đồng ý dùng hai agent này, nhưng **mỗi lần chạy vẫn phải báo trước và được cho phép**, vì tốn hạn mức. Báo bằng chứng rồi chờ xác nhận.
 
 ## 5. Bài học từ G1 nên mang sang P2
 
