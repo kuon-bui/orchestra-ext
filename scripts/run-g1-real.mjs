@@ -35,9 +35,9 @@ const taskDescription = use9router
 const modelArgs = use9router
   ? [
       '--model',
-      'plan=9router:ds/deepseek-v4-pro',
+      'plan=9router:ag/gemini-3.8-flash-high',
       '--model',
-      'integrate_fix=9router:ds/deepseek-v4.1-flash',
+      'integrate_fix=9router:gcli/grok-4.6',
     ]
   : taskModelArgs();
 

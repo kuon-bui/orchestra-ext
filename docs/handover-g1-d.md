@@ -41,7 +41,7 @@ Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đ
 
 - **Task:** gồm 2 subtask độc lập, có bẫy thật để agent sai và review bắt được lỗi (tiêu chí 3). Thiết kế ở `docs/superpowers/specs/2026-11-16-g1-task-trap-design.md`.
   - S1 (`preferredAgent: claude`): `compareVersions(a, b)` theo SemVer 2.0.0, file `src/compare-versions.js` và `test/compare-versions.test.js`. Bẫy nằm ở ngữ pháp phiên bản hợp lệ và ở thứ tự pre-release.
-  - S2 (`preferredAgent: 9router`, `preferredModel: ds/deepseek-v4.1-flash`): `allocate(totalCents, ratios)` theo phương pháp phần dư lớn nhất, file `src/allocate.js` và `test/allocate.test.js`. Bẫy nằm ở tổng âm, ở các phần dư bằng nhau và ở việc tổng phải khớp đúng.
+  - S2 (`preferredAgent: 9router`, `preferredModel: ag/gemini-3.8-flash-high`): `allocate(totalCents, ratios)` theo phương pháp phần dư lớn nhất, file `src/allocate.js` và `test/allocate.test.js`. Bẫy nằm ở tổng âm, ở các phần dư bằng nhau và ở việc tổng phải khớp đúng.
   - Sample repo có `docs/CONVENTIONS.md` gồm 8 quy ước (`G1_CONVENTIONS`), do `prepareSampleRepo()` ghi ra và commit. Mô tả task chỉ trỏ tới file này, và dặn planner không chép các quy ước vào plan.
   - Mô tả chỉ nêu quy tắc, **không nêu giá trị bẫy**. Nếu nêu, agent sẽ tự viết test cho các giá trị đó và tự sửa trước khi tới review. `e2e/core/g1-task.test.ts` kiểm điều này.
   - Task cũ (multiply/divide) bị thay vì sau 5 lần chạy, review đều `approve` ở vòng 0. Lý do là code agent viết ra đúng thật.
@@ -51,7 +51,11 @@ Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đ
   - CLI truyền bằng `--model`, MCP truyền bằng tham số `models`.
 - **Model không ghim:** implement và review không ghim được theo agent, vì ghim kèm agent sẽ dồn mọi subtask của loại đó về một agent.
   - Claude dùng model mặc định. Lần trước là `fable` cho implement và `opus` cho review.
-  - 9router chọn model theo `modelTiers` trong `~/.orchestra/config.json`: `ds/deepseek-v4-pro` (quality), `ds/deepseek-v4.1-flash` và `gcli/grok-4.6` (balanced).
+  - 9router chọn model theo `modelTiers` trong `~/.orchestra/config.json`. Từ 2026-11-17, người dùng cấu hình:
+    - `ag/gemini-3.8-flash-high` (quality, provider `antigravity`): là model mặc định và là `modelByKind.plan`.
+    - `gcli/grok-4.6` (quality, `xai`).
+    - `deepseek-web/deepseek-v4-pro-think-search` (fast, `deepseek-web`).
+    - Các model `ds/deepseek-v4-pro` và `ds/deepseek-v4.1-flash` không còn trong config.
 - **Config repo:**
   - `roles`: planner `claude`; implementers và reviewers `claude`, `9router`.
   - `orchestration`: `auto`, `maxParallelRuns: 2`, `maxReviewRounds: 2`, `maxIntegrationFixes: 1`, `requireDifferentReviewer: true`.
@@ -68,7 +72,7 @@ Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đ
 |---|---|
 | `scripts/run-g1-real.mjs` | G1 qua CLI: `orchestra run … --mode auto --model … --yes`. Chờ xong, in đường dẫn repo, repo hash và lệnh xem bằng chứng. Không dọn dẹp gì |
 | `scripts/test-g1-mcp.mjs` | Smoke cho đường MCP, dùng MCP SDK qua stdio. Cùng task và cùng model. Poll tới khi xong, chọn `keep_branch`, ngưỡng an toàn 60 phút. **Không thay** bước Claude Code CLI |
-| `scripts/run-9router-real.mjs` | Chạy thử chung với 9router (`handover-ms.md` §6): 9router lập plan (`ds/deepseek-v4-pro`), Claude là agent còn lại. Task clamp, mode `step` |
+| `scripts/run-9router-real.mjs` | Chạy thử chung với 9router (`handover-ms.md` §6): 9router lập plan (`ag/gemini-3.8-flash-high`), Claude là agent còn lại. Task clamp, mode `step` |
 | `scripts/g1/evidence.mjs <repo> [--task <id>] [--planner <id>] [--agents a,b]` | In checklist 9 tiêu chí, thoát `0` khi đạt hết. Mở DB ở chế độ chỉ đọc. Mặc định: task mới nhất, planner `claude`, cặp `claude,9router` |
 
 `orchestra run --yes` tự duyệt plan và tự chọn quyết định cuối `keep_branch`. Nó **không** trả lời câu hỏi quyền: một câu hỏi `ask` không ai trả lời sẽ hết giờ sau 120 s rồi bị từ chối.
@@ -99,7 +103,7 @@ Chỉ xét **một task**.
   - Không sửa DB.
   - Không skip subtask bằng tay để task xong.
 - **Câu hỏi nên đặt cho người dùng:**
-  - Có muốn thêm allowlist vào `~/.orchestra/config.json` không? Ví dụ `"permissions": { "allowCommands": ["npm test", "npm run *", "git status", "git diff *", "node --test", "node --test *"] }`.
+  - ~~Có muốn thêm allowlist vào `~/.orchestra/config.json` không?~~ **Đã xong (2026-11-17):** người dùng đã thêm `"permissions": { "allowCommands": ["npm test", "npm run *", "git status", "git diff *", "node --test", "node --test *"] }`.
   - Nếu có, agent chạy `node --test` sẽ không còn chờ 120 s rồi bị từ chối, và tiêu chí 7 dễ đạt hơn.
   - Đây là config của người dùng: **không tự sửa**.
 
@@ -145,12 +149,15 @@ new (require('node:sqlite').DatabaseSync)(dbPath, { readOnly: true })
 
 - **Lệnh ngoài allowlist vẫn có thể bị hỏi.** Prompt implement và fix bảo agent chạy lệnh trần, từng lệnh một; task bảo dùng `npm test`. Agent vẫn có thể thử `node --test …` hoặc lệnh có pipe.
   - Ở mode `ask`, các lệnh đó sẽ chờ 120 s rồi bị từ chối, và tiêu chí 7 fail.
-  - Cách gỡ: xem câu hỏi allowlist ở §4.
-- **Model 9router có thể không dùng được.** Các lần trước, `ag/gemini-3.8-flash-*` báo `model_unavailable`. `gcli/grok-4.6` chưa từng chạy thật.
+  - Người dùng đã thêm `node --test` và `node --test *` vào allowlist (§4). Lệnh có pipe hoặc lệnh ghép vẫn có thể bị hỏi.
+- **Model 9router có thể không dùng được.**
+  - Các lần trước (trước 2026-11-17), `ag/gemini-3.8-flash-*` báo `model_unavailable`. Giờ người dùng đặt nó làm model mặc định, nhưng chưa có lần chạy G1 nào xác nhận nó dùng được.
+  - `gcli/grok-4.6` đã chạy thật ngày 16/11 (implement và review).
+  - `deepseek-web/deepseek-v4-pro-think-search` chưa từng chạy thật.
   - Khi model lỗi, selector sẽ chuyển sang model khác (MS.7, B.5). Nếu hết model, run fail theo `failure-policy`.
 - **Vẫn có thể không có vòng sửa.** Với task cũ, review `approve` ở vòng 0 là đúng, vì code đúng thật. Task mới có bẫy, nhưng model mạnh vẫn có thể làm đúng ngay, ví dụ khi chép regex chính thức của SemVer. Khi đó ghi vào §7 rồi hỏi người dùng (§4).
 - **Reviewer không chạy được test.** Ở chế độ `read_only`, policy từ chối `npm test` và `node -e`, nên reviewer chỉ bắt lỗi bằng cách đọc code và lập luận.
-- **Review của 9router dùng model `auto`.** Model được chọn theo complexity của subtask, nên có thể là `ds/deepseek-v4-pro` hoặc một model balanced.
+- **Review của 9router dùng model `auto`.** Model được chọn theo complexity của subtask, nên có thể là một trong hai model quality (`ag/gemini-3.8-flash-high`, `gcli/grok-4.6`) hoặc model fast `deepseek-web/deepseek-v4-pro-think-search`.
 - **Các lần bỏ dở** vẫn ở trạng thái `running` trong DB riêng của chúng: `52e09fe6fc026899`, `9820e4e7f3942b28`, `60ec7dd82a118a8f`. Chúng không ảnh hưởng lần chạy mới, vì mỗi sample repo có hash riêng.
   - Nếu cần dọn, **chuyển** thư mục vào `~/.orchestra/archive/`, không xoá.
 

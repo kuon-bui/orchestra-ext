@@ -172,3 +172,9 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
   - Không đổi agent, model, config, orchestrator hay checklist.
   - Người dùng chọn `compareVersions` thay cho `roundTo`, vì bẫy `1.005` của `roundTo` quá nổi tiếng.
   - Spec: `docs/superpowers/specs/2026-11-16-g1-task-trap-design.md`.
+- (G1.D, 2026-11-17) Cập nhật model của 9router theo config mới của người dùng, vì `ds/deepseek-v4-pro` và `ds/deepseek-v4.1-flash` không còn trong config.
+  - Config hiện có: `ag/gemini-3.8-flash-high` (quality, model mặc định, `modelByKind.plan`), `gcli/grok-4.6` (quality), `deepseek-web/deepseek-v4-pro-think-search` (fast).
+  - G1: S2 dùng `preferredModel: ag/gemini-3.8-flash-high` (thay cho `ds/deepseek-v4.1-flash`). Chọn bản flash vì dễ sai hơn, đúng mục đích bẫy. Review của 9router để selector tự chọn. Phần của Claude giữ nguyên: plan `opus`, `integrate_fix` `sonnet`.
+  - `run-g1-real.mjs --9router`: plan dùng `ag/gemini-3.8-flash-high`, `integrate_fix` dùng `gcli/grok-4.6`, S1 dùng `gcli/grok-4.6`.
+  - `run-9router-real.mjs`: plan dùng `ag/gemini-3.8-flash-high`.
+  - Người dùng cũng đã thêm `permissions.allowCommands` (có `node --test` và `node --test *`) vào config của mình.
