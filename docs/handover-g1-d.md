@@ -21,7 +21,7 @@ Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đ
     - `ddf7ec0`: config và checklist.
     - `ae4f5ab`: sửa bằng chứng trong tài liệu.
   - Task G1 mới có bẫy thật (`G1.D-trap.1`, `G1.D-trap.2`), xem §3.1. Task mới chưa được chạy thật lần nào.
-- **G1: đã đạt 9/9 qua cả hai đường, đang chờ người dùng xác nhận (giai đoạn E).** Ngày 17/11 với task có bẫy: qua CLI ở run `c08c5b29c546cc85`, qua Claude Code CLI + MCP ở run `7183219b855432e0` (xem §7). Trước đó, ngày 16/11 có 8 lần chạy thật, không lần nào đủ tiêu chí (`handover-g1.md` §9).
+- **G1: người dùng xác nhận ĐẠT ngày 2026-11-17 (giai đoạn E xong).** P2 tiếp tục từ `docs/handover-p2r.md`. Cả hai đường đều đạt 9/9. Ngày 17/11 với task có bẫy: qua CLI ở run `c08c5b29c546cc85`, qua Claude Code CLI + MCP ở run `7183219b855432e0` (xem §7). Trước đó, ngày 16/11 có 8 lần chạy thật, không lần nào đủ tiêu chí (`handover-g1.md` §9).
 - **P2 (`packages/web-ui`, `packages/vscode`) vẫn tạm dừng**, tới khi người dùng xác nhận G1.
 - **Việc kế tiếp:** chạy G1 thật với cấu hình mới (§5). **Phải được người dùng đồng ý trước khi tiêu hạn mức** (§4).
 

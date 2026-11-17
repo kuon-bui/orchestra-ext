@@ -1,3 +1,5 @@
+> **2026-11-17: đã cũ.** Làm tiếp P2 thì bắt đầu từ `docs/handover-p2r.md`. File này chỉ còn dùng để tra lịch sử commit P2.1/P2.2, và có nhiều câu đã sai (ví dụ "G1 đã hoàn tất").
+
 # Bàn giao P2: Chốt P1 (Task 24–25, nợ Minor, SEA) & P2 đang làm dở — kèm các điểm lệch so với roadmap
 
 Tài liệu này nối tiếp `docs/handover-p1r.md` (dừng ở Task 24, HEAD `1ce0874`). Nó ghi lại những gì đã commit từ `1ce0874` tới `3a6f271`, trạng thái thực tế đã kiểm chứng ngày 2026-11-03, và — quan trọng nhất — các chỗ mà công việc hoặc tài liệu đang lệch khỏi `docs/roadmap.md` / `docs/plan.md` / `docs/spec.md`.
