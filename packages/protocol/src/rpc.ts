@@ -13,6 +13,11 @@ export type PlanForecast = {
   modelSource?: ModelSource;
 };
 
+export type ClientRef = {
+  clientKind: 'cli' | 'ide' | 'probe';
+  clientName: string | null;
+};
+
 /** Bumped only on breaking changes to this file. */
 export const PROTOCOL_VERSION = 1;
 
@@ -75,6 +80,8 @@ export type TaskRecord = {
   /** Set when the task reached `awaiting_user_review` with verification failed or blocked. */
   integration?: TaskIntegration;
   models?: ModelPins;
+  createdByKind?: 'cli' | 'ide' | 'probe' | null;
+  createdByName?: string | null;
   createdAt: number;
   updatedAt: number;
 };
@@ -197,6 +204,7 @@ export type RpcMethods = {
       models?: ModelPins;
       /** Idempotency key: a retry with the same value returns the original taskId. */
       clientRequestId?: string;
+      client?: ClientRef;
     };
     result: { taskId: string };
   };
@@ -218,9 +226,15 @@ export type RpcMethods = {
   'subtask.reassign': { params: { subtaskId: string; agentId: string }; result: null };
   'subtask.skip': { params: { subtaskId: string; reason: string }; result: null };
   'run.cancel': { params: { runId: string }; result: null };
-  'permission.respond': { params: { requestId: string; optionId: string }; result: null };
+  'permission.respond': { params: { requestId: string; optionId: string; client?: ClientRef }; result: null };
   'review.decide': {
-    params: { taskId: string; decision: ReviewDecision; feedback?: string; targetBranch?: string };
+    params: {
+      taskId: string;
+      decision: ReviewDecision;
+      feedback?: string;
+      targetBranch?: string;
+      client?: ClientRef;
+    };
     result: null;
   };
   'diff.list': { params: { taskId: string; subtaskId?: string }; result: DiffEntry[] };

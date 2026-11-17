@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { PermissionMode, PermissionOption, SessionMode } from '@orchestra/protocol';
+import type { ClientRef, PermissionMode, PermissionOption, SessionMode } from '@orchestra/protocol';
 import type { PermissionDecision, PermissionRequest, PolicyVerdict, SessionHooks } from '../agents/types.ts';
 import type { EventPublisher } from '../store/event-publisher.ts';
 import type { PermissionRequestRecord, Repos } from '../store/repos.ts';
@@ -253,7 +253,7 @@ export type PermissionBroker = {
    */
   decideVerify(input: VerifyDecisionInput): VerifyDecision;
   /** Answer a pending permission question (from user RPC or UI). Returns false if not found. */
-  respond(requestId: string, optionId: string): boolean;
+  respond(requestId: string, optionId: string, client?: ClientRef): boolean;
 };
 
 type Decided = NonNullable<PermissionRequestRecord['decision']>;
@@ -326,9 +326,10 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
   };
 
   const taskAllowAlways = new Map<string, Set<string>>();
+  type UserAnswer = { answer: string; client?: ClientRef };
   type ActiveQuestion = {
     options: PermissionOption[];
-    resolve: (ans: string) => void;
+    resolve: (ans: string | UserAnswer) => void;
     timer?: NodeJS.Timeout;
   };
   const activeQuestions = new Map<string, ActiveQuestion>();
@@ -380,7 +381,7 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
     let answer: string | undefined;
     let reason: string | undefined;
 
-    const answerPromise = new Promise<string>((resolve) => {
+    const answerPromise = new Promise<string | UserAnswer>((resolve) => {
       let timer: NodeJS.Timeout | undefined;
       const timeoutSec = options.askTimeoutSec ?? 120;
       if (timeoutSec > 0 && timeoutSec < Infinity) {
@@ -416,6 +417,7 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
     let option: PermissionOption | undefined;
     let decision: Decided;
     let decidedBy: DecidedBy;
+    let client: ClientRef | undefined;
 
     if (outcome === '__aborted__') {
       reason = 'cancelled';
@@ -430,7 +432,12 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
       decision = 'reject';
       decidedBy = 'policy';
     } else {
-      answer = outcome;
+      if (typeof outcome === 'object' && outcome !== null) {
+        answer = outcome.answer;
+        client = outcome.client;
+      } else {
+        answer = outcome;
+      }
       if (answer === 'deny') {
         decision = 'reject';
         decidedBy = 'user';
@@ -459,14 +466,30 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
     }
 
     const decidedAt = clock.now();
+    const decidedByKind = decidedBy === 'user' ? (client?.clientKind ?? null) : null;
+    const decidedByName = decidedBy === 'user' ? (client?.clientName ?? null) : null;
     publisher.transact((append) => {
-      store.permissions.update(p.id, { decision, decidedBy, decidedAt });
+      store.permissions.update(p.id, {
+        decision,
+        decidedBy,
+        decidedByKind,
+        decidedByName,
+        decidedAt,
+      });
       append({
         taskId: p.ctx.taskId,
         runId: p.ctx.runId,
         type: 'permission.resolved',
         ts: decidedAt,
-        payload: { requestId: p.id, tool: p.tool, decision, decidedBy, ...(reason ? { reason } : {}) },
+        payload: {
+          requestId: p.id,
+          tool: p.tool,
+          decision,
+          decidedBy,
+          ...(decidedByKind ? { clientKind: decidedByKind } : {}),
+          ...(decidedByName ? { clientName: decidedByName } : {}),
+          ...(reason ? { reason } : {}),
+        },
       });
     });
     return { option, decision, decidedBy };
@@ -600,12 +623,12 @@ export function createPermissionBroker(options: BrokerOptions): PermissionBroker
   return {
     effectiveMode: (mode) => permissionModeOf(mode, resolveRules().defaultMode),
     decideVerify,
-    respond(requestId: string, optionId: string): boolean {
+    respond(requestId: string, optionId: string, client?: ClientRef): boolean {
       const active = activeQuestions.get(requestId);
       if (!active) return false;
       if (active.timer) clearTimeout(active.timer);
       activeQuestions.delete(requestId);
-      active.resolve(optionId);
+      active.resolve({ answer: optionId, client });
       return true;
     },
     hooksFor(ctx) {

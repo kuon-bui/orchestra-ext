@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
-import type { ConfigV1, CoreEvent, ReviewDecision, SubtaskState, TaskState } from '@orchestra/protocol';
+import type { ClientRef, ConfigV1, CoreEvent, ReviewDecision, SubtaskState, TaskState } from '@orchestra/protocol';
 import { createConfiguredRegistry } from '../agents/from-config.ts';
 import type { AgentRegistry, AgentRegistryOptions } from '../agents/registry.ts';
 import type { LoadedConfig } from '../config/load.ts';
@@ -693,8 +693,10 @@ export class Engine {
     decision: ReviewDecision;
     feedback?: string;
     targetBranch?: string;
+    client?: ClientRef;
   }): Promise<void> {
-    const { taskId, decision, feedback, targetBranch } = input;
+    const { taskId, decision, feedback, targetBranch, client } = input;
+    const extraPayload = client ? { decidedBy: client } : undefined;
     return this.decideMutex.run(taskId, async () => {
       const task = this.store.tasks.get(taskId);
       if (!task) throw new OrchestraError(ErrorCodes.NotFound, `task ${taskId} not found`);
@@ -707,7 +709,7 @@ export class Engine {
 
       switch (decision) {
         case 'keep_branch': {
-          await this.taskService.transitionTask(taskId, 'completed', 'review approved (keep_branch)');
+          await this.taskService.transitionTask(taskId, 'completed', 'review approved (keep_branch)', extraPayload);
           break;
         }
         case 'merge': {
@@ -729,11 +731,11 @@ export class Engine {
             await this.options.workspace.abortMerge();
             throw mergeErr;
           }
-          await this.taskService.transitionTask(taskId, 'completed', `merged into ${target}`);
+          await this.taskService.transitionTask(taskId, 'completed', `merged into ${target}`, extraPayload);
           break;
         }
         case 'reject': {
-          await this.taskService.transitionTask(taskId, 'cancelled', 'review rejected');
+          await this.taskService.transitionTask(taskId, 'cancelled', 'review rejected', extraPayload);
           break;
         }
         case 'request_changes': {
@@ -741,7 +743,7 @@ export class Engine {
             taskId,
             'running',
             `changes requested${feedback ? `: ${feedback}` : ''}`,
-            { feedback },
+            { feedback, ...extraPayload },
           );
           this.track(
             this.planner

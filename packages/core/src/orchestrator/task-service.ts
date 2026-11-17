@@ -1,5 +1,6 @@
 import { ErrorCodes, OrchestraError, validatePlan } from '@orchestra/protocol';
 import type {
+  ClientRef,
   CoreEvent,
   ModelPins,
   PlanRecord,
@@ -51,6 +52,7 @@ export type CreateTaskInput = {
   /** Per-kind model pins as the user wrote them; validated and stored resolved. */
   models?: RawPins;
   clientRequestId?: string;
+  client?: ClientRef;
 };
 
 export type ListTasksInput = { state?: TaskState; limit?: number; cursor?: string };
@@ -143,6 +145,8 @@ export class TaskService {
       if (input.budget) row.budget = input.budget;
       if (models) row.models = models;
       if (input.clientRequestId !== undefined) row.clientRequestId = input.clientRequestId;
+      if (input.client?.clientKind) row.createdByKind = input.client.clientKind;
+      if (input.client?.clientName) row.createdByName = input.client.clientName;
       try {
         this.publisher.transact((append) => {
           this.store.tasks.insert(row);
@@ -156,6 +160,8 @@ export class TaskService {
               baseCommit,
               integrationBranch,
               ...(input.plannerAgent ? { plannerAgent: input.plannerAgent } : {}),
+              ...(input.client?.clientKind ? { clientKind: input.client.clientKind } : {}),
+              ...(input.client?.clientName ? { clientName: input.client.clientName } : {}),
             },
           });
         });

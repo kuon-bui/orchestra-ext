@@ -19,6 +19,8 @@ export type PermissionRequestRecord = {
   detail: unknown;
   decision?: 'allow_once' | 'allow_always' | 'reject';
   decidedBy?: 'policy' | 'user' | 'timeout';
+  decidedByKind?: 'cli' | 'ide' | 'probe' | null;
+  decidedByName?: string | null;
   createdAt: number;
   decidedAt?: number;
 };
@@ -43,6 +45,8 @@ const TASK_FIELDS: Fields<TaskRow> = {
   plannerAgent: plain('planner_agent'),
   integration: json('integration_json'),
   models: json('models_json'),
+  createdByKind: plain('created_by_kind'),
+  createdByName: plain('created_by_name'),
 };
 
 const PLAN_FIELDS: Fields<PlanRecord> = {
@@ -109,6 +113,8 @@ const PERMISSION_FIELDS: Fields<PermissionRequestRecord> = {
   detail: json('detail_json'),
   decision: plain('decision'),
   decidedBy: plain('decided_by'),
+  decidedByKind: plain('decided_by_kind'),
+  decidedByName: plain('decided_by_name'),
   createdAt: plain('created_at'),
   decidedAt: plain('decided_at'),
 };

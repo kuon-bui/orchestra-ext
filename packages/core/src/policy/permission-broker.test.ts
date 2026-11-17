@@ -826,6 +826,47 @@ describe('broker hooks', () => {
           decidedBy: 'user',
         });
       });
+
+      it('records client provenance in DB and event on respond', async () => {
+        const bus = createEventBus();
+        bus.on('*', (e) => events.push(e));
+        const broker = createPermissionBroker({
+          store: fx.store,
+          publisher: createEventPublisher(fx.store, bus),
+          clock: systemClock,
+          logger: createTestLogger(),
+          askTimeoutSec: 10,
+        });
+        const runId = fx.insertRun();
+        const h = broker.hooksFor({ runId, taskId: fx.taskId, mode: 'edit', worktree: fx.worktree });
+
+        const pendingTerminal = h.onTerminal({ command: 'npm', args: ['run', 'build'], cwd: fx.worktree, env: {} });
+        await vi.waitFor(() => expect(events.some((e) => e.type === 'permission.requested')).toBe(true));
+
+        const reqEvent = events.find((e) => e.type === 'permission.requested')!;
+        const requestId = (reqEvent.payload as { requestId: string }).requestId;
+
+        expect(broker.respond(requestId, 'allow', { clientKind: 'ide', clientName: 'Visual Studio Code' })).toBe(true);
+        expect(await pendingTerminal).toBe('allow');
+
+        const [row] = fx.store.permissions.listByTask(fx.taskId);
+        expect(row).toMatchObject({
+          id: requestId,
+          decision: 'allow_once',
+          decidedBy: 'user',
+          decidedByKind: 'ide',
+          decidedByName: 'Visual Studio Code',
+        });
+
+        const resEvent = events.find((e) => e.type === 'permission.resolved');
+        expect(resEvent?.payload).toMatchObject({
+          requestId,
+          decision: 'allow_once',
+          decidedBy: 'user',
+          clientKind: 'ide',
+          clientName: 'Visual Studio Code',
+        });
+      });
     });
   });
 });

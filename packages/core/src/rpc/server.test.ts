@@ -169,6 +169,158 @@ describe('RpcServer', () => {
     expect(getRes.task.title).toBe('RPC Task');
   });
 
+  it('records client provenance on task.create and emits in task.created event', async () => {
+    const bus = createEventBus();
+    const events: CoreEvent[] = [];
+    bus.on('*', (e) => events.push(e));
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const taskService = new TaskService({
+      store: fx.store,
+      bus,
+      clock: systemClock,
+      workspace,
+    });
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      workspace,
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'Antigravity IDE',
+      clientVersion: '1.0',
+      clientKind: 'ide',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    const createRes = await callRpc<{ taskId: string }>(ws, 2, 'task.create', {
+      title: 'Provenance Task',
+      description: 'Created with provenance',
+      mode: 'auto',
+    });
+
+    const taskRow = fx.store.tasks.get(createRes.taskId)!;
+    expect(taskRow.createdByKind).toBe('ide');
+    expect(taskRow.createdByName).toBe('Antigravity IDE');
+
+    const createdEvent = events.find((e) => e.type === 'task.created');
+    expect(createdEvent?.payload).toMatchObject({
+      clientKind: 'ide',
+      clientName: 'Antigravity IDE',
+    });
+  });
+
+  it('defaults client provenance when hello omits clientKind and clientName', async () => {
+    const bus = createEventBus();
+    const events: CoreEvent[] = [];
+    bus.on('*', (e) => events.push(e));
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const taskService = new TaskService({
+      store: fx.store,
+      bus,
+      clock: systemClock,
+      workspace,
+    });
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      workspace,
+      logger: createTestLogger(),
+    });
+
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    const createRes = await callRpc<{ taskId: string }>(ws, 2, 'task.create', {
+      title: 'Legacy Hello Task',
+      description: 'Created with minimal hello',
+      mode: 'auto',
+    });
+
+    const dbRow = fx.store.db.sqlite
+      .prepare('SELECT created_by_kind, created_by_name FROM tasks WHERE id = ?')
+      .get(createRes.taskId) as Record<string, unknown>;
+    expect(dbRow.created_by_kind).toBe('ide');
+    expect(dbRow.created_by_name).toBeNull();
+
+    const taskRow = fx.store.tasks.get(createRes.taskId)!;
+    expect(taskRow.createdByKind).toBe('ide');
+    expect(taskRow.createdByName ?? null).toBeNull();
+
+    const createdEvent = events.find((e) => e.type === 'task.created');
+    expect(createdEvent?.payload).toHaveProperty('clientKind', 'ide');
+    expect((createdEvent?.payload as Record<string, unknown>).clientName).toBeUndefined();
+  });
+
+  it('records client provenance on review.decide keep_branch in task.state_changed event', async () => {
+    const bus = createEventBus();
+    const events: CoreEvent[] = [];
+    bus.on('*', (e) => events.push(e));
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const taskService = new TaskService({
+      store: fx.store,
+      bus,
+      clock: systemClock,
+      workspace,
+    });
+
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      workspace,
+      logger: createTestLogger(),
+    });
+
+    const taskId = fx.taskId;
+    fx.store.tasks.update(taskId, { state: 'awaiting_user_review' });
+
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'Antigravity IDE',
+      clientVersion: '1.0',
+      clientKind: 'ide',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    await callRpc(ws, 2, 'review.decide', {
+      taskId,
+      decision: 'keep_branch',
+    });
+
+    const stateEvent = events.find((e) => e.type === 'task.state_changed' && (e.payload as any).to === 'completed');
+    expect(stateEvent?.payload).toMatchObject({
+      to: 'completed',
+      decidedBy: {
+        clientKind: 'ide',
+        clientName: 'Antigravity IDE',
+      },
+    });
+  });
+
   it('task.create with models returns InvalidParams for an ambiguous model', async () => {
     const bus = createEventBus();
     const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });

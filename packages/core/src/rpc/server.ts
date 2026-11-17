@@ -5,6 +5,7 @@ import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { ErrorCodes, OrchestraError, PROTOCOL_VERSION, RPC_METHODS } from '@orchestra/protocol';
 import type {
+  ClientRef,
   ConfigV1,
   CoreEvent,
   DiffEntry,
@@ -82,6 +83,13 @@ type ClientConnection = {
   isIdeClient: boolean;
   subscriptions: Map<string, { taskId?: string }>;
 };
+
+function clientRefOf(conn: ClientConnection): ClientRef {
+  return {
+    clientKind: conn.clientKind ?? 'ide',
+    clientName: conn.clientName ?? null,
+  };
+}
 
 export async function createRpcServer(options: RpcServerOptions): Promise<RpcServer> {
   const {
@@ -415,6 +423,7 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
           plannerAgent: params['plannerAgent'] as string | undefined,
           models: params['models'] as RawPins | undefined,
           clientRequestId: params['clientRequestId'] as string | undefined,
+          client: clientRefOf(conn),
         });
         if (engine && (task.state === 'draft' || task.state === 'planning')) {
           engine.startTask(task.id);
@@ -552,7 +561,7 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
 
       case 'permission.respond': {
         if (!broker) throw new OrchestraError(ErrorCodes.InvalidState, 'PermissionBroker not configured');
-        broker.respond(String(params['requestId']), String(params['optionId']));
+        broker.respond(String(params['requestId']), String(params['optionId']), clientRefOf(conn));
         return null;
       }
 
@@ -561,17 +570,19 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
         const decision = params['decision'] as ReviewDecision;
         const feedback = params['feedback'] ? String(params['feedback']) : undefined;
         const targetBranch = params['targetBranch'] ? String(params['targetBranch']) : undefined;
+        const client = clientRefOf(conn);
         if (engine) {
-          await engine.decideReview({ taskId, decision, feedback, targetBranch });
+          await engine.decideReview({ taskId, decision, feedback, targetBranch, client });
         } else if (taskService) {
+          const extra = { decidedBy: client };
           if (decision === 'reject') {
-            await taskService.transitionTask(taskId, 'cancelled', 'review rejected');
+            await taskService.transitionTask(taskId, 'cancelled', 'review rejected', extra);
           } else if (decision === 'keep_branch') {
-            await taskService.transitionTask(taskId, 'completed', 'review approved');
+            await taskService.transitionTask(taskId, 'completed', 'review approved', extra);
           } else if (decision === 'request_changes') {
-            await taskService.transitionTask(taskId, 'running', 'changes requested');
+            await taskService.transitionTask(taskId, 'running', 'changes requested', { feedback, ...extra });
           } else if (decision === 'merge') {
-            await taskService.transitionTask(taskId, 'completed', 'merged');
+            await taskService.transitionTask(taskId, 'completed', 'merged', extra);
           }
         } else {
           throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
