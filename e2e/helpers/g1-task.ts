@@ -19,7 +19,7 @@ export const TASK_TITLE = 'Add compareVersions and allocate with strict validati
 
 export const TASK_DESCRIPTION = `Plan must split the work into exactly 2 independent subtasks (dependsOn: [] for both) with non-overlapping file paths:
 - Subtask S1 (preferredAgent: "claude"): implement compareVersions(a, b) in src/compare-versions.js and tests in test/compare-versions.test.js.
-- Subtask S2 (preferredAgent: "9router", preferredModel: "deepseek-web/deepseek-v4-pro-think-search"): implement allocate(totalCents, ratios) in src/allocate.js and tests in test/allocate.test.js.
+- Subtask S2 (preferredAgent: "9router", preferredModel: "gcli/grok-4.5"): implement allocate(totalCents, ratios) in src/allocate.js and tests in test/allocate.test.js.
 
 Run the tests with the plain command \`npm test\` only; other commands may be refused.
 

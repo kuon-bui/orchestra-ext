@@ -14,7 +14,7 @@ describe('G1 task text', () => {
     ])
       expect(TASK_DESCRIPTION).toContain(s);
     expect(TASK_DESCRIPTION).toMatch(/S1 \(preferredAgent: "claude"\)/);
-    expect(TASK_DESCRIPTION).toMatch(/S2 \(preferredAgent: "9router", preferredModel: "deepseek-web\/deepseek-v4-pro-think-search"\)/);
+    expect(TASK_DESCRIPTION).toMatch(/S2 \(preferredAgent: "9router", preferredModel: "gcli\/grok-4\.5"\)/);
     expect(TASK_DESCRIPTION).toContain('dependsOn: []');
     expect(TASK_DESCRIPTION).toContain('`npm test`');
   });

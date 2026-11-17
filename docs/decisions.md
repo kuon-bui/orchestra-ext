@@ -179,3 +179,6 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
   - `run-g1-real.mjs --9router`: plan dùng `ag/gemini-3.8-flash-high`, `integrate_fix` dùng `gcli/grok-4.6`, S1 dùng `gcli/grok-4.6`.
   - `run-9router-real.mjs`: plan dùng `ag/gemini-3.8-flash-high`.
   - Người dùng cũng đã thêm `permissions.allowCommands` (có `node --test` và `node --test *`) vào config của mình.
+- (G1.D, người dùng quyết 2026-11-17) S2 đổi `preferredModel` sang `gcli/grok-4.5`.
+  - Lý do: ở run `5a4a99c9032e9f12`, `deepseek-web/deepseek-v4-pro-think-search` không gọi công cụ nào. Model này chỉ trả một câu rồi `end_turn`, nên S2 hỏng vì `invalid_report`.
+  - Không dùng `gcli/grok-build` dù nó có trong config, vì router không báo về model đó. Khi ấy plan-validate sẽ bỏ `preferredModel`.
