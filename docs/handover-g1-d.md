@@ -41,7 +41,7 @@ Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đ
 
 - **Task:** gồm 2 subtask độc lập, có bẫy thật để agent sai và review bắt được lỗi (tiêu chí 3). Thiết kế ở `docs/superpowers/specs/2026-11-16-g1-task-trap-design.md`.
   - S1 (`preferredAgent: claude`): `compareVersions(a, b)` theo SemVer 2.0.0, file `src/compare-versions.js` và `test/compare-versions.test.js`. Bẫy nằm ở ngữ pháp phiên bản hợp lệ và ở thứ tự pre-release.
-  - S2 (`preferredAgent: 9router`, `preferredModel: ag/gemini-3.8-flash-high`): `allocate(totalCents, ratios)` theo phương pháp phần dư lớn nhất, file `src/allocate.js` và `test/allocate.test.js`. Bẫy nằm ở tổng âm, ở các phần dư bằng nhau và ở việc tổng phải khớp đúng.
+  - S2 (`preferredAgent: 9router`, `preferredModel: deepseek-web/deepseek-v4-pro-think-search`, model tier fast mà người dùng chọn vì dễ sai): `allocate(totalCents, ratios)` theo phương pháp phần dư lớn nhất, file `src/allocate.js` và `test/allocate.test.js`. Bẫy nằm ở tổng âm, ở các phần dư bằng nhau và ở việc tổng phải khớp đúng.
   - Sample repo có `docs/CONVENTIONS.md` gồm 8 quy ước (`G1_CONVENTIONS`), do `prepareSampleRepo()` ghi ra và commit. Mô tả task chỉ trỏ tới file này, và dặn planner không chép các quy ước vào plan.
   - Mô tả chỉ nêu quy tắc, **không nêu giá trị bẫy**. Nếu nêu, agent sẽ tự viết test cho các giá trị đó và tự sửa trước khi tới review. `e2e/core/g1-task.test.ts` kiểm điều này.
   - Task cũ (multiply/divide) bị thay vì sau 5 lần chạy, review đều `approve` ở vòng 0. Lý do là code agent viết ra đúng thật.
