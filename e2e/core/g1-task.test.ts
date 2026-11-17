@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -50,6 +50,11 @@ describe('G1_CONVENTIONS', () => {
   it('applies the SPDX rule to new files only, so the existing src/math.js stays valid', () => {
     expect(G1_CONVENTIONS).toMatch(/new file[^\n]*SPDX/i);
   });
+
+  it('scopes every rule to files a task adds, so existing files never need changes', () => {
+    expect(G1_CONVENTIONS).toMatch(/files a task adds/i);
+    expect(G1_CONVENTIONS).toMatch(/existing files[^\n]*not (required|have) to change/i);
+  });
 });
 
 describe('prepareSampleRepo', () => {
@@ -66,6 +71,21 @@ describe('prepareSampleRepo', () => {
         '.orchestra/orchestra.config.json',
         'docs/CONVENTIONS.md',
       ]);
+    } finally {
+      repo.cleanup();
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 60_000);
+
+  it('leaves docs/CONVENTIONS.md out with conventions: false (for runs that edit existing files)', async () => {
+    // @ts-expect-error -- scripts/g1/task.mjs is an untyped script; the assertions below check its shape.
+    const { prepareSampleRepo } = await import('../../scripts/g1/task.mjs');
+    const home = mkdtempSync(path.join(os.tmpdir(), 'orchestra-g1-home-'));
+    const repo = prepareSampleRepo({ home, conventions: false });
+    try {
+      expect(existsSync(path.join(repo.path, 'docs', 'CONVENTIONS.md'))).toBe(false);
+      expect(repo.git(['status', '--porcelain'])).toBe('');
+      expect(repo.git(['show', '--name-only', '--format=', 'HEAD'])).toBe('.orchestra/orchestra.config.json');
     } finally {
       repo.cleanup();
       rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

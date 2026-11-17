@@ -8,7 +8,9 @@ import { MAIN_CLI, REPO_CONFIG, prepareSampleRepo } from './g1/task.mjs';
 // a model it picks from modelTiers; Claude is the other implementer and reviewer. Codex is not used.
 const PLAN_PIN = 'plan=9router:ag/gemini-3.8-flash-high';
 
+// The clamp task edits the existing src/math.js and test/math.test.js, so the G1 conventions are left out.
 const sampleRepo = prepareSampleRepo({
+  conventions: false,
   config: {
     roles: {
       planner: '9router',

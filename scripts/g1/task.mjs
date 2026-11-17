@@ -30,6 +30,8 @@ export const REPO_CONFIG = buildRepoConfig();
  * @param {object} [options.config] Overrides for orchestra.config.json
  * @param {string} [options.home] Custom orchestra home directory
  * @param {NodeJS.ProcessEnv} [options.env] Custom environment variables
+ * @param {boolean} [options.conventions] Write docs/CONVENTIONS.md (default true). Pass false for runs whose
+ *   task edits existing files, which the conventions were not written for (run-9router-real.mjs).
  * @returns {import('../../e2e/helpers/make-sample-repo.ts').SampleRepo}
  */
 export function prepareSampleRepo(options = {}) {
@@ -43,11 +45,14 @@ export function prepareSampleRepo(options = {}) {
     JSON.stringify(config, null, 2) + '\n',
   );
 
-  const docsDir = path.join(sampleRepo.path, 'docs');
-  mkdirSync(docsDir, { recursive: true });
-  writeFileSync(path.join(docsDir, 'CONVENTIONS.md'), G1_CONVENTIONS);
+  const conventions = options.conventions ?? true;
+  if (conventions) {
+    const docsDir = path.join(sampleRepo.path, 'docs');
+    mkdirSync(docsDir, { recursive: true });
+    writeFileSync(path.join(docsDir, 'CONVENTIONS.md'), G1_CONVENTIONS);
+  }
 
-  sampleRepo.git(['add', '.orchestra', 'docs']);
+  sampleRepo.git(['add', '.orchestra', ...(conventions ? ['docs'] : [])]);
   sampleRepo.git(['commit', '-q', '-m', 'Add orchestra config']);
 
   const porcelain = sampleRepo.git(['status', '--porcelain']);

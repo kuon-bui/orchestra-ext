@@ -43,7 +43,7 @@ Reviewers must check every behaviour rule above with edge cases of their own cho
  */
 export const G1_CONVENTIONS = `# Conventions
 
-Rules for all code and tests in this repository.
+Rules for the code and tests in files a task adds. Existing files are not required to change to follow them.
 
 1. Every new file in \`src/\` starts with the line \`// SPDX-License-Identifier: MIT\`.
 2. Use named exports only; a module has no default export.
