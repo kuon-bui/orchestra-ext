@@ -70,6 +70,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
                 <button
                   key={item.id}
                   type="button"
+                  data-testid={TESTIDS.navTab(item.id)}
                   onClick={() => store.getState().navigate(item.id)}
                   className={`px-3 py-1 rounded transition-colors cursor-pointer ${
                     isActive

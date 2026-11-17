@@ -86,6 +86,9 @@ export class CoreManager {
             protocolVersion: PROTOCOL_VERSION,
             workspaceRoot: this.workspaceRoot,
           });
+          // The core pushes events only to connections that subscribed. Without this the board and the status
+          // bar never see a state change or a permission request.
+          await this.callInternal('events.subscribe', {});
           this.connected = true;
           resolve();
         } catch (err) {

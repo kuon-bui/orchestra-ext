@@ -1,0 +1,19 @@
+{
+  "prompts": [
+    [
+      {
+        "result": {
+          "verdict": "approve",
+          "summary": "S2 looks good.",
+          "issues": [],
+          "acceptanceCheck": [
+            {
+              "criterion": "src/other.txt exists",
+              "met": true
+            }
+          ]
+        }
+      }
+    ]
+  ]
+}

@@ -103,6 +103,7 @@ export function TaskCreateScreen({
           <label className="block font-medium text-neutral-200">{t.modeLabel}</label>
           <div className="grid grid-cols-2 gap-3" data-testid={TESTIDS.taskModeSelect}>
             <div
+              data-testid={TESTIDS.taskModeOption('step')}
               onClick={() => setMode('step')}
               className={`p-3 rounded border cursor-pointer transition-all ${
                 mode === 'step'
@@ -114,6 +115,7 @@ export function TaskCreateScreen({
               <div className="text-xs">{t.stepModeDesc}</div>
             </div>
             <div
+              data-testid={TESTIDS.taskModeOption('auto')}
               onClick={() => setMode('auto')}
               className={`p-3 rounded border cursor-pointer transition-all ${
                 mode === 'auto'

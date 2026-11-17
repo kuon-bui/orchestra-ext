@@ -1,5 +1,6 @@
 import type { CoreEvent, ErrorCode, RpcMethodName, RpcParams, RpcResult } from '@orchestra/protocol';
-import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
+// Not the package barrel: it compiles Ajv validators, which the webview CSP (no 'unsafe-eval') rejects.
+import { ErrorCodes, OrchestraError } from '@orchestra/protocol/errors';
 import type { HostBridge } from './types.ts';
 
 export class WebUiRpcClient {

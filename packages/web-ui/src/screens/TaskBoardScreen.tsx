@@ -81,6 +81,7 @@ export function TaskBoardScreen({
             return (
               <div
                 key={task.id}
+                data-testid={TESTIDS.taskCard(task.id)}
                 onClick={() => onSelectTask(task.id)}
                 className={`p-4 rounded-lg border transition-all cursor-pointer ${
                   isSelected

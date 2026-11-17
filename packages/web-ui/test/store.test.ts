@@ -127,6 +127,39 @@ describe('useOrchestraStore', () => {
     expect(store.getState().lastSeq).toBe(1);
   });
 
+  it('applies task and subtask state changes as the core sends them (task id on the event, not in the payload)', async () => {
+    bridge.onHostReceive((raw) => {
+      const msg = raw as { method?: string; id?: number };
+      if (msg.method === 'task.get') bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: sampleDetail });
+      if (msg.method === 'diff.list') bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: [] });
+      if (msg.method === 'task.list') {
+        bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { items: [sampleTask] } });
+      }
+    });
+    await store.getState().fetchTasks();
+    await store.getState().selectTask('t-123');
+
+    // Payload shapes from the core's task.state_changed / subtask.state_changed events.
+    await store.getState().handleEvent({
+      seq: 1,
+      taskId: 't-123',
+      type: 'task.state_changed',
+      ts: 2000,
+      payload: { from: 'running', to: 'integrating', reason: 'every subtask merged or skipped' },
+    });
+    await store.getState().handleEvent({
+      seq: 2,
+      taskId: 't-123',
+      type: 'subtask.state_changed',
+      ts: 2001,
+      payload: { subtaskId: 's-1', key: 'S1', from: 'in_progress', to: 'in_review', reason: 'implemented' },
+    });
+
+    expect(store.getState().tasks[0]?.state).toBe('integrating');
+    expect(store.getState().activeTask?.task.state).toBe('integrating');
+    expect(store.getState().activeTask?.subtasks[0]?.state).toBe('in_review');
+  });
+
   it('sets and clears pendingPermissionRequest on permission events with detail payload', async () => {
     const reqEvent: CoreEvent = {
       seq: 2,

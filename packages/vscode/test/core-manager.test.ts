@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import type { CoreEvent } from '@orchestra/protocol';
 import { CoreManager } from '../src/core-manager.ts';
+import type { CoreLockData } from '../src/lock.ts';
 
 class MockWebSocket extends EventEmitter {
   readyState = 1; // OPEN
@@ -9,6 +10,11 @@ class MockWebSocket extends EventEmitter {
 
   send(data: string) {
     this.sent.push(data);
+    // Answer the event subscription CoreManager makes after hello, so tests only have to answer hello.
+    const msg = JSON.parse(data);
+    if (msg.method === 'events.subscribe') {
+      queueMicrotask(() => this.simulateServerMessage({ jsonrpc: '2.0', id: msg.id, result: { subscriptionId: 'sub-1' } }));
+    }
   }
 
   close() {
@@ -19,6 +25,18 @@ class MockWebSocket extends EventEmitter {
   simulateServerMessage(msg: unknown) {
     this.emit('message', Buffer.from(JSON.stringify(msg)));
   }
+}
+
+/** wsFactory that opens the socket and answers hello once CoreManager has created it (no fixed-delay race). */
+function autoOpeningFactory(ws: MockWebSocket) {
+  return (() => {
+    setTimeout(() => {
+      ws.emit('open');
+      const helloReq = JSON.parse(ws.sent[0]!);
+      ws.simulateServerMessage({ jsonrpc: '2.0', id: helloReq.id, result: {} });
+    }, 0);
+    return ws;
+  }) as unknown as (url: string) => never;
 }
 
 describe('CoreManager', () => {
@@ -55,7 +73,7 @@ describe('CoreManager', () => {
 
     // Call RPC method
     const callPromise = manager.call('task.list', { limit: 5 });
-    const taskListReq = JSON.parse(ws.sent[1]!);
+    const taskListReq = JSON.parse(ws.sent[2]!);
     expect(taskListReq.method).toBe('task.list');
 
     ws.simulateServerMessage({
@@ -104,6 +122,36 @@ describe('CoreManager', () => {
 
     expect(reveals).toHaveLength(1);
     expect(reveals[0]).toEqual({ taskId: 't-123', view: 'plan' });
+  });
+
+  it('subscribes to every core event right after hello, before it reports connected', async () => {
+    const ws = new MockWebSocket();
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      wsFactory: (() => ws) as unknown as (url: string) => never,
+    });
+    const events: CoreEvent[] = [];
+    manager.onEvent((e) => events.push(e));
+
+    const connectPromise = manager.connect(54321, 'token-123');
+    ws.emit('open');
+    const helloReq = JSON.parse(ws.sent[0]!);
+    ws.simulateServerMessage({ jsonrpc: '2.0', id: helloReq.id, result: {} });
+    await connectPromise;
+
+    // The core pushes events only to connections that subscribed (rpc/server.ts events.subscribe).
+    expect(ws.sent).toHaveLength(2);
+    const subscribeReq = JSON.parse(ws.sent[1]!);
+    expect(subscribeReq.method).toBe('events.subscribe');
+    expect(subscribeReq.params).toEqual({});
+    expect(manager.isConnected()).toBe(true);
+
+    ws.simulateServerMessage({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: { seq: 1, taskId: 't-1', type: 'task.state_changed', ts: 1, payload: { from: 'draft', to: 'planning' } },
+    });
+    expect(events.map((e) => e.type)).toEqual(['task.state_changed']);
   });
 
   it('hello uses clientName from options and clientKind: ide', async () => {
@@ -155,12 +203,12 @@ describe('CoreManager', () => {
   it('ensureConnected with no lock calls spawnCore once, connects when lock appears, and returns spawned', async () => {
     const ws = new MockWebSocket();
     let spawnArgs: { cmd: string; args: string[]; env: Record<string, string> } | undefined;
-    let lockState: any = undefined;
+    let lockState: CoreLockData | undefined = undefined;
 
     const manager = new CoreManager({
       workspaceRoot: '/test/repo',
       pollIntervalMs: 10,
-      wsFactory: (() => ws) as unknown as (url: string) => never,
+      wsFactory: autoOpeningFactory(ws),
       corePath: () => ({ ok: true, path: '/bin/core.exe' }),
       coreEnv: () => ({ EXTRA_VAR: '1' }),
       spawnCore: (cmd, args, env) => {
@@ -180,13 +228,7 @@ describe('CoreManager', () => {
       readLock: () => lockState,
     });
 
-    // Handle WebSocket opening and responding
     const p = manager.ensureConnected();
-    setTimeout(() => {
-      ws.emit('open');
-      const helloReq = JSON.parse(ws.sent[0]!);
-      ws.simulateServerMessage({ jsonrpc: '2.0', id: helloReq.id, result: {} });
-    }, 50);
 
     const res = await p;
     expect(res).toBe('spawned');
@@ -204,7 +246,7 @@ describe('CoreManager', () => {
     const manager = new CoreManager({
       workspaceRoot: '/test/repo',
       pollIntervalMs: 10,
-      wsFactory: (() => ws) as unknown as (url: string) => never,
+      wsFactory: autoOpeningFactory(ws),
       spawnCore: () => {
         spawnCalled = true;
       },
@@ -223,11 +265,6 @@ describe('CoreManager', () => {
     }, 30);
 
     const p = manager.ensureConnected();
-    setTimeout(() => {
-      ws.emit('open');
-      const helloReq = JSON.parse(ws.sent[0]!);
-      ws.simulateServerMessage({ jsonrpc: '2.0', id: helloReq.id, result: {} });
-    }, 50);
 
     const res = await p;
     expect(res).toBe('connected');

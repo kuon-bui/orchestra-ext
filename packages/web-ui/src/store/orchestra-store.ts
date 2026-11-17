@@ -262,11 +262,13 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
         }
 
         case 'task.state_changed': {
-          const payload = event.payload as { taskId: string; to: TaskState };
+          // The core puts the task id on the event itself; the payload is { from, to, reason, ... }.
+          const payload = event.payload as { taskId?: string; to: TaskState };
+          const taskId = event.taskId ?? payload.taskId;
           set((s) => ({
-            tasks: s.tasks.map((t) => (t.id === payload.taskId ? { ...t, state: payload.to } : t)),
+            tasks: s.tasks.map((t) => (t.id === taskId ? { ...t, state: payload.to } : t)),
             activeTask:
-              s.activeTask && s.activeTask.task.id === payload.taskId
+              s.activeTask && s.activeTask.task.id === taskId
                 ? { ...s.activeTask, task: { ...s.activeTask.task, state: payload.to } }
                 : s.activeTask,
           }));
@@ -275,11 +277,12 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
 
         case 'subtask.state_changed': {
           const payload = event.payload as {
-            taskId: string;
+            taskId?: string;
             subtaskId: string;
             to: SubtaskState;
           };
-          if (state.activeTask && state.activeTask.task.id === payload.taskId) {
+          const taskId = event.taskId ?? payload.taskId;
+          if (state.activeTask && state.activeTask.task.id === taskId) {
             set((s) => ({
               activeTask: s.activeTask
                 ? {

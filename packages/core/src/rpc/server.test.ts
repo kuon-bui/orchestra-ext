@@ -311,7 +311,7 @@ describe('RpcServer', () => {
       decision: 'keep_branch',
     });
 
-    const stateEvent = events.find((e) => e.type === 'task.state_changed' && (e.payload as any).to === 'completed');
+    const stateEvent = events.find((e) => e.type === 'task.state_changed' && (e.payload as { to?: string }).to === 'completed');
     expect(stateEvent?.payload).toMatchObject({
       to: 'completed',
       decidedBy: {

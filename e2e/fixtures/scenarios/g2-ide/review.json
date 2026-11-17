@@ -1,0 +1,14 @@
+{
+  "prompts": [
+    [
+      {
+        "result": {
+          "verdict": "approve",
+          "summary": "Looks good.",
+          "issues": [],
+          "acceptanceCheck": []
+        }
+      }
+    ]
+  ]
+}

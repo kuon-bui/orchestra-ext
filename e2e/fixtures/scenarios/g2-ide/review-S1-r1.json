@@ -1,0 +1,19 @@
+{
+  "prompts": [
+    [
+      {
+        "result": {
+          "verdict": "approve",
+          "summary": "Footer added; approved.",
+          "issues": [],
+          "acceptanceCheck": [
+            {
+              "criterion": "footer present",
+              "met": true
+            }
+          ]
+        }
+      }
+    ]
+  ]
+}

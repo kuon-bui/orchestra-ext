@@ -283,6 +283,7 @@ describe('Web UI 7 Canonical Screens', () => {
 
       expect(html).toContain(`data-testid="${TESTIDS.newTaskButton}"`);
       expect(html).toContain(`data-testid="${TESTIDS.taskState}"`);
+      expect(html).toContain(`data-testid="${TESTIDS.taskCard(sampleTask.id)}"`);
 
       // Failed subtask renders subtaskRow, subtaskState, subtaskRetry, subtaskSkip, subtaskReassign
       expect(html).toContain(`data-testid="${TESTIDS.subtaskRow('S-FAIL')}"`);
@@ -341,6 +342,8 @@ describe('Web UI 7 Canonical Screens', () => {
       expect(html).toContain(`data-testid="${TESTIDS.taskTitleInput}"`);
       expect(html).toContain(`data-testid="${TESTIDS.taskDescriptionInput}"`);
       expect(html).toContain(`data-testid="${TESTIDS.taskModeSelect}"`);
+      expect(html).toContain(`data-testid="${TESTIDS.taskModeOption('step')}"`);
+      expect(html).toContain(`data-testid="${TESTIDS.taskModeOption('auto')}"`);
       expect(html).toContain(`data-testid="${TESTIDS.taskCreateSubmit}"`);
     });
 
