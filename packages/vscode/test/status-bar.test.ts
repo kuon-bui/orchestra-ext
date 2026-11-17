@@ -76,4 +76,32 @@ describe('StatusBarController', () => {
 
     controller.dispose();
   });
+
+  it('supports starting, connected, and error states with open settings command on error', () => {
+    const vsc = createMockVscode();
+    const mockCoreManager = {
+      onEvent: () => () => {},
+    };
+
+    const controller = new StatusBarController({
+      coreManager: mockCoreManager as unknown as CoreManager,
+      vscode: vsc as unknown as typeof vscode,
+    });
+
+    const item = controller.getItem() as unknown as { text: string; command: string; tooltip: string };
+
+    controller.setState('starting');
+    expect(item.text).toContain('Starting');
+
+    controller.setState('connected');
+    expect(item.text).toBe('$(organization) Orchestra');
+    expect(item.command).toBe('orchestra.openBoard');
+
+    controller.setState('error', 'Executable not found');
+    expect(item.text).toContain('$(error)');
+    expect(item.command).toBe('workbench.action.openSettings');
+    expect(item.tooltip).toContain('Executable not found');
+
+    controller.dispose();
+  });
 });

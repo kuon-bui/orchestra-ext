@@ -8,16 +8,32 @@ import type {
   UiView,
 } from '@orchestra/protocol';
 import { ErrorCodes, OrchestraError, PROTOCOL_VERSION } from '@orchestra/protocol';
+import type { ResolveResult } from './core-path.ts';
+import type { CoreLockData } from './lock.ts';
 import { readCoreLock } from './lock.ts';
 
 export type CoreManagerOptions = {
   workspaceRoot: string;
   wsFactory?: (url: string) => WebSocket;
+  clientName?: string;
+  spawnCore?: (cmd: string, args: string[], env: Record<string, string>) => void;
+  corePath?: () => ResolveResult;
+  coreEnv?: () => Record<string, string>;
+  pollIntervalMs?: number;
+  lockTimeoutMs?: number;
+  readLock?: (repoPath: string) => CoreLockData | undefined;
 };
 
 export class CoreManager {
   private readonly workspaceRoot: string;
   private readonly wsFactory: (url: string) => WebSocket;
+  private readonly clientName: string;
+  private readonly spawnCore?: (cmd: string, args: string[], env: Record<string, string>) => void;
+  private readonly corePath?: () => ResolveResult;
+  private readonly coreEnv?: () => Record<string, string>;
+  private readonly pollIntervalMs?: number;
+  private readonly lockTimeoutMs?: number;
+  private readonly readLock?: (repoPath: string) => CoreLockData | undefined;
   private ws?: WebSocket;
   private nextId = 1;
   private readonly pending = new Map<
@@ -31,6 +47,13 @@ export class CoreManager {
   constructor(options: CoreManagerOptions) {
     this.workspaceRoot = options.workspaceRoot;
     this.wsFactory = options.wsFactory ?? ((url) => new WebSocket(url));
+    this.clientName = options.clientName ?? 'vscode';
+    this.spawnCore = options.spawnCore;
+    this.corePath = options.corePath;
+    this.coreEnv = options.coreEnv;
+    this.pollIntervalMs = options.pollIntervalMs;
+    this.lockTimeoutMs = options.lockTimeoutMs;
+    this.readLock = options.readLock;
   }
 
   isConnected(): boolean {
@@ -57,7 +80,7 @@ export class CoreManager {
         try {
           await this.callInternal('hello', {
             token,
-            clientName: 'vscode',
+            clientName: this.clientName,
             clientVersion: '0.1.0',
             clientKind: 'ide',
             protocolVersion: PROTOCOL_VERSION,
@@ -174,6 +197,74 @@ export class CoreManager {
   onRevealRequested(listener: (payload: { taskId: string; view?: UiView }) => void): () => void {
     this.revealListeners.add(listener);
     return () => this.revealListeners.delete(listener);
+  }
+
+  async ensureConnected(): Promise<'connected' | 'spawned' | { error: string }> {
+    if (this.connected) return 'connected';
+
+    const getLock = () =>
+      this.readLock ? this.readLock(this.workspaceRoot) : readCoreLock(this.workspaceRoot);
+    const lockTimeoutMs = this.lockTimeoutMs ?? 15_000;
+    const pollIntervalMs = this.pollIntervalMs ?? 100;
+
+    let lock = getLock();
+
+    // If lock is port 0, another window/process is currently starting up core: wait for it
+    if (lock && lock.port === 0) {
+      const waitStart = Date.now();
+      while (Date.now() - waitStart < lockTimeoutMs) {
+        await new Promise((r) => setTimeout(r, pollIntervalMs));
+        lock = getLock();
+        if (!lock || lock.port > 0) break;
+      }
+    }
+
+    if (lock && lock.port > 0 && lock.token) {
+      try {
+        await this.connect(lock.port, lock.token);
+        return 'connected';
+      } catch {
+        // Lock exists but not reachable; may be stale, continue to spawn
+      }
+    }
+
+    if (!this.corePath) {
+      return { error: 'Core path resolver not configured' };
+    }
+
+    const resolved = this.corePath();
+    if (!resolved.ok) {
+      return {
+        error: `Orchestra core executable not found. Tried:\n${resolved.tried.join('\n')}`,
+      };
+    }
+
+    if (!this.spawnCore) {
+      return { error: 'Core spawning not configured' };
+    }
+
+    const env = {
+      ...(process.env as Record<string, string>),
+      ...(this.coreEnv ? this.coreEnv() : {}),
+    };
+
+    this.spawnCore(resolved.path, ['serve', '--repo', this.workspaceRoot], env);
+
+    const start = Date.now();
+    while (Date.now() - start < lockTimeoutMs) {
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+      const currentLock = getLock();
+      if (currentLock && currentLock.port > 0 && currentLock.token) {
+        try {
+          await this.connect(currentLock.port, currentLock.token);
+          return 'spawned';
+        } catch {
+          // Keep polling until port is accepting connections
+        }
+      }
+    }
+
+    return { error: `Timed out after ${lockTimeoutMs}ms waiting for Orchestra core to start` };
   }
 
   async tryAutoConnect(): Promise<boolean> {

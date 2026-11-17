@@ -1,9 +1,12 @@
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type * as vscode from 'vscode';
 import { BoardViewProvider } from './board-provider.ts';
 import { connectChatHosts, previewConnectChatHosts } from './chat-hosts.ts';
 import { registerCopilotParticipant } from './copilot-participant.ts';
 import { CoreManager } from './core-manager.ts';
+import { resolveCorePath } from './core-path.ts';
 import { OrchestraGitContentProvider } from './diff-provider.ts';
 import { registerMcpDefinitionProvider } from './mcp-provider.ts';
 import { StatusBarController } from './status-bar.ts';
@@ -36,9 +39,36 @@ export async function activate(
       ? vsc.workspace.workspaceFolders[0].uri.fsPath
       : process.cwd();
 
-  const coreManager = options.coreManager ?? new CoreManager({ workspaceRoot });
+  const coreManager =
+    options.coreManager ??
+    new CoreManager({
+      workspaceRoot,
+      clientName: vsc.env?.appName ?? 'Visual Studio Code',
+      corePath: () => {
+        const config = vsc.workspace.getConfiguration?.('orchestra');
+        const setting = config?.get<string>('corePath');
+        return resolveCorePath({
+          setting: setting && setting.trim().length > 0 ? setting : undefined,
+          extensionPath: context.extensionPath,
+          platform: process.platform,
+          exists: existsSync,
+        });
+      },
+      coreEnv: () => {
+        const config = vsc.workspace.getConfiguration?.('orchestra');
+        return config?.get<Record<string, string>>('coreEnv') ?? {};
+      },
+      spawnCore: (cmd, args, env) => {
+        const child = spawn(cmd, args, {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          env,
+        });
+        child.unref();
+      },
+    });
   activeCoreManager = coreManager;
-  void coreManager.tryAutoConnect();
 
   // 1. Virtual Diff Provider for orchestra-git:
   const diffProvider = new OrchestraGitContentProvider(coreManager);
@@ -72,6 +102,15 @@ export async function activate(
   });
   activeStatusBar = statusBar;
   context.subscriptions.push(statusBar);
+
+  statusBar.setState('starting');
+  void coreManager.ensureConnected().then((res) => {
+    if (typeof res === 'object' && res && 'error' in res) {
+      statusBar.setState('error', res.error);
+    } else {
+      statusBar.setState('connected');
+    }
+  });
 
   // 4. Commands
   context.subscriptions.push(

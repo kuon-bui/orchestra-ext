@@ -25,6 +25,21 @@
     "onCommand:orchestra.connectChatHosts"
   ],
   "contributes": {
+    "configuration": {
+      "title": "Orchestra",
+      "properties": {
+        "orchestra.corePath": {
+          "type": "string",
+          "default": "",
+          "description": "Custom path to the Orchestra core executable. If empty, the bundled core is used."
+        },
+        "orchestra.coreEnv": {
+          "type": "object",
+          "default": {},
+          "description": "Additional environment variables passed to the Orchestra core process."
+        }
+      }
+    },
     "viewsContainers": {
       "activitybar": [
         {

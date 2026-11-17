@@ -10,12 +10,14 @@ describe('Extension Activation', () => {
     const subscriptions: { dispose: () => void }[] = [];
     const context = {
       subscriptions,
+      extensionPath: '/ext',
       extensionUri: MockUri.file('/ext') as unknown as vscode.Uri,
     };
 
     const mockCoreManager = {
       isConnected: () => true,
       tryAutoConnect: async () => false,
+      ensureConnected: async () => 'connected',
       call: async (method: string) => {
         if (method === 'agents.list') return [];
         return {};
