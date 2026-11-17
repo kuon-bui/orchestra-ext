@@ -25,6 +25,12 @@ export type PendingPermission = {
   expiresAt?: number;
 };
 
+export type Notice = {
+  kind: 'budget_warning' | 'budget_exceeded' | 'permission_rejected';
+  text: string;
+  at: number;
+};
+
 export type OrchestraState = {
   connected: boolean;
   tasks: TaskRecord[];
@@ -33,6 +39,7 @@ export type OrchestraState = {
   diffs: DiffEntry[];
   agents: AgentInfo[];
   pendingPermissionRequest: PendingPermission | null;
+  notices: Notice[];
   lastSeq: number;
   language: 'en' | 'vi';
   theme: 'light' | 'dark';
@@ -45,6 +52,7 @@ export type OrchestraState = {
   setLanguage: (lang: 'en' | 'vi') => void;
   setTheme: (theme: 'light' | 'dark') => void;
   navigate: (screen: ScreenType) => void;
+  dismissNotice: (at: number) => void;
   fetchTasks: () => Promise<void>;
   selectTask: (taskId: string) => Promise<void>;
   createTask: (input: {
@@ -58,8 +66,13 @@ export type OrchestraState = {
   approvePlan: (taskId: string, version: number) => Promise<void>;
   decideReview: (taskId: string, decision: ReviewDecision, feedback?: string) => Promise<void>;
   controlTask: (taskId: string, action: 'pause' | 'resume' | 'cancel') => Promise<void>;
+  retrySubtask: (subtaskId: string) => Promise<string>;
+  skipSubtask: (subtaskId: string, reason?: string) => Promise<void>;
+  reassignSubtask: (subtaskId: string, agentId: string) => Promise<void>;
+  cancelRun: (runId: string) => Promise<void>;
   respondPermission: (requestId: string, optionId: string) => Promise<void>;
   fetchAgents: () => Promise<void>;
+  checkAgents: () => Promise<void>;
   openFile: (path: string, line?: number) => Promise<void>;
   openDiff: (path: string, leftRef: string, rightRef: string, title?: string) => Promise<void>;
   handleEvent: (event: CoreEvent) => Promise<void>;

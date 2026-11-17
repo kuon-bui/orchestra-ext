@@ -31,6 +31,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     diffs: [],
     agents: [],
     pendingPermissionRequest: null,
+    notices: [],
     lastSeq: 0,
     language: 'en',
     theme: 'dark',
@@ -42,6 +43,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     setLanguage: (lang) => set({ language: lang }),
     setTheme: (theme) => set({ theme }),
     navigate: (screen) => set({ currentScreen: screen }),
+    dismissNotice: (at) => set((s) => ({ notices: s.notices.filter((n) => n.at !== at) })),
 
     fetchTasks: async () => {
       set({ loading: true, error: null });
@@ -144,6 +146,51 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       }
     },
 
+    retrySubtask: async (subtaskId: string) => {
+      try {
+        const res = await client.call('subtask.retry', { subtaskId });
+        const activeTaskId = get().activeTaskId;
+        if (activeTaskId) await get().selectTask(activeTaskId);
+        return res.runId;
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+        throw err;
+      }
+    },
+
+    skipSubtask: async (subtaskId: string, reason?: string) => {
+      try {
+        await client.call('subtask.skip', { subtaskId, reason: reason ?? 'user skipped' });
+        const activeTaskId = get().activeTaskId;
+        if (activeTaskId) await get().selectTask(activeTaskId);
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+        throw err;
+      }
+    },
+
+    reassignSubtask: async (subtaskId: string, agentId: string) => {
+      try {
+        await client.call('subtask.reassign', { subtaskId, agentId });
+        const activeTaskId = get().activeTaskId;
+        if (activeTaskId) await get().selectTask(activeTaskId);
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+        throw err;
+      }
+    },
+
+    cancelRun: async (runId: string) => {
+      try {
+        await client.call('run.cancel', { runId });
+        const activeTaskId = get().activeTaskId;
+        if (activeTaskId) await get().selectTask(activeTaskId);
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+        throw err;
+      }
+    },
+
     respondPermission: async (requestId: string, optionId: string) => {
       try {
         await client.call('permission.respond', { requestId, optionId });
@@ -158,6 +205,28 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       try {
         const agents = await client.call('agents.list', {});
         set({ agents });
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+
+    checkAgents: async () => {
+      try {
+        let agents = get().agents;
+        if (agents.length === 0) {
+          await get().fetchAgents();
+          agents = get().agents;
+        }
+        for (const a of agents) {
+          try {
+            const health = await client.call('agents.check', { agentId: a.id });
+            set((s) => ({
+              agents: s.agents.map((ag) => (ag.id === a.id ? { ...ag, health } : ag)),
+            }));
+          } catch {
+            // ignore per-agent check failure
+          }
+        }
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err) });
       }
@@ -252,10 +321,50 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
         }
 
         case 'permission.resolved': {
-          const payload = event.payload as { requestId: string };
-          if (state.pendingPermissionRequest?.requestId === payload.requestId) {
+          const payload = event.payload as {
+            requestId?: string;
+            decision?: string;
+            decidedBy?: string;
+            reason?: string;
+          };
+          if (
+            state.pendingPermissionRequest &&
+            payload.requestId &&
+            state.pendingPermissionRequest.requestId === payload.requestId
+          ) {
             set({ pendingPermissionRequest: null });
           }
+          if (payload.decision === 'reject' && payload.decidedBy === 'policy') {
+            const reasonText = payload.reason ? `: ${payload.reason}` : '';
+            set((s) => ({
+              notices: [
+                ...s.notices,
+                {
+                  kind: 'permission_rejected',
+                  text: `Permission rejected by policy${reasonText}`,
+                  at: event.ts,
+                },
+              ],
+            }));
+          }
+          break;
+        }
+
+        case 'budget.warning': {
+          const payload = event.payload as { message?: string } | undefined;
+          const text = payload?.message ?? 'Budget warning';
+          set((s) => ({
+            notices: [...s.notices, { kind: 'budget_warning', text, at: event.ts }],
+          }));
+          break;
+        }
+
+        case 'budget.exceeded': {
+          const payload = event.payload as { message?: string } | undefined;
+          const text = payload?.message ?? 'Budget exceeded';
+          set((s) => ({
+            notices: [...s.notices, { kind: 'budget_exceeded', text, at: event.ts }],
+          }));
           break;
         }
 

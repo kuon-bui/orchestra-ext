@@ -92,6 +92,20 @@ export const translations = {
     ready: 'Ready',
     roles: 'Roles',
     checkAgent: 'Check Health',
+
+    // Failed Subtasks & Run Actions
+    retry: 'Retry',
+    skip: 'Skip',
+    skipConfirmTitle: 'Skip subtask?',
+    skipConfirmMessage: 'Skipping this subtask will mark it as skipped and continue execution. Are you sure?',
+    reassign: 'Reassign',
+    reassignTo: 'Reassign to',
+    stopRun: 'Stop',
+    checkAllAgents: 'Check Health',
+    budgetWarning: 'Budget Warning',
+    budgetExceeded: 'Budget Exceeded',
+    permissionRejected: 'Permission Rejected by Policy',
+    dismiss: 'Dismiss',
   },
   vi: {
     // Navigation / Tabs
@@ -186,6 +200,20 @@ export const translations = {
     ready: 'Sẵn sàng',
     roles: 'Vai trò',
     checkAgent: 'Kiểm tra sức khỏe',
+
+    // Failed Subtasks & Run Actions
+    retry: 'Thử lại',
+    skip: 'Bỏ qua',
+    skipConfirmTitle: 'Bỏ qua subtask?',
+    skipConfirmMessage: 'Bỏ qua subtask này sẽ đánh dấu là đã bỏ qua và tiếp tục thực hiện. Bạn có chắc không?',
+    reassign: 'Giao agent khác',
+    reassignTo: 'Giao cho',
+    stopRun: 'Dừng',
+    checkAllAgents: 'Kiểm tra sức khỏe',
+    budgetWarning: 'Cảnh báo ngân sách',
+    budgetExceeded: 'Vượt quá ngân sách',
+    permissionRejected: 'Quyền bị từ chối bởi chính sách',
+    dismiss: 'Đóng',
   },
 } as const;
 

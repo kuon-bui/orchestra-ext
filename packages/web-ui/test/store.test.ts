@@ -221,4 +221,204 @@ describe('useOrchestraStore', () => {
     expect(store.getState().currentScreen).toBe('plan');
     expect(store.getState().activeTaskId).toBe('t-123');
   });
+
+  describe('failed subtask actions and run cancel', () => {
+    it('retrySubtask calls subtask.retry RPC and refreshes selected task', async () => {
+      let rpcParams: unknown;
+      let refreshed = false;
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number; params?: unknown };
+        if (msg.method === 'subtask.retry') {
+          rpcParams = msg.params;
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { runId: 'r-new' } });
+        }
+        if (msg.method === 'task.get') {
+          refreshed = true;
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: sampleDetail });
+        }
+        if (msg.method === 'diff.list') {
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: [] });
+        }
+      });
+
+      store.setState({ activeTaskId: 't-123', activeTask: sampleDetail });
+      await store.getState().retrySubtask('s-1');
+
+      expect(rpcParams).toEqual({ subtaskId: 's-1' });
+      expect(refreshed).toBe(true);
+    });
+
+    it('skipSubtask calls subtask.skip RPC with reason and refreshes selected task', async () => {
+      let rpcParams: unknown;
+      let refreshed = false;
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number; params?: unknown };
+        if (msg.method === 'subtask.skip') {
+          rpcParams = msg.params;
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: null });
+        }
+        if (msg.method === 'task.get') {
+          refreshed = true;
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: sampleDetail });
+        }
+        if (msg.method === 'diff.list') {
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: [] });
+        }
+      });
+
+      store.setState({ activeTaskId: 't-123', activeTask: sampleDetail });
+      await store.getState().skipSubtask('s-1');
+
+      expect(rpcParams).toEqual({ subtaskId: 's-1', reason: 'user skipped' });
+      expect(refreshed).toBe(true);
+    });
+
+    it('reassignSubtask calls subtask.reassign RPC and refreshes selected task', async () => {
+      let rpcParams: unknown;
+      let refreshed = false;
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number; params?: unknown };
+        if (msg.method === 'subtask.reassign') {
+          rpcParams = msg.params;
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: null });
+        }
+        if (msg.method === 'task.get') {
+          refreshed = true;
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: sampleDetail });
+        }
+        if (msg.method === 'diff.list') {
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: [] });
+        }
+      });
+
+      store.setState({ activeTaskId: 't-123', activeTask: sampleDetail });
+      await store.getState().reassignSubtask('s-1', 'claude');
+
+      expect(rpcParams).toEqual({ subtaskId: 's-1', agentId: 'claude' });
+      expect(refreshed).toBe(true);
+    });
+
+    it('cancelRun calls run.cancel RPC and refreshes selected task', async () => {
+      let rpcParams: unknown;
+      let refreshed = false;
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number; params?: unknown };
+        if (msg.method === 'run.cancel') {
+          rpcParams = msg.params;
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: null });
+        }
+        if (msg.method === 'task.get') {
+          refreshed = true;
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: sampleDetail });
+        }
+        if (msg.method === 'diff.list') {
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: [] });
+        }
+      });
+
+      store.setState({ activeTaskId: 't-123', activeTask: sampleDetail });
+      await store.getState().cancelRun('r-1');
+
+      expect(rpcParams).toEqual({ runId: 'r-1' });
+      expect(refreshed).toBe(true);
+    });
+
+    it('checkAgents calls agents.check RPC for agents and updates health', async () => {
+      const checked: string[] = [];
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number; params?: { agentId: string } };
+        if (msg.method === 'agents.check') {
+          checked.push(msg.params!.agentId);
+          bridge.simulateHostMessage({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { ready: true, installed: true, authenticated: 'authenticated' },
+          });
+        }
+      });
+
+      store.setState({
+        agents: [
+          { id: 'claude', transport: 'acp', roles: ['planner'], health: { ready: false, installed: false, authenticated: 'unknown' } },
+        ],
+      });
+
+      await store.getState().checkAgents();
+      expect(checked).toEqual(['claude']);
+      expect(store.getState().agents[0]?.health.ready).toBe(true);
+    });
+  });
+
+  describe('budget and permission notices', () => {
+    it('pushes a notice on budget.warning and budget.exceeded events', async () => {
+      const warnEvent: CoreEvent = {
+        seq: 5,
+        taskId: 't-123',
+        type: 'budget.warning',
+        ts: 5000,
+        payload: { message: '80% budget reached' },
+      };
+      await store.getState().handleEvent(warnEvent);
+      expect(store.getState().notices).toHaveLength(1);
+      expect(store.getState().notices[0]).toMatchObject({
+        kind: 'budget_warning',
+        at: 5000,
+      });
+
+      const exceededEvent: CoreEvent = {
+        seq: 6,
+        taskId: 't-123',
+        type: 'budget.exceeded',
+        ts: 6000,
+        payload: { message: 'Budget limit exceeded' },
+      };
+      await store.getState().handleEvent(exceededEvent);
+      expect(store.getState().notices).toHaveLength(2);
+      expect(store.getState().notices[1]).toMatchObject({
+        kind: 'budget_exceeded',
+        at: 6000,
+      });
+    });
+
+    it('pushes permission_rejected notice on policy rejection', async () => {
+      const rejectEvent: CoreEvent = {
+        seq: 7,
+        taskId: 't-123',
+        type: 'permission.resolved',
+        ts: 7000,
+        payload: {
+          requestId: 'p-1',
+          tool: 'terminal',
+          decision: 'reject',
+          decidedBy: 'policy',
+          reason: 'deny_list',
+        },
+      };
+
+      await store.getState().handleEvent(rejectEvent);
+      expect(store.getState().notices).toHaveLength(1);
+      expect(store.getState().notices[0]).toMatchObject({
+        kind: 'permission_rejected',
+        at: 7000,
+      });
+    });
+
+    it('handles permission.resolved without throwing when request was not pending', async () => {
+      store.setState({ pendingPermissionRequest: null });
+      const timedOutEvent: CoreEvent = {
+        seq: 8,
+        taskId: 't-123',
+        type: 'permission.resolved',
+        ts: 8000,
+        payload: {
+          requestId: 'p-timed-out',
+          decision: 'reject',
+          decidedBy: 'timeout',
+        },
+      };
+
+      await expect(store.getState().handleEvent(timedOutEvent)).resolves.not.toThrow();
+      expect(store.getState().pendingPermissionRequest).toBeNull();
+    });
+  });
 });
