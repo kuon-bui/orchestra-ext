@@ -4,6 +4,8 @@ Viết ngày 2026-11-17. Đây là **điểm bắt đầu cho người làm P2**
 
 Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đọc §1–§3, rồi làm theo §4.
 
+> **Cập nhật 2026-11-17:** spec (`docs/superpowers/specs/2026-11-17-p2-g2-design.md`) và kế hoạch (`docs/superpowers/plans/2026-11-17-p2-g2.md`) đã được người dùng duyệt. Phiên thực thi bắt đầu từ `docs/handover-p2-exec.md`, theo cách Subagent-driven.
+
 ---
 
 ## 1. Trạng thái
