@@ -143,8 +143,9 @@ Quy trình phát hành do GitHub Actions và Release Please lo. Các workflow n�
 - `release-please.yml`: khi push lên `main`, Release Please mở hoặc cập nhật PR phát hành (cấu hình ở `release-please-config.json` và `.release-please-manifest.json`, một version chung cho cả repo). Khi PR được merge: tạo tag và GitHub Release, build 5 VSIX, upload VSIX, file core và `SHA256SUMS` lên Release, rồi publish lên Marketplace và Open VSX.
 - Commit phải theo Conventional Commits (`feat(P2.5): ...`) để Release Please đọc được.
 - Mọi action được ghim bằng commit SHA đầy đủ, tag version ghi ở comment cuối dòng. Job build 5 VSIX dùng Node 25.9.0.
-- Job publish checkout đúng tag, `pnpm install --frozen-lockfile`, rồi chạy bản đã khoá trong lockfile: `pnpm --filter orchestra-vscode exec vsce publish` và `pnpm exec ovsx publish` (cả hai `--skip-duplicate`, nên chạy lại không lỗi). Token chỉ nằm trong `env` của đúng bước dùng nó.
-- Thiếu secret nào thì bước publish tương ứng bị bỏ qua kèm cảnh báo, không làm hỏng cả release.
+- Job publish checkout đúng tag, `pnpm install --frozen-lockfile`, rồi chạy bản đã khoá trong lockfile: `pnpm --filter orchestra-vscode exec vsce publish` và `pnpm exec ovsx publish` (cả hai `--skip-duplicate`, nên chạy lại không lỗi).
+- Marketplace publish bằng OIDC (trusted publishing): `vsce publish --oidc`, không lưu token nào. Chỉ job publish có `permissions: id-token: write`. Bước này chỉ chạy khi biến repo `VSCE_OIDC` bằng `true`; chưa đặt thì một bước khác in cảnh báo và bỏ qua, vì chưa cấu hình trusted publishing thì bước đổi token thất bại và làm hỏng cả release.
+- Open VSX chưa có OIDC nên vẫn dùng secret `OVSX_PAT`, chỉ nằm trong `env` của đúng bước đó. Thiếu `OVSX_PAT` thì bước bị bỏ qua kèm cảnh báo.
 - Version của core (`CORE_VERSION` trong `packages/core/src/index.ts`) và của extension (`CLIENT_VERSION` trong `packages/vscode/src/core-manager.ts`) có chú thích `x-release-please-version`, nên Release Please nâng chúng cùng `package.json`.
 
 Repo đã push lên `kuon-bui/orchestra-ext`. Lần chạy CI đầu tiên (run 44232311048, HEAD `13374d5`) lộ hai lỗi, đã sửa ở P2.18: job đóng gói chạy Node 24 không có `--build-sea`, và một test đường dẫn chỉ đúng trên Windows. Release Please chưa chạy tới bước phát hành.
@@ -152,20 +153,19 @@ Repo đã push lên `kuon-bui/orchestra-ext`. Lần chạy CI đầu tiên (run 
 ### 4.1. Việc cần làm trước lần publish đầu tiên
 
 1. **Đặt `publisher` thật.** `packages/vscode/package.json` hiện có `"publisher": "orchestra"`, một tên đặt tạm. Thay bằng ID publisher thật của bạn trên VS Code Marketplace.
-2. **Tạo `VSCE_PAT`** (VS Code Marketplace):
-   1. Vào https://dev.azure.com, đăng nhập bằng tài khoản Microsoft đã dùng để tạo publisher.
-   2. User settings, **Personal access tokens**, **New Token**.
-   3. Organization: **All accessible organizations**. Scopes: **Custom defined**, chọn **Marketplace**, quyền **Manage**.
-   4. Sao chép token ngay, vì sẽ không xem lại được.
-   5. Publisher phải được tạo trước ở https://marketplace.visualstudio.com/manage.
-3. **Tạo `OVSX_PAT`** (Open VSX):
+2. **Cấu hình OIDC trusted publishing** cho VS Code Marketplace (không cần PAT):
+   1. Tạo publisher trước ở https://marketplace.visualstudio.com/manage (nếu chưa có).
+   2. Trong trang quản lý publisher đó, cấu hình trusted publishing cho repository `kuon-bui/orchestra-ext`, workflow `.github/workflows/release-please.yml`.
+   3. Đây là tính năng preview (`vsce` gọi API `7.2-preview.1`, chỉ hỗ trợ GitHub Actions): kiểm lại tài liệu Marketplace hiện hành để biết đúng các trường cần điền.
+   4. Sau đó đặt biến repo `VSCE_OIDC=true`: Settings, Secrets and variables, Actions, tab **Variables**, **New repository variable**. Chưa đặt biến này thì bước publish Marketplace bị bỏ qua kèm cảnh báo.
+3. **Tạo `OVSX_PAT`** (Open VSX, chưa có OIDC nên vẫn dùng PAT):
    1. Đăng nhập https://open-vsx.org bằng GitHub, ký Eclipse Publisher Agreement.
    2. Vào trang **Settings**, **Access Tokens**, **Generate New Token**.
    3. Tạo namespace trùng với `publisher`: `npx ovsx create-namespace <publisher> -p <OVSX_PAT>`.
-4. **Thêm secret vào repo GitHub:** Settings, Secrets and variables, Actions, **New repository secret**, tạo `VSCE_PAT` và `OVSX_PAT`.
+4. **Thêm secret vào repo GitHub:** Settings, Secrets and variables, Actions, **New repository secret**, tạo `OVSX_PAT`. Biến `VSCE_OIDC` ở bước 2 là biến, không phải secret.
 5. **Cho phép Release Please mở PR:** Settings, Actions, General, bật **Allow GitHub Actions to create and approve pull requests**. Không bật thì Release Please không mở được PR phát hành.
 6. **Merge PR phát hành** do Release Please mở. Merge là hành động duy nhất kích hoạt publish.
 
-Các bước tạo PAT ở trên có thể đã đổi: kiểm lại tài liệu hiện hành của `vsce` (https://code.visualstudio.com/api/working-with-extensions/publishing-extension) và `ovsx` (https://github.com/eclipse/openvsx/wiki/Publishing-Extensions) trước khi làm.
+Các bước trên có thể đã đổi: kiểm lại tài liệu hiện hành của `vsce` (https://code.visualstudio.com/api/working-with-extensions/publishing-extension) và `ovsx` (https://github.com/eclipse/openvsx/wiki/Publishing-Extensions) trước khi làm.
 
 Không lưu token vào repo, file `.env` hay tài liệu.

@@ -38,7 +38,7 @@ Viết ngày 2026-11-17. Đây là **điểm bắt đầu cho phiên thực thi 
 |---|---|
 | Task 9 | Cho phép chạy G2 thật. Mỗi IDE (VS Code, Antigravity) khoảng 15 phút, tốn hạn mức của Claude và 9router |
 | Task 11, bước 3 | Cho phép `git remote add origin git@github.com:kuon-bui/orchestra-ext.git` và `git push`. Repo là **public**, push đồng nghĩa với công khai toàn bộ lịch sử |
-| Publish lần đầu | Người dùng tự làm: đặt `publisher` thật trong `packages/vscode/package.json`, tạo secret `VSCE_PAT` và `OVSX_PAT`, rồi merge PR của Release Please |
+| Publish lần đầu | Người dùng tự làm: đặt `publisher` thật trong `packages/vscode/package.json`, cấu hình OIDC trusted publishing cho Marketplace và đặt biến repo `VSCE_OIDC=true`, tạo secret `OVSX_PAT`, rồi merge PR của Release Please |
 | Khi cần | Mọi lần chạy agent thật khác, mọi lần dùng Codex, mọi lần sửa `~/.orchestra/config.json` |
 
 Ngoài các điểm trên, làm liền một mạch, không cần hỏi giữa các task. Gặp mâu thuẫn thì quyết theo spec và ghi `Ruling:` vào ledger.

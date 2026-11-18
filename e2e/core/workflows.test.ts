@@ -130,33 +130,54 @@ describe('GitHub workflows', () => {
     expect(build).toContain('dist/sea');
   });
 
-  it('publish runs the locked vsce and ovsx from the tag, each token only in its own step (P2.18 B7)', () => {
+  it('publish runs the locked vsce (OIDC) and ovsx (PAT) from the tag, secrets only in the Open VSX step (P2.20)', () => {
     const job = jobOf(release.wf, 'publish');
-    // No job-level token: every other step (checkout, install, download) runs without it.
+    // No job-level env: every other step (checkout, install, download) runs without a secret.
     expect(job.env).toBeUndefined();
     const steps = job.steps ?? [];
     const checkout = steps.find((s) => s.uses?.startsWith('actions/checkout@'));
     expect(checkout?.with?.ref).toBe('${{ needs.release-please.outputs.tag_name }}');
     expect(steps.some((s) => s.run === 'pnpm install --frozen-lockfile')).toBe(true);
-    for (const [tool, secret, exec] of [
-      ['vsce', 'VSCE_PAT', 'pnpm --filter orchestra-vscode exec vsce publish'],
-      ['ovsx', 'OVSX_PAT', 'pnpm exec ovsx publish'],
-    ] as const) {
-      const publish = steps.find((s) => s.run?.includes(`exec ${tool} publish`));
-      expect(publish, tool).toBeDefined();
-      expect(publish?.run).toContain(exec);
-      expect(publish?.run).not.toContain('npx');
-      expect(publish?.run).toContain('--packagePath');
-      expect(publish?.run).toContain('--skip-duplicate');
-      expect(publish?.env).toEqual({ [secret]: `\${{ secrets.${secret} }}` });
-      // A missing token skips the step with a warning instead of failing the release.
-      expect(publish?.run).toContain(`if [ -z "$${secret}" ]`);
-      expect(publish?.run).toContain('::warning::');
-    }
-    // Only the two publish steps see a secret, and no condition reads one.
+
+    // Marketplace: trusted publishing (OIDC), opt-in through the VSCE_OIDC repository variable.
+    const vsce = steps.find((s) => s.run?.includes('exec vsce publish'));
+    expect(vsce).toBeDefined();
+    expect(vsce?.run).toContain('pnpm --filter orchestra-vscode exec vsce publish');
+    expect(vsce?.run).toContain('--oidc');
+    expect(vsce?.run).toContain('--packagePath');
+    expect(vsce?.run).toContain('--skip-duplicate');
+    expect(vsce?.run).not.toContain('npx');
+    expect(vsce?.run).not.toContain('--pat');
+    expect(vsce?.if).toBe("${{ vars.VSCE_OIDC == 'true' }}");
+    expect(vsce?.env).toBeUndefined();
+    // Without the variable a separate step warns instead of failing the exchange.
+    const skipped = steps.find((s) => s.run?.includes('Marketplace publish skipped'));
+    expect(skipped).toBeDefined();
+    expect(skipped?.if).toBe("${{ vars.VSCE_OIDC != 'true' }}");
+    expect(skipped?.run).toContain(
+      '::warning::Marketplace publish skipped: set the repository variable VSCE_OIDC=true after configuring trusted publishing for the publisher',
+    );
+
+    // Open VSX has no OIDC: it keeps its PAT, visible only to its own step.
+    const ovsx = steps.find((s) => s.run?.includes('exec ovsx publish'));
+    expect(ovsx).toBeDefined();
+    expect(ovsx?.run).toContain('pnpm exec ovsx publish');
+    expect(ovsx?.run).not.toContain('npx');
+    expect(ovsx?.run).toContain('--packagePath');
+    expect(ovsx?.run).toContain('--skip-duplicate');
+    expect(ovsx?.env).toEqual({ OVSX_PAT: '${{ secrets.OVSX_PAT }}' });
+    expect(ovsx?.run).toContain('if [ -z "$OVSX_PAT" ]');
+    expect(ovsx?.run).toContain('::warning::');
+
+    // Only the Open VSX step sees a secret, and no condition reads one.
     const withSecrets = steps.filter((s) => JSON.stringify(s.env ?? {}).includes('secrets.'));
-    expect(withSecrets).toHaveLength(2);
+    expect(withSecrets).toEqual([ovsx]);
     for (const s of steps) expect(s.if ?? '').not.toContain('secrets.');
+  });
+
+  it('no workflow mentions VSCE_PAT any more (P2.20)', () => {
+    expect(release.text).not.toContain('VSCE_PAT');
+    expect(ci.text).not.toContain('VSCE_PAT');
   });
 
   it('ovsx is an exact-pinned root devDependency and vsce an exact one of the extension', () => {
@@ -183,6 +204,16 @@ describe('GitHub workflows', () => {
     }
     expect(jobOf(release.wf, 'build').permissions?.contents).toBe('read');
     expect(jobOf(release.wf, 'publish').permissions?.contents).toBe('read');
+  });
+
+  it('only the publish job may request an OIDC token (id-token: write) (P2.20)', () => {
+    expect(jobOf(release.wf, 'publish').permissions).toEqual({ contents: 'read', 'id-token': 'write' });
+    for (const wf of [release.wf, ci.wf]) {
+      for (const [name, job] of Object.entries(wf.jobs)) {
+        if (wf === release.wf && name === 'publish') continue;
+        expect(job.permissions?.['id-token'], name).toBeUndefined();
+      }
+    }
   });
 
   it('ci builds the Windows VSIX in package-win and uploads it as an artifact', () => {

@@ -101,14 +101,17 @@ jobs:
           gh release upload "$TAG" ./* --clobber --repo "${{ github.repository }}"
 
   # Publishes with the tools locked in pnpm-lock.yaml (@vscode/vsce in packages/vscode, ovsx at the root), from
-  # the released tag. Each token is visible only to the one step that uses it; a missing token skips that step
-  # with a warning. --skip-duplicate makes a re-run safe.
+  # the released tag. The Marketplace uses OIDC trusted publishing (`vsce publish --oidc`, no stored token), so only
+  # this job gets `id-token: write`; it is opt-in through the repository variable VSCE_OIDC because the exchange
+  # fails until trusted publishing is configured for the publisher. Open VSX has no OIDC: its token is visible only
+  # to its own step, and a missing token skips that step with a warning. --skip-duplicate makes a re-run safe.
   publish:
     needs: [release-please, build]
     if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
     defaults:
       run:
         shell: bash
@@ -129,17 +132,16 @@ jobs:
           pattern: release-*
           path: stage
           merge-multiple: true
-      - name: Publish to the VS Code Marketplace
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      - name: Publish to the VS Code Marketplace (OIDC trusted publishing)
+        if: ${{ vars.VSCE_OIDC == 'true' }}
         run: |
-          if [ -z "$VSCE_PAT" ]; then
-            echo "::warning::VSCE_PAT is not set; skipping VS Code Marketplace publish"
-            exit 0
-          fi
           for f in "$GITHUB_WORKSPACE"/stage/*.vsix; do
-            pnpm --filter orchestra-vscode exec vsce publish --packagePath "$f" --skip-duplicate
+            pnpm --filter orchestra-vscode exec vsce publish --oidc --packagePath "$f" --skip-duplicate
           done
+      - name: Marketplace publish skipped
+        if: ${{ vars.VSCE_OIDC != 'true' }}
+        run: |
+          echo "::warning::Marketplace publish skipped: set the repository variable VSCE_OIDC=true after configuring trusted publishing for the publisher"
       - name: Publish to Open VSX
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}

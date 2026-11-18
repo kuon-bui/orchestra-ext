@@ -70,7 +70,8 @@ Commit P2 ban đầu (2026-11-02..04) kết thúc ở `8831738`. Plan cũ: `docs
 - Chạy một lần G2 thật ngắn trên HEAD sau P2.19 (xem §1). Phải báo trước vì tốn hạn mức. P2.19 lại đổi cách kết nối lại và cách board xử lý lần phát lại, và chỉ mới chạy `--mock`.
 - Đặt `publisher` thật trong `packages/vscode/package.json` (đang là `orchestra`, tên tạm).
 - Bật **Allow GitHub Actions to create and approve pull requests** (Settings, Actions, General) để Release Please mở được PR.
-- Thêm secret `VSCE_PAT` và `OVSX_PAT`. Chi tiết ở `docs/usage-vscode.md` §4.1.
+- Cấu hình OIDC trusted publishing cho publisher trên https://marketplace.visualstudio.com/manage (repo `kuon-bui/orchestra-ext`, workflow `.github/workflows/release-please.yml`), rồi đặt biến repo `VSCE_OIDC=true`. Chưa đặt thì release bỏ qua bước Marketplace kèm cảnh báo.
+- Thêm secret `OVSX_PAT` (Open VSX chưa có OIDC). Chi tiết ở `docs/usage-vscode.md` §4.1.
 - CI sau P2.19 chưa chạy trên GitHub (chưa push). Kiểm cả 3 hệ điều hành xanh sau khi push.
 - Đã xong ở P2.19: category hợp lệ (`AI`, `Chat`, `Other`), bỏ `"private": true`, icon PNG 128×128 trong VSIX. Nên xem icon trên trang Marketplace sau lần publish đầu (nét xanh trên nền trong suốt).
 
