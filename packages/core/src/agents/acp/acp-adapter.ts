@@ -6,7 +6,7 @@ import { OrchestraError } from '@orchestra/protocol';
 import type { AgentCapabilities, HealthStatus, PermissionMode } from '@orchestra/protocol';
 import { CommandResolutionError, resolveCommand } from '../../util/which.ts';
 import type { ResolvedCommand } from '../../util/which.ts';
-import type { AgentAdapter, PreparedEnv, SessionHooks, StartSessionOptions } from '../types.ts';
+import type { AgentAdapter, PreparedEnv, PrepareMode, SessionHooks, StartSessionOptions } from '../types.ts';
 import { AgentProcess } from './agent-process.ts';
 import { AcpSession, isAuthRequired, unavailable } from './acp-session.ts';
 import type { SessionTimeouts } from './acp-session.ts';
@@ -31,9 +31,10 @@ export type AcpAdapterOptions = {
   sessionModes?: Partial<Record<PermissionMode, string>>;
   /**
    * Extra env computed before each launch (merged over `env`). A `problem` makes `healthCheck` report
-   * not ready without launching; `startSession` launches without the extra env.
+   * not ready without launching; `startSession` launches without the extra env. `mode` says who asks: a health
+   * probe, an explicit check, or a launch (only that one may wait for an install).
    */
-  prepareEnv?: () => Promise<PreparedEnv>;
+  prepareEnv?: (mode: PrepareMode) => Promise<PreparedEnv>;
 };
 
 const DEFAULTS: SessionTimeouts = {
@@ -78,9 +79,12 @@ export class AcpAdapter implements AgentAdapter {
     return this.caps;
   }
 
-  /** Installed = the command resolves; ready = the agent answers `initialize`. Login is not probed. */
-  async healthCheck(): Promise<HealthStatus> {
-    const prepared = await this.prepare();
+  /**
+   * Installed = the command resolves; ready = the agent answers `initialize`. Login is not probed. `mode` is
+   * `check` for an explicit check of this agent (which may start an install in the background), `probe` otherwise.
+   */
+  async healthCheck(mode: Exclude<PrepareMode, 'launch'> = 'probe'): Promise<HealthStatus> {
+    const prepared = await this.prepare(mode);
     if (prepared.problem) {
       return {
         ready: false,
@@ -88,9 +92,11 @@ export class AcpAdapter implements AgentAdapter {
         authenticated: 'unknown',
         detail: prepared.problem.detail,
         hint: prepared.problem.hint,
+        ...(prepared.problem.deferred ? { installOnLaunch: true } : {}),
       };
     }
     const extraEnv = prepared.env;
+    const hint = prepared.hint ?? this.options.hint;
     let command: ResolvedCommand;
     try {
       command = this.resolve(extraEnv);
@@ -131,7 +137,7 @@ export class AcpAdapter implements AgentAdapter {
         authenticated,
         version: init.agentInfo?.version,
         models: session.models,
-        ...(detail ? { detail, hint: this.options.hint } : {}),
+        ...(detail ? { detail, hint } : {}),
       };
     } catch (e) {
       const isAuth = isAuthRequired(e);
@@ -141,7 +147,7 @@ export class AcpAdapter implements AgentAdapter {
         authenticated: isAuth ? false : 'unknown',
         detail:
           e instanceof OrchestraError ? `${e.message} ${JSON.stringify(e.data ?? {})}` : (e as Error).message,
-        hint: this.options.hint,
+        hint,
       };
     } finally {
       await session?.close();
@@ -156,8 +162,11 @@ export class AcpAdapter implements AgentAdapter {
    */
   async startSession(opts: StartSessionOptions, hooks: SessionHooks): Promise<AcpSession> {
     if (!path.isAbsolute(opts.cwd)) throw new TypeError(`session cwd must be absolute: ${opts.cwd}`);
-    // A problem was reported by the health check; the agent may still manage on its own.
-    const extraEnv = (await this.prepare()).env;
+    // A problem was reported by the health check; the agent may still manage on its own. A launch is the one
+    // preparation that installs what is missing (the one-time Claude Code download) and waits for it.
+    const prepared = await this.prepare('launch');
+    const extraEnv = prepared.env;
+    const hint = prepared.hint ?? this.options.hint;
     let command: ResolvedCommand;
     try {
       command = this.resolve(extraEnv);
@@ -173,7 +182,7 @@ export class AcpAdapter implements AgentAdapter {
       hooks.onProcess?.(session.pid);
       const init = await session.initialize();
       this.learn(init);
-      await this.open(session, init, opts);
+      await this.open(session, init, opts, hint);
       return session;
     } catch (e) {
       await session.close();
@@ -185,8 +194,9 @@ export class AcpAdapter implements AgentAdapter {
     session: AcpSession,
     init: InitializeResponse,
     opts: StartSessionOptions,
+    hint: string | undefined,
   ): Promise<void> {
-    await this.establishSession(session, init, opts);
+    await this.establishSession(session, init, opts, hint);
     if (this.options.sessionModes !== undefined) {
       const permMode = opts.permissionMode ?? (opts.mode === 'read_only' ? 'read_only' : 'ask');
       const targetMode = this.options.sessionModes[permMode];
@@ -207,6 +217,7 @@ export class AcpAdapter implements AgentAdapter {
     session: AcpSession,
     init: InitializeResponse,
     opts: StartSessionOptions,
+    hint: string | undefined,
   ): Promise<void> {
     const mcpServers = opts.mcpServers ?? [];
     if (opts.resumeSessionId !== undefined && this.caps.loadSession) {
@@ -228,7 +239,7 @@ export class AcpAdapter implements AgentAdapter {
     if (methodId === undefined) {
       throw unavailable('not_authenticated', {
         agentId: this.id,
-        hint: this.options.hint,
+        hint,
         reason: 'no usable auth method',
       });
     }
@@ -238,7 +249,7 @@ export class AcpAdapter implements AgentAdapter {
       if (e instanceof OrchestraError) throw e;
       throw unavailable('not_authenticated', {
         agentId: this.id,
-        hint: this.options.hint,
+        hint,
         methodId,
         message: (e as Error).message,
       });
@@ -249,7 +260,7 @@ export class AcpAdapter implements AgentAdapter {
       if (isAuthRequired(e)) {
         throw unavailable('not_authenticated', {
           agentId: this.id,
-          hint: this.options.hint,
+          hint,
           methodId,
         });
       }
@@ -267,10 +278,10 @@ export class AcpAdapter implements AgentAdapter {
     this.caps = { ...this.caps, loadSession: init.agentCapabilities?.loadSession === true };
   }
 
-  private async prepare(): Promise<PreparedEnv> {
+  private async prepare(mode: PrepareMode): Promise<PreparedEnv> {
     if (!this.options.prepareEnv) return {};
     try {
-      return await this.options.prepareEnv();
+      return await this.options.prepareEnv(mode);
     } catch (e) {
       return {
         problem: {

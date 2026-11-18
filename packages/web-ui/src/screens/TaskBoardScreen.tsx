@@ -99,17 +99,18 @@ export function TaskBoardScreen({
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs text-neutral-400">{task.id}</span>
+                  <div className="space-y-1 min-w-0">
+                    {/* A long id wraps instead of widening the card past a narrow sidebar. */}
+                    <div data-testid={TESTIDS.taskIdRow} className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="font-mono text-xs text-neutral-400 break-all">{task.id}</span>
                       <span data-testid={TESTIDS.taskState}>
                         <Badge variant={stateBadgeVariant(task.state)}>{task.state}</Badge>
                       </span>
                       <Badge variant="default">{task.mode}</Badge>
                     </div>
-                    <h3 className="text-sm font-medium text-neutral-100">{task.title}</h3>
+                    <h3 className="text-sm font-medium text-neutral-100 break-words">{task.title}</h3>
                   </div>
-                  <div className="text-right text-xs text-neutral-400">
+                  <div className="text-right text-xs text-neutral-400 shrink-0">
                     {new Date(task.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                   </div>
                 </div>
@@ -117,11 +118,12 @@ export function TaskBoardScreen({
                   <p className="mt-2 text-xs text-neutral-400 line-clamp-2">{task.description}</p>
                 )}
                 {onPauseTask && onResumeTask && (PAUSABLE_STATES.includes(task.state) || task.state === 'paused') && (
-                  <div className="mt-2">
+                  <div className="mt-2 w-full">
                     <TaskControls
                       taskId={task.id}
                       state={task.state}
                       pause={pauses[task.id]}
+                      createdAt={task.createdAt}
                       onPause={onPauseTask}
                       onResume={onResumeTask}
                       t={t}

@@ -295,11 +295,14 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
           const rawKind = params['clientKind'];
           const validKind =
             rawKind === 'cli' || rawKind === 'ide' || rawKind === 'probe' ? rawKind : undefined;
+          // Without a valid clientKind the name decides (spec §5.2b): the CLI (`cli`, `cli-run`, `cli-decide`, …)
+          // and the MCP server (`mcp`) are `cli`, `probe` is `probe`, anything else is an IDE.
+          const name = conn.clientName ?? '';
           const clientKind =
             validKind ??
-            (conn.clientName === 'cli' || conn.clientName === 'mcp'
+            (name === 'cli' || name.startsWith('cli-') || name === 'mcp'
               ? 'cli'
-              : conn.clientName === 'probe'
+              : name === 'probe'
                 ? 'probe'
                 : 'ide');
           conn.clientKind = clientKind;
@@ -402,7 +405,8 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
           return { ready: false, installed: false, authenticated: 'unknown', detail: 'no registry' };
         }
         const agentId = String(params['agentId'] ?? '');
-        await registry.ensureHealth([agentId]);
+        // An explicit check: probed again, and a missing Claude Code may start downloading in the background.
+        await registry.refreshHealth([agentId], 'check');
         return (
           registry.cachedHealth(agentId) ?? {
             ready: false,

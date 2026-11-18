@@ -12,6 +12,7 @@ import { TaskCreateScreen } from '../src/screens/TaskCreateScreen.tsx';
 import {
   budgetPrefill,
   canResume,
+  effectiveCurrent,
   pausedReasonText,
   resumeBudget,
   TaskControlsView,
@@ -584,6 +585,69 @@ describe('Web UI 7 Canonical Screens', () => {
       expect(paused).toContain(`data-testid="${TESTIDS.taskResume}"`);
       expect(paused).toContain('Budget exceeded: $5.88 of $5.00');
       expect(tagOf(paused, TESTIDS.taskBudgetInput)).toContain('value="11"');
+    });
+
+    it('puts the controls in their own full-width rows, apart from the id/badge row (P2.18, L80)', () => {
+      const html = board('paused', { 't-123': budgetPause });
+      const controls = tagOf(html, TESTIDS.taskControls);
+      expect(controls).toContain('w-full');
+      const actions = tagOf(html, TESTIDS.taskControlsActions);
+      expect(actions).toContain('w-full');
+      // Resume sits inside the actions row, and the budget input is not in that row.
+      const actionsStart = html.indexOf(actions!);
+      const actionsHtml = html.slice(actionsStart, html.indexOf('</div>', actionsStart));
+      expect(actionsHtml).toContain(`data-testid="${TESTIDS.taskResume}"`);
+      expect(actionsHtml).not.toContain(`data-testid="${TESTIDS.taskBudgetInput}"`);
+      // The controls block comes after the id/badge row has closed, not inside it.
+      expect(html.indexOf(controls!)).toBeGreaterThan(html.indexOf(`data-testid="${TESTIDS.taskState}"`));
+      // The id row can shrink and wrap a long id instead of widening the card.
+      expect(tagOf(html, TESTIDS.taskIdRow)).toMatch(/min-w-0/);
+      expect(html).toMatch(/break-all[^>]*>t-123</);
+    });
+
+    it('disables Resume with a loading hint while the pause info of a paused task is unknown (P2.18, L81)', () => {
+      const loading = renderToString(
+        <TaskControlsView
+          state="paused"
+          pause={undefined}
+          value=""
+          onValueChange={() => {}}
+          onPause={() => {}}
+          onResume={() => {}}
+          t={t}
+        />,
+      );
+      expect(tagOf(loading, TESTIDS.taskResume)).toContain('disabled=""');
+      expect(loading).toContain(t.pauseInfoLoading);
+      // Known but empty (the replay found nothing): Resume works without a budget.
+      const known = renderToString(
+        <TaskControlsView
+          state="paused"
+          pause={{}}
+          value=""
+          onValueChange={() => {}}
+          onPause={() => {}}
+          onResume={() => {}}
+          t={t}
+        />,
+      );
+      expect(tagOf(known, TESTIDS.taskResume)).not.toContain('disabled=""');
+      expect(known).not.toContain(t.pauseInfoLoading);
+    });
+
+    it('uses the elapsed time since the task was created for a duration pause (P2.18, L83)', () => {
+      const pause = { metric: 'duration' as const, current: 620, limit: 600 };
+      const createdAt = 1_000_000;
+      // Paused at 620 s, now 900 s after creation: the pre-fill and the check use 900.
+      const now = createdAt + 900_500;
+      expect(effectiveCurrent(pause, createdAt, now)).toBe(900);
+      expect(budgetPrefill(pause, createdAt, now)).toBe(1500);
+      expect(canResume(pause, 899, createdAt, now)).toBe(false);
+      expect(canResume(pause, 901, createdAt, now)).toBe(true);
+      // Never below what the core reported, and other metrics are untouched.
+      expect(effectiveCurrent(pause, createdAt, createdAt + 10_000)).toBe(620);
+      expect(effectiveCurrent(budgetPause, createdAt, now)).toBe(5.88);
+      expect(budgetPrefill(budgetPause, createdAt, now)).toBe(11);
     });
 
     it('has every string in Vietnamese too', () => {

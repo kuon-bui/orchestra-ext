@@ -5,6 +5,7 @@ import { PROTOCOL_VERSION } from '@orchestra/protocol';
 
 describe('workspace wiring', () => {
   it('resolves every internal package from source', () => {
-    expect([CORE_VERSION, MOCK_AGENT_NAME, PROTOCOL_VERSION]).toEqual(['0.0.0', 'orchestra-mock-agent', 1]);
+    expect([MOCK_AGENT_NAME, PROTOCOL_VERSION]).toEqual(['orchestra-mock-agent', 1]);
+    expect(CORE_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
   });
 });

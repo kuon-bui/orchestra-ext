@@ -536,19 +536,92 @@ describe('NotificationController: dedupe and lifecycle', () => {
     ]);
   });
 
-  it('a throwing UI call never escapes the event listener', async () => {
+  it('a throwing UI call never escapes the event listener, and later events are still handled', async () => {
     const t = setup();
+    const original = t.vsc.window.showWarningMessage;
     t.vsc.window.showWarningMessage = () => {
       throw new Error('ui exploded');
     };
-    expect(() => t.emit(permissionRequested('p1', { command: 'ls' }))).not.toThrow();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      expect(() => t.emit(permissionRequested('p1', { command: 'ls' }))).not.toThrow();
+      await flush();
+      await new Promise((r) => setTimeout(r, 10));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+
+    t.vsc.window.showWarningMessage = original;
+    t.emit(permissionRequested('p2', { command: 'pwd' }));
     await flush();
+    expect(t.shown.map((s) => s.message)).toEqual(['Orchestra: Bash wants to run `pwd`']);
   });
 
   it('dispose unsubscribes from core events', () => {
     const t = setup();
     t.controller.dispose();
     expect(t.isUnsubscribed()).toBe(true);
+  });
+});
+
+describe('NotificationController: replays and agent text (P2.18)', () => {
+  it('a replay of old events produces no toasts', async () => {
+    const t = setup();
+    const before = Date.now() - 60_000;
+    // Events from before the controller started (a replay from seq 0, or a board asking for history).
+    t.emit({ ...permissionRequested('old-p'), ts: before });
+    t.emit({ ...taskState('t1', 'planning', 'awaiting_plan_approval'), ts: before });
+    t.emit({ ...subtaskState('t1', 's1', 'in_progress', 'failed'), ts: before });
+    await flush();
+    expect(t.shown).toEqual([]);
+  });
+
+  it('drops an event whose seq it has already seen (a live event delivered again)', async () => {
+    const t = setup();
+    const failed = subtaskState('t1', 's1', 'in_progress', 'failed');
+    t.emit(failed);
+    await flush();
+    // The same failure replayed after the subtask was retried and failed again under a new seq would notify;
+    // a replay of the old seq must not.
+    t.emit(subtaskState('t1', 's1', 'failed', 'in_progress'));
+    t.emit(failed);
+    await flush();
+    expect(t.shown.map((s) => s.message)).toEqual(['Orchestra: subtask s1 failed']);
+  });
+
+  it('describes a permission by rawInput.command or locations[0].path, as the board and the core do', async () => {
+    const t = setup();
+    t.emit(permissionRequested('p1', { rawInput: { command: 'npm test' } }));
+    t.emit(permissionRequested('p2', { locations: [{ path: 'C:/repo/src/a.ts' }] }, 'Edit'));
+    t.emit(permissionRequested('p3', { title: 'whatever' }, 'Fetch'));
+    await flush();
+    expect(t.shown.map((s) => s.message)).toEqual([
+      'Orchestra: Bash wants to run `npm test`',
+      'Orchestra: Edit wants to run `C:/repo/src/a.ts`',
+      'Orchestra: Fetch wants to run `Fetch`',
+    ]);
+  });
+
+  it('neutralises markdown links and caps every agent-controlled string at 200 characters', async () => {
+    const t = setup({ detail: { title: 'Fix [click](https://evil.example)' } });
+    t.emit(permissionRequested('p1', { command: `curl [x](https://evil.example) ${'a'.repeat(300)}` }, '[Bash](x)'));
+    t.emit(taskState('t1', 'planning', 'awaiting_plan_approval'));
+    t.emit(subtaskState('t1', '[s1](https://evil.example)', 'in_progress', 'failed'));
+    await flush();
+    const messages = t.shown.map((s) => s.message);
+    for (const m of messages) {
+      expect(m).not.toMatch(/\[[^\]]*\]\(/);
+      expect(m).not.toContain('[');
+    }
+    expect(messages[0]).toMatch(/^Orchestra: \(Bash\)\(x\) wants to run `curl \(x\)\(https:\/\/evil\.example\) a+…`$/);
+    const command = messages[0]!.slice(messages[0]!.indexOf('`') + 1, -1);
+    expect(command.length).toBe(200);
+    expect(messages).toContain('Orchestra: the plan for "Fix (click)(https://evil.example)" is ready');
+    expect(messages).toContain('Orchestra: subtask (s1)(https://evil.example) failed');
+    expect(messages).toHaveLength(3);
   });
 });
 

@@ -88,7 +88,7 @@ describe('StatusBarController', () => {
       vscode: vsc as unknown as typeof vscode,
     });
 
-    const item = controller.getItem() as unknown as { text: string; command: string; tooltip: string };
+    const item = controller.getItem() as unknown as { text: string; command: unknown; tooltip: string };
 
     controller.setState('starting');
     expect(item.text).toContain('Starting');
@@ -99,9 +99,40 @@ describe('StatusBarController', () => {
 
     controller.setState('error', 'Executable not found');
     expect(item.text).toContain('$(error)');
-    expect(item.command).toBe('workbench.action.openSettings');
+    expect(item.command).toMatchObject({ command: 'workbench.action.openSettings' });
     expect(item.tooltip).toContain('Executable not found');
 
+    controller.dispose();
+  });
+});
+
+describe('StatusBarController (P2.18)', () => {
+  const make = () => {
+    const vsc = createMockVscode();
+    const controller = new StatusBarController({
+      coreManager: { onEvent: () => () => {} } as unknown as CoreManager,
+      vscode: vsc as unknown as typeof vscode,
+    });
+    return { controller, item: controller.getItem() as unknown as { text: string; command: unknown; tooltip: string } };
+  };
+
+  it('on error, opens the settings filtered to orchestra.corePath and shows the error in the tooltip', () => {
+    const { controller, item } = make();
+    controller.setState('error', 'EACCES: permission denied, spawn C:/core.exe');
+    expect(item.command).toEqual({
+      command: 'workbench.action.openSettings',
+      title: 'Open Orchestra settings',
+      arguments: ['orchestra.corePath'],
+    });
+    expect(item.tooltip).toContain('EACCES: permission denied, spawn C:/core.exe');
+    controller.dispose();
+  });
+
+  it('has a reconnecting state', () => {
+    const { controller, item } = make();
+    controller.setState('reconnecting', 'attempt 2');
+    expect(item.text).toBe('$(sync~spin) Orchestra: Reconnecting...');
+    expect(item.tooltip).toContain('attempt 2');
     controller.dispose();
   });
 });

@@ -283,3 +283,150 @@ describe('CoreManager', () => {
     expect((res as { error: string }).error).toContain('/path/1');
   });
 });
+
+const LOCK: CoreLockData = { port: 12345, token: 'tok-abc', pid: 9999, coreVersion: '0.1.0', protocolVersion: 1, startedAt: 1 };
+
+/** A wsFactory that hands out a fresh auto-opening socket per connection, and keeps them all. */
+function socketsFactory() {
+  const sockets: MockWebSocket[] = [];
+  const factory = (() => {
+    const ws = new MockWebSocket();
+    sockets.push(ws);
+    return autoOpeningFactory(ws)('');
+  }) as unknown as (url: string) => never;
+  return { sockets, factory };
+}
+
+describe('CoreManager: first use and lost connections (P2.18)', () => {
+  it('shares one ensureConnected between concurrent callers (one spawn)', async () => {
+    let spawns = 0;
+    let lock: CoreLockData | undefined;
+    const { factory } = socketsFactory();
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      pollIntervalMs: 5,
+      wsFactory: factory,
+      corePath: () => ({ ok: true, path: '/bin/core.exe' }),
+      spawnCore: () => {
+        spawns++;
+        setTimeout(() => (lock = LOCK), 20);
+      },
+      readLock: () => lock,
+    });
+
+    const [a, b] = await Promise.all([manager.ensureConnected(), manager.ensureConnected()]);
+    expect(a).toBe('spawned');
+    expect(b).toBe('spawned');
+    expect(spawns).toBe(1);
+    expect(await manager.ensureConnected()).toBe('connected');
+    manager.dispose();
+  });
+
+  it('reports the spawn error itself instead of waiting for the lock timeout', async () => {
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      pollIntervalMs: 5,
+      lockTimeoutMs: 5_000,
+      corePath: () => ({ ok: true, path: 'C:/core.exe' }),
+      spawnCore: () => {
+        const child = new EventEmitter();
+        setTimeout(() => child.emit('error', new Error('EACCES: permission denied, spawn C:/core.exe')), 10);
+        return child;
+      },
+      readLock: () => undefined,
+    });
+    const started = Date.now();
+    const res = await manager.ensureConnected();
+    expect(res).toEqual({ error: 'Could not start the Orchestra core: EACCES: permission denied, spawn C:/core.exe' });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('reports a spawn that throws synchronously', async () => {
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      corePath: () => ({ ok: true, path: 'C:/core.exe' }),
+      spawnCore: () => {
+        throw new Error('ENOENT');
+      },
+      readLock: () => undefined,
+    });
+    expect(await manager.ensureConnected()).toEqual({ error: 'Could not start the Orchestra core: ENOENT' });
+  });
+
+  it('a closed socket reports the loss, reconnects by spawning again, and reports connected', async () => {
+    let lock: CoreLockData | undefined = LOCK;
+    let spawns = 0;
+    const { sockets, factory } = socketsFactory();
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      pollIntervalMs: 5,
+      reconnectDelaysMs: [10, 10, 10],
+      wsFactory: factory,
+      corePath: () => ({ ok: true, path: '/bin/core.exe' }),
+      spawnCore: () => {
+        spawns++;
+        setTimeout(() => (lock = LOCK), 10);
+      },
+      readLock: () => lock,
+    });
+    const states: string[] = [];
+    manager.onConnectionChange((s) => states.push(s.state));
+
+    expect(await manager.ensureConnected()).toBe('connected');
+    expect(states).toEqual(['connected']);
+
+    // The core dies: its lock goes away and the socket closes.
+    lock = undefined;
+    sockets[0]!.close();
+    expect(manager.isConnected()).toBe(false);
+    expect(states).toEqual(['connected', 'disconnected']);
+
+    await expect.poll(() => states.at(-1), { timeout: 2_000 }).toBe('connected');
+    expect(states).toContain('reconnecting');
+    expect(spawns).toBe(1);
+    expect(sockets).toHaveLength(2);
+    expect(manager.isConnected()).toBe(true);
+    manager.dispose();
+  });
+
+  it('gives up after the last backoff step and reports the failure', async () => {
+    const { sockets, factory } = socketsFactory();
+    let lock: CoreLockData | undefined = LOCK;
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      pollIntervalMs: 5,
+      lockTimeoutMs: 20,
+      reconnectDelaysMs: [5, 5],
+      wsFactory: factory,
+      corePath: () => ({ ok: false, reason: 'not_found', tried: ['/gone/core.exe'] }),
+      readLock: () => lock,
+    });
+    const states: Array<{ state: string; error?: string }> = [];
+    manager.onConnectionChange((s) => states.push(s));
+    await manager.ensureConnected();
+    lock = undefined;
+    sockets[0]!.close();
+
+    await expect.poll(() => states.at(-1)?.state, { timeout: 2_000 }).toBe('failed');
+    expect(states.filter((s) => s.state === 'reconnecting')).toHaveLength(2);
+    expect(states.at(-1)?.error).toContain('/gone/core.exe');
+    manager.dispose();
+  });
+
+  it('does not reconnect after dispose', async () => {
+    const { sockets, factory } = socketsFactory();
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      reconnectDelaysMs: [5],
+      wsFactory: factory,
+      readLock: () => LOCK,
+    });
+    const states: string[] = [];
+    manager.onConnectionChange((s) => states.push(s.state));
+    await manager.ensureConnected();
+    manager.dispose();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(states).toEqual(['connected']);
+    expect(sockets).toHaveLength(1);
+  });
+});

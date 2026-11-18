@@ -11,6 +11,7 @@ export class WebUiRpcClient {
     { resolve: (val: unknown) => void; reject: (err: unknown) => void }
   >();
   private readonly eventListeners = new Set<(event: CoreEvent) => void>();
+  private readonly connectionListeners = new Set<(connected: boolean) => void>();
 
   constructor(bridge: HostBridge) {
     this.bridge = bridge;
@@ -30,6 +31,19 @@ export class WebUiRpcClient {
         for (const listener of this.eventListeners) {
           try {
             listener(msg.params as CoreEvent);
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
+      // The host tells whether the core is reachable (VS Code: CoreManager connection changes).
+      if (msg.method === 'connection' && msg.params && typeof msg.params === 'object') {
+        const connected = (msg.params as { connected?: unknown }).connected === true;
+        for (const listener of this.connectionListeners) {
+          try {
+            listener(connected);
           } catch {
             // ignore
           }
@@ -78,5 +92,10 @@ export class WebUiRpcClient {
   onEvent(listener: (event: CoreEvent) => void): () => void {
     this.eventListeners.add(listener);
     return () => this.eventListeners.delete(listener);
+  }
+
+  onConnection(listener: (connected: boolean) => void): () => void {
+    this.connectionListeners.add(listener);
+    return () => this.connectionListeners.delete(listener);
   }
 }

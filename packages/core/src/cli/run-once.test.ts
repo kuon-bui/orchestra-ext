@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // Test-only relative import: e2e depends on core, so core cannot depend on it as a package.
 import { makeSampleRepo } from '../../../../e2e/helpers/make-sample-repo.ts';
 import type { SampleRepo } from '../../../../e2e/helpers/make-sample-repo.ts';
+import { CORE_VERSION } from '../index.ts';
 import { openStore } from '../store/index.ts';
 import { makeTempDir } from '../../test/helpers/mock-adapter.ts';
 import type { TempDir } from '../../test/helpers/mock-adapter.ts';
@@ -214,7 +215,7 @@ describe('router', () => {
   it('prints the version and rejects unknown commands', async () => {
     let cap = capture();
     expect(await runCli(['version'], cap.io)).toBe(0);
-    expect(JSON.parse(cap.stdout())).toEqual({ core: '0.0.0', protocol: 1 });
+    expect(JSON.parse(cap.stdout())).toEqual({ core: CORE_VERSION, protocol: 1 });
     cap = capture();
     expect(await runCli(['frobnicate'], cap.io)).toBe(2);
     expect(cap.stderr()).toContain('unknown command');

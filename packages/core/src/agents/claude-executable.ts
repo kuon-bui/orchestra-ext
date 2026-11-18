@@ -11,6 +11,7 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
+import type { ReadStream } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -20,7 +21,7 @@ import { createGunzip } from 'node:zlib';
 import { orchestraHome } from '../util/paths.ts';
 import { isSeaBinary } from '../util/sea.ts';
 import { which } from '../util/which.ts';
-import type { PreparedEnv } from './types.ts';
+import type { InstallStatus, PrepareContext, PreparedEnv } from './types.ts';
 
 /**
  * The Claude Code native binary that `claude-agent-acp` (through `@anthropic-ai/claude-agent-sdk`)
@@ -34,6 +35,16 @@ export type ClaudeSdkPackages = Record<string, ClaudeSdkPackage>;
 
 export const CLAUDE_DOWNLOAD_HINT =
   'Install Claude Code (`claude` on PATH), set CLAUDE_CODE_EXECUTABLE, or allow the one-time download of the Claude Code binary';
+
+/** Health detail while nothing is found and the download has not started (P2.18: probes never download). */
+export const CLAUDE_PENDING_DOWNLOAD = 'Claude Code will be downloaded on first use (~100 MB)';
+
+/**
+ * How to sign in when the binary is not a `claude` command on PATH (a VS Code extension copy, the cache or the
+ * download): there is no `claude` to run.
+ */
+export const CLAUDE_SIGN_IN_HINT =
+  'Sign in to Claude Code (for example with the Claude Code extension for VS Code), or set CLAUDE_CODE_EXECUTABLE to a signed-in Claude Code binary';
 
 const SDK = '@anthropic-ai/claude-agent-sdk';
 const REGISTRY = 'https://registry.npmjs.org/';
@@ -116,6 +127,9 @@ const isFile = (file: string): boolean => {
   }
 };
 
+/** A download of one target: running (with its last published percent) or failed. */
+export type DownloadState = { state: 'downloading'; percent: number } | { state: 'failed'; error: string };
+
 export type ClaudeResolveDeps = {
   /** Process env: PATH, PATHEXT and an already set CLAUDE_CODE_EXECUTABLE. */
   env: NodeJS.ProcessEnv;
@@ -127,15 +141,30 @@ export type ClaudeResolveDeps = {
   isSea: boolean;
   packages?: ClaudeSdkPackages;
   isMusl?: () => boolean;
-  download?: (pkg: ClaudeSdkPackage, target: string) => Promise<string>;
+  download?: (pkg: ClaudeSdkPackage, target: string, onStatus?: (status: InstallStatus) => void) => Promise<string>;
+  /** The download of `target` in this process, if one is running or failed. */
+  downloadStatus?: (target: string) => DownloadState | undefined;
   log?: (message: string) => void;
 };
 
+export type ClaudeSource = 'path' | 'vscode' | 'cache' | 'download';
+
 export type ClaudeExecutable = {
   path?: string;
-  source?: 'path' | 'vscode' | 'cache' | 'download';
-  /** Why the download (the last resort) failed. */
+  source?: ClaudeSource;
+  /** Nothing found, but the pinned package can be downloaded (inside the single executable only). */
+  pending?: { pkg: ClaudeSdkPackage; target: string };
+  /** Why nothing can be found or downloaded. */
   error?: string;
+};
+
+/** How a source is named in the log line (`env` is an explicit CLAUDE_CODE_EXECUTABLE). */
+const SOURCE_LABEL: Record<ClaudeSource | 'env', string> = {
+  env: 'env',
+  path: 'PATH',
+  vscode: 'vscode-ext',
+  cache: 'cache',
+  download: 'download',
 };
 
 const PLATFORM_SUFFIX = /-(win32|linux|darwin|alpine)-([a-z0-9]+)$/;
@@ -154,33 +183,41 @@ function vscodeVersion(folder: string, platform: NodeJS.Platform, arch: string):
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined;
 }
 
+/**
+ * Extension folders of the VS Code family that install the Claude Code extension: VS Code, and Antigravity (whose
+ * folder is `~/.antigravity-ide` on current installs and `~/.antigravity` on others). Missing ones are skipped.
+ */
+const EXTENSION_ROOTS = ['.vscode', '.antigravity-ide', '.antigravity'];
+
 function newestVscodeCopy(deps: ClaudeResolveDeps): string | undefined {
-  const dir = path.join(deps.homeDir, '.vscode', 'extensions');
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return undefined;
+  const found: Array<{ version: number[]; file: string }> = [];
+  for (const root of EXTENSION_ROOTS) {
+    const dir = path.join(deps.homeDir, root, 'extensions');
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const version = vscodeVersion(name, deps.platform, deps.arch);
+      const file = path.join(dir, name, 'resources', 'native-binary', binaryName(deps.platform));
+      if (version !== undefined && isFile(file)) found.push({ version, file });
+    }
   }
-  const found = names
-    .map((name) => ({
-      version: vscodeVersion(name, deps.platform, deps.arch),
-      file: path.join(dir, name, 'resources', 'native-binary', binaryName(deps.platform)),
-    }))
-    .filter((c): c is { version: number[]; file: string } => c.version !== undefined && isFile(c.file))
-    .sort((a, b) => {
-      for (let i = 0; i < 3; i++) {
-        const d = (b.version[i] ?? 0) - (a.version[i] ?? 0);
-        if (d !== 0) return d;
-      }
-      return 0;
-    });
+  found.sort((a, b) => {
+    for (let i = 0; i < 3; i++) {
+      const d = (b.version[i] ?? 0) - (a.version[i] ?? 0);
+      if (d !== 0) return d;
+    }
+    return 0;
+  });
   return found[0]?.file;
 }
 
 /**
- * 1. `claude` on PATH; 2. the newest `~/.vscode/extensions/anthropic.claude-code-*` copy; 3. the cached
- * download of the pinned package; 4. inside the single executable only, that download.
+ * 1. `claude` on PATH; 2. the newest Claude Code extension copy (VS Code, Antigravity); 3. the cached download of
+ * the pinned package. Never downloads: inside the single executable, `pending` names the download a launch makes.
  */
 export async function resolveClaudeExecutable(deps: ClaudeResolveDeps): Promise<ClaudeExecutable> {
   // Windows: only a real executable, never a `claude.cmd` shim (it cannot be spawned without a shell).
@@ -202,34 +239,74 @@ export async function resolveClaudeExecutable(deps: ClaudeResolveDeps): Promise<
   if (pkg === undefined || target === undefined) {
     return { error: `no pinned ${SDK}-${key} package to download for this platform` };
   }
-  try {
-    return { path: await deps.download(pkg, target), source: 'download' };
-  } catch (e) {
-    return { error: (e as Error).message };
-  }
+  return { pending: { pkg, target } };
+}
+
+const logChoice = (log: ((m: string) => void) | undefined, file: string, source: ClaudeSource | 'env'): void =>
+  log?.(`Claude Code executable: ${file} (source: ${SOURCE_LABEL[source]})`);
+
+/** The health detail of a download that is not done: pending, running (with its percent) or failed. */
+function downloadDetail(state: DownloadState | undefined): string {
+  if (state?.state === 'downloading') return `Downloading Claude Code… ${state.percent}%`;
+  if (state?.state === 'failed') return `Claude Code download failed: ${state.error}`;
+  return CLAUDE_PENDING_DOWNLOAD;
 }
 
 /**
- * Env for a `claude-agent-acp` launch. An explicit `CLAUDE_CODE_EXECUTABLE` (agent env or process env)
- * always wins. When nothing is found and no download was attempted, nothing is set and the adapter
- * falls back to the SDK's own optional package.
+ * Env for a `claude-agent-acp` launch. An explicit `CLAUDE_CODE_EXECUTABLE` (agent env or process env) always wins.
+ * When nothing is found and nothing can be downloaded (from source), nothing is set and the adapter falls back to
+ * the SDK's own optional package.
+ *
+ * When the single executable has to download the binary (controller ruling, P2.18):
+ * - `probe` (health: agents.list, the scheduler) never starts it: not ready, "will be downloaded on first use";
+ * - `check` (an explicit check of this agent) starts it in the background and answers at once with its progress;
+ * - `launch` (startSession for a run) starts or joins it and waits: that run starts late, no RPC waits.
+ * A problem that a launch would fix is `deferred`, so the agent stays selectable for runs.
  */
 export async function prepareClaudeEnv(
   agentEnv: Record<string, string>,
   deps: ClaudeResolveDeps,
+  ctx: PrepareContext = { mode: 'probe' },
 ): Promise<PreparedEnv> {
-  if (agentEnv['CLAUDE_CODE_EXECUTABLE'] || deps.env['CLAUDE_CODE_EXECUTABLE']) return {};
+  const log = ctx.log ?? deps.log;
+  const explicit = agentEnv['CLAUDE_CODE_EXECUTABLE'] || deps.env['CLAUDE_CODE_EXECUTABLE'];
+  if (explicit) {
+    logChoice(log, explicit, 'env');
+    return {};
+  }
   const found = await resolveClaudeExecutable(deps);
-  if (found.path !== undefined) return { env: { CLAUDE_CODE_EXECUTABLE: found.path } };
-  if (found.error !== undefined) {
+  if (found.path !== undefined && found.source !== undefined) {
+    logChoice(log, found.path, found.source);
     return {
-      problem: {
-        detail: `Claude Code binary not found, and its one-time download failed: ${found.error}`,
-        hint: CLAUDE_DOWNLOAD_HINT,
-      },
+      env: { CLAUDE_CODE_EXECUTABLE: found.path },
+      ...(found.source === 'path' ? {} : { hint: CLAUDE_SIGN_IN_HINT }),
     };
   }
-  return {};
+  if (found.error !== undefined) {
+    return { problem: { detail: `Claude Code binary not found: ${found.error}`, hint: CLAUDE_DOWNLOAD_HINT } };
+  }
+  if (found.pending === undefined || deps.download === undefined) return {};
+
+  const { pkg, target } = found.pending;
+  if (ctx.mode === 'launch') {
+    try {
+      const file = await deps.download(pkg, target, ctx.onInstallStatus);
+      logChoice(log, file, 'download');
+      return { env: { CLAUDE_CODE_EXECUTABLE: file }, hint: CLAUDE_SIGN_IN_HINT };
+    } catch (e) {
+      return {
+        problem: {
+          detail: `Claude Code binary not found, and its one-time download failed: ${(e as Error).message}`,
+          hint: CLAUDE_DOWNLOAD_HINT,
+        },
+      };
+    }
+  }
+  if (ctx.mode === 'check') {
+    // In the background: the check answers now, progress follows as agent.health_changed.
+    void deps.download(pkg, target, ctx.onInstallStatus).catch(() => {});
+  }
+  return { problem: { detail: downloadDetail(deps.downloadStatus?.(target)), hint: CLAUDE_DOWNLOAD_HINT, deferred: true } };
 }
 
 const stderrLog = (message: string): void => {
@@ -251,7 +328,8 @@ export function defaultClaudeDeps(log: (message: string) => void = stderrLog): C
     isSea: isSeaBinary(),
     packages: claudeSdkPackages(),
     isMusl: defaultIsMusl,
-    download: (pkg, target) => downloader.ensure(pkg, target, log),
+    download: (pkg, target, onStatus) => downloader.ensure(pkg, target, log, onStatus),
+    downloadStatus: (target) => downloader.status(target),
     log,
   };
 }
@@ -261,10 +339,35 @@ export function defaultClaudeDeps(log: (message: string) => void = stderrLog): C
 export type DownloaderOptions = {
   fetch?: typeof globalThis.fetch;
   log?: (message: string) => void;
+  /** Abort when no byte arrived for this long. Default 60 s. */
+  stallMs?: number;
 };
 
 const MB = 1024 * 1024;
 const mb = (bytes: number): string => (bytes / MB).toFixed(1);
+/** Progress is published at most once per this many percent. */
+const PROGRESS_STEP = 5;
+/** `.download-*` work folders older than this are left over from a crashed core and are removed. */
+const STALE_WORK_MS = 60 * 60 * 1000;
+
+/** Removes `.download-*` folders older than an hour (a core killed mid-download leaves them behind). */
+function sweepStaleDownloads(adapters: string, now: number): void {
+  let names: string[];
+  try {
+    names = readdirSync(adapters);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith('.download-')) continue;
+    const dir = path.join(adapters, name);
+    try {
+      if (now - statSync(dir).mtimeMs > STALE_WORK_MS) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // In use or already gone: left for a later sweep.
+    }
+  }
+}
 
 /**
  * Downloads a pinned `@anthropic-ai/claude-agent-sdk-<platform>` tarball once per target path,
@@ -274,20 +377,71 @@ const mb = (bytes: number): string => (bytes / MB).toFixed(1);
 export class ClaudeBinaryDownloader {
   private readonly fetchFn: typeof globalThis.fetch;
   private readonly log: (message: string) => void;
+  private readonly stallMs: number;
   private readonly inFlight = new Map<string, Promise<string>>();
+  private readonly states = new Map<string, DownloadState>();
+  private readonly listeners = new Map<string, Set<(status: InstallStatus) => void>>();
 
   constructor(options: DownloaderOptions = {}) {
     this.fetchFn = options.fetch ?? globalThis.fetch;
     this.log = options.log ?? stderrLog;
+    this.stallMs = options.stallMs ?? 60_000;
   }
 
-  ensure(pkg: ClaudeSdkPackage, target: string, log: (message: string) => void = this.log): Promise<string> {
+  /** The running or failed download of `target`; undefined when none ran or the last one succeeded. */
+  status(target: string): DownloadState | undefined {
+    return this.states.get(target);
+  }
+
+  ensure(
+    pkg: ClaudeSdkPackage,
+    target: string,
+    log: (message: string) => void = this.log,
+    onStatus?: (status: InstallStatus) => void,
+  ): Promise<string> {
     if (isFile(target)) return Promise.resolve(target);
+    if (onStatus) {
+      const set = this.listeners.get(target) ?? new Set();
+      set.add(onStatus);
+      this.listeners.set(target, set);
+    }
     const running = this.inFlight.get(target);
     if (running) return running;
-    const run = this.download(pkg, target, log).finally(() => this.inFlight.delete(target));
+    const run = this.download(pkg, target, log)
+      .then(
+        (file) => {
+          this.states.delete(target);
+          this.emit(target, { state: 'done' });
+          return file;
+        },
+        (e: unknown) => {
+          const error = (e as Error).message;
+          this.states.set(target, { state: 'failed', error });
+          this.emit(target, { state: 'failed', detail: `Claude Code download failed: ${error}`, hint: CLAUDE_DOWNLOAD_HINT });
+          throw e;
+        },
+      )
+      .finally(() => {
+        this.inFlight.delete(target);
+        this.listeners.delete(target);
+      });
     this.inFlight.set(target, run);
     return run;
+  }
+
+  private emit(target: string, status: InstallStatus): void {
+    for (const l of this.listeners.get(target) ?? []) {
+      try {
+        l(status);
+      } catch {
+        // A listener problem never breaks the download.
+      }
+    }
+  }
+
+  private progress(target: string, percent: number): void {
+    this.states.set(target, { state: 'downloading', percent });
+    this.emit(target, { state: 'progress', detail: `Downloading Claude Code… ${percent}%` });
   }
 
   private async download(
@@ -298,41 +452,68 @@ export class ClaudeBinaryDownloader {
     if (!pkg.integrity.startsWith('sha512-')) throw new Error(`unsupported integrity for ${pkg.tarballUrl}`);
     const adapters = path.dirname(path.dirname(target));
     mkdirSync(adapters, { recursive: true });
+    sweepStaleDownloads(adapters, Date.now());
     const work = mkdtempSync(path.join(adapters, '.download-'));
+    this.progress(target, 0);
+    // No byte for `stallMs` (from the request on): abort, rather than hang a run's start forever.
+    const controller = new AbortController();
+    let stalled = false;
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    const armStall = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        stalled = true;
+        controller.abort();
+      }, this.stallMs);
+    };
+    let tarStream: ReadStream | undefined;
     try {
       log(
-        `Claude Code binary not found (not on PATH, no VS Code extension copy, not cached): ` +
-          `downloading ${pkg.tarballUrl} once (100+ MB)`,
+        `Claude Code binary not found (not on PATH, no VS Code or Antigravity extension copy, not cached): ` +
+          `downloading ${pkg.tarballUrl} once (~100 MB)`,
       );
-      const res = await this.fetchFn(pkg.tarballUrl);
-      if (!res.ok || res.body === null)
-        throw new Error(`download of ${pkg.tarballUrl} failed: HTTP ${res.status}`);
+      armStall();
       const tgz = path.join(work, 'package.tgz');
       const hash = createHash('sha512');
-      const total = Number(res.headers.get('content-length')) || 0;
-      let received = 0;
-      let reported = 0;
-      const meter = new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
-          hash.update(chunk);
-          received += chunk.length;
-          const step = total > 0 ? Math.floor((received / total) * 10) : Math.floor(received / (16 * MB));
-          if (step > reported) {
-            reported = step;
-            log(
-              total > 0
-                ? `downloading Claude Code binary: ${step * 10}% (${mb(received)} of ${mb(total)} MB)`
-                : `downloading Claude Code binary: ${mb(received)} MB`,
-            );
-          }
-          callback(null, chunk);
-        },
-      });
-      await pipeline(
-        Readable.fromWeb(res.body as WebReadableStream<Uint8Array>),
-        meter,
-        createWriteStream(tgz),
-      );
+      try {
+        const res = await this.fetchFn(pkg.tarballUrl, { signal: controller.signal });
+        if (!res.ok || res.body === null)
+          throw new Error(`download of ${pkg.tarballUrl} failed: HTTP ${res.status}`);
+        const total = Number(res.headers.get('content-length')) || 0;
+        let received = 0;
+        let reported = 0;
+        const meter = new Transform({
+          transform: (chunk: Buffer, _encoding, callback) => {
+            armStall();
+            hash.update(chunk);
+            received += chunk.length;
+            // At most one report per 5 % (per 16 MB without a length).
+            const step = total > 0 ? Math.floor((received / total) * (100 / PROGRESS_STEP)) : Math.floor(received / (16 * MB));
+            if (step > reported) {
+              reported = step;
+              if (total > 0) {
+                const percent = Math.min(100, step * PROGRESS_STEP);
+                this.progress(target, percent);
+                log(`downloading Claude Code binary: ${percent}% (${mb(received)} of ${mb(total)} MB)`);
+              } else {
+                log(`downloading Claude Code binary: ${mb(received)} MB`);
+              }
+            }
+            callback(null, chunk);
+          },
+        });
+        await pipeline(
+          Readable.fromWeb(res.body as WebReadableStream<Uint8Array>),
+          meter,
+          createWriteStream(tgz),
+          { signal: controller.signal },
+        );
+      } catch (e) {
+        if (stalled) throw new Error(`Claude Code download stalled: no data for ${Math.round(this.stallMs / 1000)} s`);
+        throw e;
+      } finally {
+        if (stallTimer) clearTimeout(stallTimer);
+      }
       const actual = `sha512-${hash.digest('base64')}`;
       if (actual !== pkg.integrity) {
         throw new Error(`integrity mismatch for ${pkg.tarballUrl}: expected ${pkg.integrity}, got ${actual}`);
@@ -341,9 +522,8 @@ export class ClaudeBinaryDownloader {
       const name = path.basename(target);
       const extracted = path.join(work, name);
       const gunzip = createGunzip();
-      createReadStream(tgz)
-        .on('error', (e) => gunzip.destroy(e))
-        .pipe(gunzip);
+      tarStream = createReadStream(tgz);
+      tarStream.on('error', (e) => gunzip.destroy(e)).pipe(gunzip);
       if (!(await extractTarEntry(gunzip, name, extracted))) {
         throw new Error(`${name} not found in ${pkg.tarballUrl}`);
       }
@@ -358,6 +538,8 @@ export class ClaudeBinaryDownloader {
       log(`Claude Code binary ready: ${target}`);
       return target;
     } finally {
+      // The tarball may still be open (an early return of the tar reader): close it before removing the folder.
+      tarStream?.destroy();
       rmSync(work, { recursive: true, force: true, maxRetries: 3 });
     }
   }

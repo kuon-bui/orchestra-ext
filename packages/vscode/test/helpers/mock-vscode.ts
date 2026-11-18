@@ -95,7 +95,9 @@ export function createMockVscode() {
   const executedCommands: { command: string; args: unknown[] }[] = [];
   const registeredCommands = new Map<string, (...args: unknown[]) => unknown>();
   const messages: { level: 'info' | 'warn' | 'error'; message: string; items: string[] }[] = [];
+  // User (global) settings, and workspace settings that override them for `get` (as in VS Code).
   const settings = new Map<string, unknown>();
+  const workspaceSettings = new Map<string, unknown>();
 
   return {
     Uri: MockUri,
@@ -137,7 +139,7 @@ export function createMockVscode() {
         void _args;
         let text = '';
         let tooltip = '';
-        let command = '';
+        let command: unknown = '';
         let visible = false;
 
         return {
@@ -156,7 +158,7 @@ export function createMockVscode() {
           get command() {
             return command;
           },
-          set command(val: string) {
+          set command(val: unknown) {
             command = val;
           },
           show: () => {
@@ -182,11 +184,24 @@ export function createMockVscode() {
       getConfiguration: (section?: string) => ({
         get: <T>(key: string, defaultValue?: T): T | undefined => {
           const full = section ? `${section}.${key}` : key;
+          if (workspaceSettings.has(full)) return workspaceSettings.get(full) as T;
           return (settings.has(full) ? settings.get(full) : defaultValue) as T | undefined;
+        },
+        inspect: <T>(key: string) => {
+          const full = section ? `${section}.${key}` : key;
+          return {
+            key: full,
+            globalValue: settings.get(full) as T | undefined,
+            workspaceValue: workspaceSettings.get(full) as T | undefined,
+            workspaceFolderValue: undefined as T | undefined,
+          };
         },
       }),
       setSetting: (key: string, value: unknown) => {
         settings.set(key, value);
+      },
+      setWorkspaceSetting: (key: string, value: unknown) => {
+        workspaceSettings.set(key, value);
       },
       registerTextDocumentContentProvider: (scheme: string, provider: unknown) => {
         void scheme;

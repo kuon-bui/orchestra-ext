@@ -3,8 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { MOCK_AGENT_MAIN, scenarioPath } from '@orchestra/mock-agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CoreEvent } from '@orchestra/protocol';
+import type { NewEvent } from '../store/index.ts';
+import { recordingHooks } from '../../test/helpers/mock-adapter.ts';
 import { AgentRegistry, builtinAgents, resolveBundledBin } from './registry.ts';
 import type { AgentConfig } from './registry.ts';
+import type { InstallStatus, PrepareMode } from './types.ts';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -131,6 +135,7 @@ describe('builtin agents', () => {
         env: { FROM_CONFIG: '1' },
         prepareEnv: async (agentEnv) => {
           seen.push(agentEnv);
+          // (mode, log and the install callback come in the second argument)
           return { env: { CLAUDE_CODE_EXECUTABLE: '/resolved/claude' } };
         },
       }),
@@ -159,6 +164,84 @@ describe('builtin agents', () => {
       installed: false,
       detail: 'download failed: offline',
       hint: 'Install Claude Code',
+    });
+  });
+
+  describe('deferred install: the one-time Claude Code download (P2.18)', () => {
+    const deferredAgent = (modes: PrepareMode[], ctxOut?: { onStatus?: (s: InstallStatus) => void }) =>
+      mock({
+        id: 'claude',
+        command: 'orchestra-no-such-agent',
+        hint: 'Sign in',
+        prepareEnv: async (_env, ctx) => {
+          modes.push(ctx.mode);
+          if (ctxOut) ctxOut.onStatus = ctx.onInstallStatus;
+          return { problem: { detail: 'Claude Code will be downloaded on first use (~100 MB)', hint: 'get it', deferred: true } };
+        },
+      });
+    const fakePublisher = (events: NewEvent[]) => ({
+      transact: <T>(fn: (append: (e: NewEvent) => CoreEvent) => T): T =>
+        fn((e) => {
+          events.push(e);
+          return { ...e, seq: events.length } as CoreEvent;
+        }),
+    });
+
+    it('health probes (agents.list, ensureHealth) never ask for the download, yet the agent stays selectable', async () => {
+      const modes: PrepareMode[] = [];
+      const registry = new AgentRegistry([deferredAgent(modes)]);
+      await registry.ensureHealth();
+      const [info] = await registry.listAgents();
+      expect(modes).toEqual(['probe']);
+      expect(info?.health).toMatchObject({
+        ready: false,
+        installed: false,
+        detail: 'Claude Code will be downloaded on first use (~100 MB)',
+        hint: 'get it',
+        installOnLaunch: true,
+      });
+      // A run must be able to pick it: its launch is what downloads.
+      expect(registry.isHealthy('claude')).toBe(true);
+    });
+
+    it('an explicit check (agents.check) asks for it in check mode', async () => {
+      const modes: PrepareMode[] = [];
+      const registry = new AgentRegistry([deferredAgent(modes)]);
+      await registry.refreshHealth(['claude'], 'check');
+      expect(modes).toEqual(['check']);
+    });
+
+    it('startSession asks for it in launch mode', async () => {
+      const modes: PrepareMode[] = [];
+      const registry = new AgentRegistry([deferredAgent(modes)]);
+      const cwd = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'orchestra-launch-')));
+      dirs.push(cwd);
+      await expect(
+        registry.adapters().get('claude')!.startSession({ cwd, mode: 'read_only' }, recordingHooks()),
+      ).rejects.toThrow();
+      expect(modes).toEqual(['launch']);
+    });
+
+    it('publishes download progress as agent.health_changed, and probes again when it is done', async () => {
+      const modes: PrepareMode[] = [];
+      const ctx: { onStatus?: (s: InstallStatus) => void } = {};
+      const events: NewEvent[] = [];
+      const registry = new AgentRegistry([deferredAgent(modes, ctx)], { publisher: fakePublisher(events) });
+      await registry.refreshHealth(['claude'], 'check');
+      ctx.onStatus?.({ state: 'progress', detail: 'Downloading Claude Code… 5%' });
+      ctx.onStatus?.({ state: 'progress', detail: 'Downloading Claude Code… 10%' });
+      const details = events
+        .filter((e) => e.type === 'agent.health_changed')
+        .map((e) => (e.payload as { health: { detail?: string; installOnLaunch?: boolean } }).health);
+      expect(details.map((h) => h.detail)).toEqual(['Downloading Claude Code… 5%', 'Downloading Claude Code… 10%']);
+      expect(details.every((h) => h.installOnLaunch === true)).toBe(true);
+      expect(registry.cachedHealth('claude')?.detail).toBe('Downloading Claude Code… 10%');
+
+      ctx.onStatus?.({ state: 'done' });
+      await vi.waitFor(() => expect(modes).toEqual(['check', 'probe']));
+
+      ctx.onStatus?.({ state: 'failed', detail: 'Claude Code download failed: offline', hint: 'get it' });
+      expect(registry.cachedHealth('claude')).toMatchObject({ detail: 'Claude Code download failed: offline', installOnLaunch: true });
     });
   });
 

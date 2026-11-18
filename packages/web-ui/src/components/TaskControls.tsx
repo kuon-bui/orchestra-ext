@@ -50,11 +50,26 @@ export function pausedReasonText(pause: PauseInfo | undefined, t: TranslationDic
 }
 
 /**
+ * The spend to beat. For a duration budget the core counts seconds since the task was created, and that clock keeps
+ * running while the task is paused, so it is `max(current, floor((now - createdAt) / 1000))`; other metrics do not
+ * move while paused.
+ */
+export function effectiveCurrent(
+  pause: PauseInfo | undefined,
+  createdAt?: number,
+  now: number = Date.now(),
+): number {
+  const current = pause?.current ?? 0;
+  if (pause?.metric !== 'duration' || createdAt === undefined) return current;
+  return Math.max(current, Math.floor((now - createdAt) / 1000));
+}
+
+/**
  * The raised limit the budget input starts with: `ceil(current) + limit` (a $5.88 spend on a $5 budget gives $11),
  * so the task gets about one more budget's worth. Rounded to 6 decimals against float noise.
  */
-export function budgetPrefill(pause: PauseInfo | undefined): number {
-  const raised = Math.ceil(pause?.current ?? 0) + (pause?.limit ?? 0);
+export function budgetPrefill(pause: PauseInfo | undefined, createdAt?: number, now?: number): number {
+  const raised = Math.ceil(effectiveCurrent(pause, createdAt, now)) + (pause?.limit ?? 0);
   return Math.round(raised * 1_000_000) / 1_000_000;
 }
 
@@ -62,9 +77,9 @@ export function budgetPrefill(pause: PauseInfo | undefined): number {
  * Whether Resume may be sent. A budget pause needs a new limit above the current spend, or the core would pause the
  * task again at its next cost update; any other pause resumes as it is.
  */
-export function canResume(pause: PauseInfo | undefined, value: number): boolean {
+export function canResume(pause: PauseInfo | undefined, value: number, createdAt?: number, now?: number): boolean {
   if (!isBudgetPause(pause)) return true;
-  return Number.isFinite(value) && value > (pause.current ?? 0);
+  return Number.isFinite(value) && value > effectiveCurrent(pause, createdAt, now);
 }
 
 /** The `budget` of task.resume: the raised limit of the paused metric, nothing for a non-budget pause. */
@@ -88,6 +103,7 @@ const INPUT_LABEL: Record<BudgetMetric, 'budgetInputUsd' | 'budgetInputTokens' |
 export function TaskControlsView({
   state,
   pause,
+  createdAt,
   value,
   onValueChange,
   onPause,
@@ -96,6 +112,8 @@ export function TaskControlsView({
 }: {
   state: TaskState;
   pause?: PauseInfo;
+  /** The task's creation time, for a duration budget (its clock keeps running while paused). */
+  createdAt?: number;
   value: string;
   onValueChange: (value: string) => void;
   onPause: () => void;
@@ -106,18 +124,27 @@ export function TaskControlsView({
   const paused = state === 'paused';
   if (!pausable && !paused) return null;
   const budget = paused && isBudgetPause(pause);
-  const valid = canResume(pause, parseAmount(value));
+  // Paused, but why is not known yet (history is being replayed): a budget pause would need a budget, so wait.
+  const loading = paused && pause === undefined;
+  const now = Date.now();
+  const valid = !loading && canResume(pause, parseAmount(value), createdAt, now);
 
   return (
-    // Clicks here must not reach a task card's own click (select + navigate).
-    <div className="flex flex-wrap items-center gap-2 text-xs" onClick={(e) => e.stopPropagation()}>
+    // Clicks here must not reach a task card's own click (select + navigate). Every part has its own full-width
+    // row, so that nothing is pushed out of a narrow sidebar.
+    <div
+      data-testid={TESTIDS.taskControls}
+      className="flex flex-col gap-1.5 w-full min-w-0 text-xs"
+      onClick={(e) => e.stopPropagation()}
+    >
       {paused && (
-        <span data-testid={TESTIDS.taskPausedReason} className="text-amber-300">
+        <span data-testid={TESTIDS.taskPausedReason} className="text-amber-300 break-words">
           {pausedReasonText(pause, t)}
         </span>
       )}
+      {loading && <span className="text-neutral-400">{t.pauseInfoLoading}</span>}
       {budget && (
-        <label className="flex items-center gap-1.5 text-neutral-300">
+        <label className="flex flex-wrap items-center gap-1.5 w-full text-neutral-300">
           <span>{t[INPUT_LABEL[pause.metric]]}</span>
           <input
             type="number"
@@ -133,20 +160,22 @@ export function TaskControlsView({
       {budget && !valid && (
         <span className="text-rose-300">
           {fill(t.budgetInputHint, {
-            current: formatBudgetAmount(pause.metric, pause.current ?? 0, t),
+            current: formatBudgetAmount(pause.metric, effectiveCurrent(pause, createdAt, now), t),
           })}
         </span>
       )}
-      {pausable && (
-        <Button size="sm" variant="outline" data-testid={TESTIDS.taskPause} onClick={onPause}>
-          {t.pauseTask}
-        </Button>
-      )}
-      {paused && (
-        <Button size="sm" variant="primary" data-testid={TESTIDS.taskResume} disabled={!valid} onClick={onResume}>
-          {t.resumeTask}
-        </Button>
-      )}
+      <div data-testid={TESTIDS.taskControlsActions} className="flex flex-wrap items-center gap-2 w-full">
+        {pausable && (
+          <Button size="sm" variant="outline" data-testid={TESTIDS.taskPause} onClick={onPause}>
+            {t.pauseTask}
+          </Button>
+        )}
+        {paused && (
+          <Button size="sm" variant="primary" data-testid={TESTIDS.taskResume} disabled={!valid} onClick={onResume}>
+            {t.resumeTask}
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
@@ -159,6 +188,7 @@ export function TaskControls({
   taskId,
   state,
   pause,
+  createdAt,
   onPause,
   onResume,
   t,
@@ -166,11 +196,12 @@ export function TaskControls({
   taskId: string;
   state: TaskState;
   pause?: PauseInfo;
+  createdAt?: number;
   onPause: (taskId: string) => void;
   onResume: (taskId: string, budget?: TaskBudget) => void;
   t: TranslationDict;
 }): React.ReactElement | null {
-  const prefill = String(budgetPrefill(pause));
+  const prefill = String(budgetPrefill(pause, createdAt));
   const pauseKey = `${pause?.metric ?? ''}|${pause?.current ?? ''}|${pause?.limit ?? ''}`;
   const [value, setValue] = useState(prefill);
   const [shownPause, setShownPause] = useState(pauseKey);
@@ -184,6 +215,7 @@ export function TaskControls({
     <TaskControlsView
       state={state}
       pause={pause}
+      createdAt={createdAt}
       value={value}
       onValueChange={setValue}
       onPause={() => onPause(taskId)}

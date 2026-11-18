@@ -64,19 +64,20 @@ export function ResultReviewScreen({
 
   return (
     <div className="space-y-6 text-sm">
-      <div className="flex items-center justify-between pb-3 border-b border-neutral-800">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-neutral-800">
+        <div className="min-w-0">
           <h2 className="text-lg font-semibold text-neutral-100">{t.resultTitle}</h2>
           <p className="text-xs text-neutral-400">
             {task.title} (<span className="font-mono">{task.integrationBranch}</span>)
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           {onPauseTask && onResumeTask && (
             <TaskControls
               taskId={task.id}
               state={task.state}
               pause={pause}
+              createdAt={task.createdAt}
               onPause={onPauseTask}
               onResume={onResumeTask}
               t={t}

@@ -6,11 +6,36 @@ import type {
   SessionOptions,
 } from '@orchestra/protocol';
 
+/**
+ * Why the env is prepared: a health `probe` (agents.list, the scheduler) must never install anything; an explicit
+ * `check` (agents.check, the Agents screen button, `orchestra.checkAgents`) may start an install in the background;
+ * a `launch` (startSession for a run) installs what is missing and waits for it.
+ */
+export type PrepareMode = 'probe' | 'check' | 'launch';
+
+/** A background install (the one-time Claude Code download), as it goes. */
+export type InstallStatus =
+  | { state: 'progress'; detail: string }
+  | { state: 'failed'; detail: string; hint?: string }
+  | { state: 'done' };
+
+export type PrepareContext = {
+  mode: PrepareMode;
+  log?: (message: string) => void;
+  /** Progress, failure and end of an install this preparation started or joined. */
+  onInstallStatus?: (status: InstallStatus) => void;
+};
+
 /** Env computed right before an agent launch (see `AgentConfig.prepareEnv`). */
 export type PreparedEnv = {
   env?: Record<string, string>;
-  /** The agent cannot work: the health check reports it instead of launching the agent. */
-  problem?: { detail: string; hint: string };
+  /**
+   * The agent cannot work: the health check reports it instead of launching the agent. `deferred`: not now, but a
+   * launch installs what is missing (health says `installOnLaunch`, and the agent stays selectable).
+   */
+  problem?: { detail: string; hint: string; deferred?: boolean };
+  /** Replaces the agent's own hint for this launch (e.g. how to sign in when there is no `claude` command). */
+  hint?: string;
 };
 
 export interface AgentAdapter {

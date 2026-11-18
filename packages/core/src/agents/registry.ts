@@ -11,7 +11,7 @@ import { AcpAdapter } from './acp/acp-adapter.ts';
 import { defaultClaudeDeps, prepareClaudeEnv } from './claude-executable.ts';
 import { EMBEDDED_ADAPTERS } from './embedded-adapters.ts';
 import { providerOf, tierOf } from './model-catalog.ts';
-import type { AgentAdapter, PreparedEnv } from './types.ts';
+import type { AgentAdapter, InstallStatus, PrepareContext, PreparedEnv, PrepareMode } from './types.ts';
 
 export type AgentConfig = {
   id: string;
@@ -35,9 +35,10 @@ export type AgentConfig = {
   /**
    * Built-in launches only: extra env computed right before each launch (and health check) from the
    * configured `env`, such as `CLAUDE_CODE_EXECUTABLE` for claude-agent-acp. A `problem` makes the
-   * health check report the agent not ready without launching it.
+   * health check report the agent not ready without launching it. `ctx.mode` tells a health probe, an explicit
+   * check and a launch apart: only a launch may wait for an install, and a probe never starts one.
    */
-  prepareEnv?: (agentEnv: Record<string, string>, log?: (message: string) => void) => Promise<PreparedEnv>;
+  prepareEnv?: (agentEnv: Record<string, string>, ctx: PrepareContext) => Promise<PreparedEnv>;
 };
 
 /** Spec §5: the adapter probe is bounded so a hung agent cannot stall the workspace opening. */
@@ -87,7 +88,7 @@ export function builtinAgents(
       roles: ['planner', 'implementer', 'reviewer'],
       maxConcurrent: 2,
       hint: 'Sign in to Claude Code (run `claude` once and log in)',
-      prepareEnv: (agentEnv, log) => prepareClaudeEnv(agentEnv, defaultClaudeDeps(log)),
+      prepareEnv: (agentEnv, ctx) => prepareClaudeEnv(agentEnv, defaultClaudeDeps(ctx.log), ctx),
     },
     {
       id: 'codex',
@@ -239,9 +240,13 @@ export class AgentRegistry {
     if (!config || config.untrusted) return 'unhealthy';
     const health = this.cachedHealth(id);
     if (!health) return 'unknown';
-    return health.ready ? 'healthy' : 'unhealthy';
+    return health.ready || health.installOnLaunch === true ? 'healthy' : 'unhealthy';
   }
 
+  /**
+   * `installOnLaunch` (the one-time Claude Code download is still to come) counts as healthy: only a launch
+   * downloads, so a run must be able to pick the agent. That run waits for the download.
+   */
   isHealthy(id: string): boolean {
     return this.healthState(id) === 'healthy';
   }
@@ -252,9 +257,13 @@ export class AgentRegistry {
     await Promise.all(missing.map((id) => this.probe(id)));
   }
 
-  /** Probes the given agents (default: all) again and publishes `agent.health_changed` for any change. */
-  async refreshHealth(ids: string[] = this.ids()): Promise<void> {
-    await Promise.all(ids.filter((id) => this.configs.has(id)).map((id) => this.probe(id)));
+  /**
+   * Probes the given agents (default: all) again and publishes `agent.health_changed` for any change. `check` is an
+   * explicit check by the user (agents.check): it may start a missing install (the Claude Code download) in the
+   * background, which a plain probe never does.
+   */
+  async refreshHealth(ids: string[] = this.ids(), mode: Exclude<PrepareMode, 'launch'> = 'probe'): Promise<void> {
+    await Promise.all(ids.filter((id) => this.configs.has(id)).map((id) => this.probe(id, mode)));
   }
 
   /**
@@ -353,7 +362,7 @@ export class AgentRegistry {
    * show up when a session is opened (`authenticated` stays `'unknown'`). Does not touch the cache; use
    * `refreshHealth` for that.
    */
-  async healthCheck(id: string): Promise<HealthStatus> {
+  async healthCheck(id: string, mode: Exclude<PrepareMode, 'launch'> = 'probe'): Promise<HealthStatus> {
     const config = this.configs.get(id);
     if (!config) {
       return {
@@ -377,8 +386,8 @@ export class AgentRegistry {
     if (this.probeOverride) return this.probeOverride(config);
     // A dedicated adapter so the short startup bound does not apply to real sessions.
     const probe = this.adapterFor(config, this.healthTimeoutMs) as AcpAdapter;
-    const status = await probe.healthCheck();
-    if (!status.ready && status.installed && config.hint) return { ...status, hint: config.hint };
+    const status = await probe.healthCheck(mode);
+    if (!status.ready && status.installed && config.hint) return { ...status, hint: status.hint ?? config.hint };
     return status;
   }
 
@@ -392,12 +401,15 @@ export class AgentRegistry {
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
   }
 
-  /** One probe per agent at a time; the result is cached only if the agent's config did not change meanwhile. */
-  private probe(id: string): Promise<HealthStatus> {
+  /**
+   * One probe per agent at a time; the result is cached only if the agent's config did not change meanwhile. An
+   * explicit check does not share a plain probe already running (that one would not start an install).
+   */
+  private probe(id: string, mode: Exclude<PrepareMode, 'launch'> = 'probe'): Promise<HealthStatus> {
     const running = this.probing.get(id);
-    if (running) return running;
+    if (running && mode === 'probe') return running;
     const generation = this.generations.get(id) ?? 0;
-    const run = this.healthCheck(id)
+    const run = this.healthCheck(id, mode)
       .then((health) => {
         if ((this.generations.get(id) ?? 0) === generation && this.configs.has(id)) this.store(id, health);
         return health;
@@ -424,13 +436,45 @@ export class AgentRegistry {
     });
   }
 
+  /**
+   * A background install of the agent (the Claude Code download) as it goes: progress and failure are published as
+   * `agent.health_changed` (still selectable: a launch retries), and once done the agent is probed for real.
+   */
+  private onInstallStatus(id: string, status: InstallStatus): void {
+    const config = this.configs.get(id);
+    if (!config) return;
+    if (status.state === 'done') {
+      void this.refreshHealth([id]).catch((error: unknown) =>
+        this.logger?.warn('agent registry: health refresh after install failed', {
+          agentId: id,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return;
+    }
+    const hint = status.state === 'failed' ? (status.hint ?? config.hint) : config.hint;
+    this.store(
+      id,
+      {
+        ready: false,
+        installed: false,
+        authenticated: 'unknown',
+        detail: status.detail,
+        ...(hint ? { hint } : {}),
+        installOnLaunch: true,
+      },
+      true,
+    );
+  }
+
   private adapterFor(config: AgentConfig, startupTimeoutMs?: number): AcpAdapter | undefined {
     if (config.transport !== 'acp') return undefined;
     const prepare = config.prepareEnv;
     const info = this.logger?.info?.bind(this.logger);
     const log = info ? (message: string) => info(message, { agentId: config.id }) : undefined;
+    const onInstallStatus = (status: InstallStatus) => this.onInstallStatus(config.id, status);
     return new AcpAdapter({
-      prepareEnv: prepare ? () => prepare(config.env ?? {}, log) : undefined,
+      prepareEnv: prepare ? (mode) => prepare(config.env ?? {}, { mode, log, onInstallStatus }) : undefined,
       id: config.id,
       command: config.command,
       args: config.args,

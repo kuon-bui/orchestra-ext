@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { ErrorCodes, OrchestraError, PROTOCOL_VERSION } from '@orchestra/protocol';
 import type { CoreEvent, RpcMethodName, RpcParams, RpcResult } from '@orchestra/protocol';
+import { CORE_VERSION } from '../index.ts';
 import { isSeaBinary } from '../util/sea.ts';
 import { readCoreLock } from './lock.ts';
 
@@ -192,7 +193,9 @@ export async function connectOrSpawn(
   options: ConnectOrSpawnOptions = {},
 ): Promise<RpcClient> {
   const clientName = options.clientName ?? 'cli';
-  const clientVersion = options.clientVersion ?? '0.1.0';
+  const clientVersion = options.clientVersion ?? CORE_VERSION;
+  // The CLI and the MCP server connect through here: their actions are recorded as made from the CLI.
+  const clientKind = options.clientKind ?? 'cli';
   const timeoutMs = options.timeoutMs ?? 10_000;
   const spawnAllowed = options.spawnAllowed ?? true;
 
@@ -209,14 +212,7 @@ export async function connectOrSpawn(
   }
   if (lock && lock.port > 0) {
     try {
-      return await tryConnect(
-        lock.port,
-        lock.token,
-        repoPath,
-        clientName,
-        clientVersion,
-        options.clientKind,
-      );
+      return await tryConnect(lock.port, lock.token, repoPath, clientName, clientVersion, clientKind);
     } catch {
       // Lock exists but not reachable; maybe stale or restarting
     }
@@ -252,7 +248,7 @@ export async function connectOrSpawn(
           repoPath,
           clientName,
           clientVersion,
-          options.clientKind,
+          clientKind,
         );
       } catch {
         // Continue polling until fully up

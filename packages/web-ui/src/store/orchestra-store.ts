@@ -52,17 +52,81 @@ function pauseInfoOf(payload: Record<string, unknown>, previous: PauseInfo | und
   return { ...(reason ? { reason } : {}), ...inherited, ...own, ...(metric ? { metric } : {}) };
 }
 
+/** The command and path of a permission request, read as the core reads them (permission-broker.ts). */
+function permissionTarget(payload: Record<string, unknown>): { command?: string; path?: string } {
+  const asRecord = (v: unknown): Record<string, unknown> =>
+    typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {};
+  const text = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 ? v : undefined);
+  const detail = asRecord(payload['detail']);
+  const raw = asRecord(detail['rawInput']);
+  const locations = Array.isArray(detail['locations']) ? detail['locations'] : [];
+  return {
+    command: text(detail['command']) ?? text(raw['command']) ?? text(payload['command']),
+    path: text(detail['path']) ?? text(asRecord(locations[0])['path']) ?? text(payload['path']),
+  };
+}
+
 export type OrchestraStoreOptions = {
   client: WebUiRpcClient;
   bridge: HostBridge;
+  /** Wait before retrying a failed pause-info replay. Default 500 ms. */
+  pauseReplayRetryMs?: number;
 };
 
 export type OrchestraStoreInstance = ReturnType<typeof createOrchestraStore>;
 
+/** Attempts at the pause-info replay (`events.subscribe {sinceSeq: 0}`) before giving up. */
+const PAUSE_REPLAY_ATTEMPTS = 3;
+
 export function createOrchestraStore(options: OrchestraStoreOptions) {
   const { client, bridge } = options;
-  /** Set once the store asked the core to replay events because a paused task had no pause info. */
+  const retryMs = options.pauseReplayRetryMs ?? 500;
+  /** Set once the core replayed the events a paused task with no pause info needs; never asked again. */
   let pauseReplayRequested = false;
+  /** A pause-info replay is in flight (or waiting to retry). */
+  let pauseReplayRunning = false;
+  /**
+   * Seq of the first event this board applied. Older events can only come from a replay of history: they may fill in
+   * pause info but never show a notice or a modal again, nor override what live events said.
+   */
+  let firstSeq: number | undefined;
+  /** Seqs already applied: a replay (or the same event delivered twice) changes nothing. */
+  const applied = new Set<number>();
+  /** Tasks whose state a live (not historical) event set. */
+  const liveTasks = new Set<string>();
+  /** Notices raised by the board itself (a failed action) use negative seqs, so they never meet an event's. */
+  let localNoticeSeq = 0;
+
+  /** Paused tasks still without pause info after the replay (or after giving up) resume without a budget. */
+  const settleUnknownPauses = () => {
+    store.setState((s) => {
+      const missing = s.tasks.filter((t) => t.state === 'paused' && !s.pauses[t.id]);
+      if (missing.length === 0) return {};
+      return { pauses: { ...s.pauses, ...Object.fromEntries(missing.map((t) => [t.id, {}])) } };
+    });
+  };
+
+  /** Asks the core for the events since 0; marked done only once that call succeeded, retried up to 3 times. */
+  const requestPauseReplay = (attempt: number): void => {
+    pauseReplayRunning = true;
+    client
+      .call('events.subscribe', { sinceSeq: 0 })
+      .then(() => {
+        // The core sends the missed events before this answer, so they have been applied by now.
+        pauseReplayRequested = true;
+        pauseReplayRunning = false;
+        settleUnknownPauses();
+      })
+      .catch(() => {
+        if (attempt + 1 >= PAUSE_REPLAY_ATTEMPTS) {
+          pauseReplayRunning = false;
+          pauseReplayRequested = true;
+          settleUnknownPauses();
+          return;
+        }
+        setTimeout(() => requestPauseReplay(attempt + 1), retryMs);
+      });
+  };
 
   const store = createStore<OrchestraState>((set, get) => ({
     connected: true,
@@ -85,21 +149,20 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     setLanguage: (lang) => set({ language: lang }),
     setTheme: (theme) => set({ theme }),
     navigate: (screen) => set({ currentScreen: screen }),
-    dismissNotice: (at) => set((s) => ({ notices: s.notices.filter((n) => n.at !== at) })),
+    dismissNotice: (seq) => set((s) => ({ notices: s.notices.filter((n) => n.seq !== seq) })),
+    pushNotice: (kind, text) =>
+      set((s) => ({ notices: [...s.notices, { kind, text, at: Date.now(), seq: --localNoticeSeq }] })),
 
     fetchTasks: async () => {
       set({ loading: true, error: null });
       try {
         const res = await client.call('task.list', { limit: 50 });
         set({ tasks: res.items, loading: false });
-        // A board opened after a task paused has seen no event yet, so it does not know why the task is paused
-        // (and a budget pause needs a raised budget to resume). Ask for the same replay a sequence gap triggers.
-        const { pauses, lastSeq } = get();
+        // A board opened after a task paused never saw that pause, so it does not know why the task is paused
+        // (and a budget pause needs a raised budget to resume). Ask the core to replay the history once.
+        const { pauses } = get();
         const unexplained = res.items.some((t) => t.state === 'paused' && !pauses[t.id]);
-        if (unexplained && lastSeq === 0 && !pauseReplayRequested) {
-          pauseReplayRequested = true;
-          void client.call('events.subscribe', { sinceSeq: 0 }).catch(() => {});
-        }
+        if (unexplained && !pauseReplayRequested && !pauseReplayRunning) requestPauseReplay(0);
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err), loading: false });
       }
@@ -292,18 +355,32 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
 
     handleEvent: async (event: CoreEvent) => {
       const state = get();
-
-      // Sequence gap check
-      if (event.seq > state.lastSeq + 1) {
-        // Gap detected: request catch-up and resync state
-        void client.call('events.subscribe', { sinceSeq: state.lastSeq }).catch(() => {});
-        void get().fetchTasks();
-        if (state.activeTaskId) {
-          void get().selectTask(state.activeTaskId);
+      // seq 0 is the host's own reveal request, not a core event: always handled, never counted.
+      const tracked = typeof event.seq === 'number' && event.seq > 0;
+      let history = false;
+      if (tracked) {
+        if (applied.has(event.seq)) return;
+        applied.add(event.seq);
+        if (state.lastSeq === 0) {
+          // The first event: the board starts from here. Its history is fetched (task.list), not replayed.
+          firstSeq = event.seq;
+        } else if (firstSeq !== undefined && event.seq < firstSeq) {
+          history = true;
+        } else if (event.seq > state.lastSeq + 1) {
+          // Gap detected: request catch-up and resync state
+          void client.call('events.subscribe', { sinceSeq: state.lastSeq }).catch(() => {});
+          void get().fetchTasks();
+          if (state.activeTaskId) {
+            void get().selectTask(state.activeTaskId);
+          }
         }
+        if (event.seq > state.lastSeq) set({ lastSeq: event.seq });
       }
 
-      set({ lastSeq: Math.max(state.lastSeq, event.seq) });
+      if (history) {
+        applyHistory(event);
+        return;
+      }
 
       switch (event.type) {
         case 'task.created': {
@@ -315,6 +392,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
           // The core puts the task id on the event itself; the payload is { from, to, reason, ... }.
           const payload = event.payload as { taskId?: string; to: TaskState };
           const taskId = event.taskId ?? payload.taskId;
+          if (taskId) liveTasks.add(taskId);
           // Replays come in seq order too, so the last event applied always leaves the current pause info.
           if (taskId) {
             set((s) => {
@@ -370,8 +448,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
             options: Array<{ optionId: string; name: string; kind: string; duration: string }>;
           };
           const requestId = String(payload.requestId ?? payload.id ?? '');
-          const command = payload.detail?.command ?? payload.command;
-          const path = payload.detail?.path ?? payload.path;
+          const { command, path } = permissionTarget(event.payload as Record<string, unknown>);
           set({
             pendingPermissionRequest: {
               requestId,
@@ -408,6 +485,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
                   kind: 'permission_rejected',
                   text: `Permission rejected by policy${reasonText}`,
                   at: event.ts,
+                  seq: event.seq,
                 },
               ],
             }));
@@ -419,7 +497,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
           const payload = event.payload as { message?: string } | undefined;
           const text = payload?.message ?? 'Budget warning';
           set((s) => ({
-            notices: [...s.notices, { kind: 'budget_warning', text, at: event.ts }],
+            notices: [...s.notices, { kind: 'budget_warning', text, at: event.ts, seq: event.seq }],
           }));
           break;
         }
@@ -436,7 +514,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
           }
           const text = payload?.message ?? 'Budget exceeded';
           set((s) => ({
-            notices: [...s.notices, { kind: 'budget_exceeded', text, at: event.ts }],
+            notices: [...s.notices, { kind: 'budget_exceeded', text, at: event.ts, seq: event.seq }],
           }));
           break;
         }
@@ -460,10 +538,52 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     },
   }));
 
+  /**
+   * An event older than the first one this board saw, replayed for pause info: only the pause info of tasks no live
+   * event has spoken about yet is taken from it. No notice, modal, reveal or task state comes from history.
+   */
+  function applyHistory(event: CoreEvent): void {
+    const taskId = event.taskId;
+    if (!taskId || liveTasks.has(taskId)) return;
+    const payload = (event.payload ?? {}) as Record<string, unknown>;
+    if (event.type === 'task.state_changed') {
+      store.setState((s) => {
+        const { [taskId]: previous, ...others } = s.pauses;
+        return {
+          pauses: payload['to'] === 'paused' ? { ...others, [taskId]: pauseInfoOf(payload, previous) } : others,
+        };
+      });
+    } else if (event.type === 'budget.exceeded') {
+      const numbers = budgetNumbers(payload);
+      if (numbers.metric) {
+        store.setState((s) => ({ pauses: { ...s.pauses, [taskId]: { ...s.pauses[taskId], ...numbers } } }));
+      }
+    }
+  }
+
   // Auto attach to event listener on client
   client.onEvent((event) => {
     void store.getState().handleEvent(event);
   });
 
+  // The host says whether the core is reachable. After a reconnect the board refetches what it shows.
+  client.onConnection((connected) => {
+    const wasConnected = store.getState().connected;
+    store.getState().setConnected(connected);
+    if (connected && !wasConnected) {
+      void store.getState().fetchTasks();
+      void store.getState().fetchAgents();
+      const active = store.getState().activeTaskId;
+      if (active) void store.getState().selectTask(active);
+    }
+  });
+
   return store;
+}
+
+/** Runs a board action and shows its failure as a notice, instead of leaving an unhandled rejection. */
+export function noticeOnFailure(store: OrchestraStoreInstance, action: Promise<unknown>): void {
+  action.catch((err: unknown) => {
+    store.getState().pushNotice('action_failed', err instanceof Error ? err.message : String(err));
+  });
 }

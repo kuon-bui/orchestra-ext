@@ -23,6 +23,20 @@ describe('release config and conventions', () => {
     expect(JSON.stringify(cfg.packages['.']['extra-files'])).toContain('packages/vscode/package.json');
   });
 
+  it('release-please bumps the core and extension version constants too (x-release-please-version, P2.18 D5)', () => {
+    const cfg = readJson('release-please-config.json');
+    const manifest = readJson('.release-please-manifest.json');
+    const extra = cfg.packages['.']['extra-files'] as Array<{ type: string; path: string }>;
+    for (const file of ['packages/core/src/index.ts', 'packages/vscode/src/core-manager.ts']) {
+      expect(extra).toContainEqual({ type: 'generic', path: file });
+      const line = readFileSync(path.join(rootDir, file), 'utf8')
+        .split(/\r?\n/)
+        .find((l) => l.includes('x-release-please-version'));
+      expect(line, file).toBeDefined();
+      expect(line).toContain(`'${manifest['.']}'`);
+    }
+  });
+
   it('conventions require Conventional Commits with the task code as scope and no unasked push', () => {
     const doc = readFileSync(path.join(rootDir, 'docs/conventions.md'), 'utf8');
     expect(doc).toMatch(/Conventional Commits/);

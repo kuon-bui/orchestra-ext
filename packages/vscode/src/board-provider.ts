@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import type * as vscode from 'vscode';
 import type { RpcMethodName, RpcParams, UiView } from '@orchestra/protocol';
-import { OrchestraError } from '@orchestra/protocol';
+import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { CoreManager } from './core-manager.ts';
 
 export type BoardViewProviderOptions = {
@@ -70,14 +70,23 @@ export class BoardViewProvider {
       });
     });
 
-    // Handle ui.reveal_requested: keep the user's focus where it is.
+    // Handle ui.reveal_requested: keep the user's focus where it is. A failing reveal must not escape.
     const unsubReveal = this.coreManager.onRevealRequested((payload) => {
-      void this.reveal(payload);
+      void this.reveal(payload).catch(() => {});
     });
+
+    // Tell the board whether the core is reachable: it shows a banner while not, and refetches on reconnect.
+    const postConnection = (connected: boolean) =>
+      void Promise.resolve(
+        webviewView.webview.postMessage({ jsonrpc: '2.0', method: 'connection', params: { connected } }),
+      ).catch(() => {});
+    if (!this.coreManager.isConnected()) postConnection(false);
+    const unsubConnection = this.coreManager.onConnectionChange((s) => postConnection(s.state === 'connected'));
 
     webviewView.onDidDispose?.(() => {
       unsubEvent();
       unsubReveal();
+      unsubConnection();
       if (this.view === webviewView) this.view = undefined;
     });
   }
@@ -212,6 +221,10 @@ export class BoardViewProvider {
     params: RpcParams<M>,
   ): Promise<void> {
     try {
+      // The board's first calls can arrive while activation is still starting the core: wait for it (the
+      // attempt is shared), and answer with its error when the core cannot be reached.
+      const connection = await this.coreManager.ensureConnected();
+      if (typeof connection === 'object') throw new OrchestraError(ErrorCodes.InvalidState, connection.error);
       const result = await this.coreManager.call(method, params);
       this.postToWebview({ jsonrpc: '2.0', id, result: result ?? null });
     } catch (err) {

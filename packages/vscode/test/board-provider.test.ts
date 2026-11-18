@@ -12,6 +12,9 @@ describe('BoardViewProvider', () => {
       call: async () => ({}),
       onEvent: () => () => {},
       onRevealRequested: () => () => {},
+      isConnected: () => true,
+      ensureConnected: async () => 'connected',
+      onConnectionChange: () => () => {},
     };
 
     const provider = new BoardViewProvider({
@@ -38,6 +41,9 @@ describe('BoardViewProvider', () => {
       call: async () => ({}),
       onEvent: () => () => {},
       onRevealRequested: () => () => {},
+      isConnected: () => true,
+      ensureConnected: async () => 'connected',
+      onConnectionChange: () => () => {},
     };
 
     const provider = new BoardViewProvider({
@@ -119,6 +125,9 @@ describe('BoardViewProvider', () => {
         return () => {};
       },
       onRevealRequested: () => () => {},
+      isConnected: () => true,
+      ensureConnected: async () => 'connected',
+      onConnectionChange: () => () => {},
     };
 
     const provider = new BoardViewProvider({
@@ -181,6 +190,9 @@ describe('BoardViewProvider', () => {
           revealCb = cb;
           return () => {};
         },
+        isConnected: () => true,
+        ensureConnected: async () => 'connected',
+        onConnectionChange: () => () => {},
       };
       const provider = new BoardViewProvider({
         extensionUri: MockUri.file('/ext') as unknown as vscode.Uri,
@@ -256,5 +268,158 @@ describe('BoardViewProvider', () => {
       const reveal = posted.find((m) => m.params?.type === 'ui.reveal_requested');
       expect(reveal?.params?.payload).toEqual({ taskId: 't7', view: 'diff' });
     });
+  });
+});
+
+describe('BoardViewProvider: connection (P2.18)', () => {
+  function makeView() {
+    const posted: Array<Record<string, unknown>> = [];
+    let listener: (msg: unknown) => Promise<void> | void = () => {};
+    const view = {
+      visible: true,
+      webview: {
+        asWebviewUri: (u: MockUri) => u,
+        cspSource: 'vscode-webview:',
+        onDidReceiveMessage: (fn: (msg: unknown) => Promise<void> | void) => {
+          listener = fn;
+        },
+        postMessage: (msg: Record<string, unknown>) => {
+          posted.push(msg);
+        },
+      },
+      show: () => {},
+    };
+    return { view, posted, send: (m: unknown) => listener(m) };
+  }
+
+  it('an RPC sent before the core is connected waits for the connection, then succeeds', async () => {
+    let connected = false;
+    let finishConnect: () => void = () => {};
+    const calls: string[] = [];
+    const coreManager = {
+      isConnected: () => connected,
+      ensureConnected: () =>
+        new Promise<string>((resolve) => {
+          finishConnect = () => {
+            connected = true;
+            resolve('spawned');
+          };
+        }),
+      call: async (method: string) => {
+        if (!connected) throw new Error('Not connected to Orchestra core');
+        calls.push(method);
+        return { items: [] };
+      },
+      onEvent: () => () => {},
+      onRevealRequested: () => () => {},
+      onConnectionChange: () => () => {},
+    };
+    const provider = new BoardViewProvider({
+      extensionUri: MockUri.file('/ext') as unknown as vscode.Uri,
+      coreManager: coreManager as unknown as CoreManager,
+      vscode: createMockVscode() as unknown as typeof import('vscode'),
+    });
+    const { view, posted, send } = makeView();
+    provider.resolveWebviewView(view as unknown as vscode.WebviewView);
+
+    const pending = send({ jsonrpc: '2.0', id: 'core_1', method: 'task.list', params: {} });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(posted.filter((m) => m['id'] === 'core_1')).toEqual([]);
+
+    finishConnect();
+    await pending;
+    expect(calls).toEqual(['task.list']);
+    expect(posted.find((m) => m['id'] === 'core_1')).toEqual({ jsonrpc: '2.0', id: 'core_1', result: { items: [] } });
+  });
+
+  it('answers with the connection error when the core cannot be started', async () => {
+    const coreManager = {
+      isConnected: () => false,
+      ensureConnected: async () => ({ error: 'Orchestra core executable not found' }),
+      call: async () => ({}),
+      onEvent: () => () => {},
+      onRevealRequested: () => () => {},
+      onConnectionChange: () => () => {},
+    };
+    const provider = new BoardViewProvider({
+      extensionUri: MockUri.file('/ext') as unknown as vscode.Uri,
+      coreManager: coreManager as unknown as CoreManager,
+      vscode: createMockVscode() as unknown as typeof import('vscode'),
+    });
+    const { view, posted, send } = makeView();
+    provider.resolveWebviewView(view as unknown as vscode.WebviewView);
+    await send({ jsonrpc: '2.0', id: 'core_2', method: 'task.list', params: {} });
+    const reply = posted.find((m) => m['id'] === 'core_2') as { error?: { message?: string } } | undefined;
+    expect(reply?.error?.message).toBe('Orchestra core executable not found');
+  });
+
+  it('tells the board about connection changes, starting with the current one', () => {
+    let notify: (s: { state: string }) => void = () => {};
+    const coreManager = {
+      isConnected: () => false,
+      ensureConnected: async () => 'connected',
+      call: async () => ({}),
+      onEvent: () => () => {},
+      onRevealRequested: () => () => {},
+      onConnectionChange: (cb: (s: { state: string }) => void) => {
+        notify = cb;
+        return () => {};
+      },
+    };
+    const provider = new BoardViewProvider({
+      extensionUri: MockUri.file('/ext') as unknown as vscode.Uri,
+      coreManager: coreManager as unknown as CoreManager,
+      vscode: createMockVscode() as unknown as typeof import('vscode'),
+    });
+    const { view, posted } = makeView();
+    provider.resolveWebviewView(view as unknown as vscode.WebviewView);
+    notify({ state: 'disconnected' });
+    notify({ state: 'reconnecting' });
+    notify({ state: 'connected' });
+    expect(posted.filter((m) => m['method'] === 'connection').map((m) => m['params'])).toEqual([
+      { connected: false },
+      { connected: false },
+      { connected: false },
+      { connected: true },
+    ]);
+  });
+
+  it('a failing core-driven reveal never becomes an unhandled rejection', async () => {
+    const vsc = createMockVscode();
+    vsc.commands.executeCommand = async () => {
+      throw new Error('no view container');
+    };
+    let revealCb: (p: { taskId: string }) => void = () => {};
+    const coreManager = {
+      isConnected: () => true,
+      ensureConnected: async () => 'connected',
+      call: async () => ({}),
+      onEvent: () => () => {},
+      onRevealRequested: (cb: (p: { taskId: string }) => void) => {
+        revealCb = cb;
+        return () => {};
+      },
+      onConnectionChange: () => () => {},
+    };
+    const provider = new BoardViewProvider({
+      extensionUri: MockUri.file('/ext') as unknown as vscode.Uri,
+      coreManager: coreManager as unknown as CoreManager,
+      vscode: vsc as unknown as typeof import('vscode'),
+    });
+    const { view } = makeView();
+    provider.resolveWebviewView(view as unknown as vscode.WebviewView);
+    // A disposed view: reveal() has no view and takes the executeCommand path.
+    (provider as unknown as { view?: unknown }).view = undefined;
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      revealCb({ taskId: 't1' });
+      await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
   });
 });

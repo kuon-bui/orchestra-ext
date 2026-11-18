@@ -18,6 +18,8 @@ import { killTree } from '../util/process-tree.ts';
 import { createRpcServer } from './server.ts';
 import type { RpcServer } from './server.ts';
 import { RpcClient, connectOrSpawn, defaultServeCommand } from './client.ts';
+import { runDecide } from '../cli/decide.ts';
+import type { CliIo } from '../cli/io.ts';
 
 let repo: TempRepo;
 let fx: StoreFixture;
@@ -262,5 +264,65 @@ describe('defaultServeCommand', () => {
       command: '/opt/orchestra-core',
       args: ['serve', '--repo', '/repo'],
     });
+  });
+});
+
+describe('CLI provenance (P2.18)', () => {
+  /** An in-process core for `repo`, with a lock pointing at it, collecting events. */
+  async function startCore(): Promise<CoreEvent[]> {
+    const bus = createEventBus();
+    const events: CoreEvent[] = [];
+    bus.on('*', (e) => events.push(e));
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const taskService = new TaskService({ store: fx.store, bus, clock: systemClock, workspace });
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      workspace,
+      logger: createTestLogger(),
+    });
+    await acquireCoreLock(repo.path, {
+      port: 0,
+      token: TEST_TOKEN,
+      pid: process.pid,
+      coreVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    updateCoreLock(repo.path, { port: server.port });
+    return events;
+  }
+
+  it('a task created as `orchestra run` does (clientName cli-run) is recorded as made from the CLI', async () => {
+    await startCore();
+    client = await connectOrSpawn(repo.path, { clientName: 'cli-run', spawnAllowed: false });
+    const { taskId } = await client.call('task.create', { title: 'From the CLI', description: 'd', mode: 'auto' });
+    expect(fx.store.tasks.get(taskId)?.createdByKind).toBe('cli');
+    expect(fx.store.tasks.get(taskId)?.createdByName).toBe('cli-run');
+  });
+
+  it('`orchestra decide` records decidedBy.clientKind = cli', async () => {
+    const events = await startCore();
+    fx.store.tasks.update(fx.taskId, { state: 'awaiting_user_review' });
+    const out: string[] = [];
+    const sink = { write: (s: string) => (out.push(String(s)), true) };
+    const io = { stdin: process.stdin, stdout: sink, stderr: sink } as unknown as CliIo;
+
+    const code = await runDecide([fx.taskId, 'keep_branch', '--repo', repo.path], io);
+    expect(code, out.join('')).toBe(0);
+    const completed = events.find(
+      (e) => e.type === 'task.state_changed' && (e.payload as { to?: string }).to === 'completed',
+    );
+    expect(completed?.payload).toMatchObject({ decidedBy: { clientKind: 'cli', clientName: 'cli-decide' } });
+  });
+
+  it('connectOrSpawn says clientKind cli unless told otherwise', async () => {
+    await startCore();
+    client = await connectOrSpawn(repo.path, { clientName: 'some-script', spawnAllowed: false });
+    const { taskId } = await client.call('task.create', { title: 't', description: 'd', mode: 'auto' });
+    expect(fx.store.tasks.get(taskId)?.createdByKind).toBe('cli');
   });
 });

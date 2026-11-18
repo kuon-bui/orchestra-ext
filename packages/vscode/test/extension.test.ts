@@ -25,6 +25,7 @@ describe('Extension Activation', () => {
       },
       onEvent: () => () => {},
       onRevealRequested: () => () => {},
+      onConnectionChange: () => () => {},
       dispose: () => {},
     };
 
@@ -59,6 +60,7 @@ describe('Extension Activation', () => {
         return () => listeners.delete(cb);
       },
       onRevealRequested: () => () => {},
+      onConnectionChange: () => () => {},
       dispose: () => {},
     };
 
@@ -71,7 +73,7 @@ describe('Extension Activation', () => {
       seq: 1,
       taskId: 't1',
       type: 'subtask.state_changed',
-      ts: 1,
+      ts: Date.now(),
       payload: { subtaskId: 's1', key: 'a', from: 'in_progress', to: 'failed' },
     };
     for (const l of listeners) l(event);

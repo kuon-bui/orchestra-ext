@@ -40,10 +40,14 @@ export type PauseInfo = {
   limit?: number;
 };
 
+export type NoticeKind = 'budget_warning' | 'budget_exceeded' | 'permission_rejected' | 'action_failed';
+
 export type Notice = {
-  kind: 'budget_warning' | 'budget_exceeded' | 'permission_rejected';
+  kind: NoticeKind;
   text: string;
   at: number;
+  /** The event's seq (one notice per event); negative for a notice the board raised itself. */
+  seq: number;
 };
 
 export type OrchestraState = {
@@ -55,7 +59,10 @@ export type OrchestraState = {
   agents: AgentInfo[];
   pendingPermissionRequest: PendingPermission | null;
   notices: Notice[];
-  /** Pause info of each paused task, by task id; dropped when the task leaves `paused`. */
+  /**
+   * Pause info of each paused task, by task id; dropped when the task leaves `paused`. Missing for a paused task
+   * means not known yet (the board is asking the core to replay history); `{}` means known to be unknown.
+   */
   pauses: Record<string, PauseInfo>;
   lastSeq: number;
   language: 'en' | 'vi';
@@ -69,7 +76,8 @@ export type OrchestraState = {
   setLanguage: (lang: 'en' | 'vi') => void;
   setTheme: (theme: 'light' | 'dark') => void;
   navigate: (screen: ScreenType) => void;
-  dismissNotice: (at: number) => void;
+  dismissNotice: (seq: number) => void;
+  pushNotice: (kind: NoticeKind, text: string) => void;
   fetchTasks: () => Promise<void>;
   selectTask: (taskId: string) => Promise<void>;
   createTask: (input: {

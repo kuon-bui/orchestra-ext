@@ -53,6 +53,8 @@ export function retryStep(retried, key) {
  */
 export function cleanupInstructions(o) {
   const kill = (pid) => (o.platform === 'win32' ? `taskkill /PID ${pid} /T /F` : `kill ${pid}`);
+  // Paths follow the given platform, not the OS that runs this (tests build Windows text on Linux and back).
+  const paths = o.platform === 'win32' ? path.win32 : path.posix;
   const killCore = o.corePid
     ? kill(o.corePid)
     : `no core.lock found; if an orchestra-core process is still running for ${o.repoPath}, kill it`;
@@ -63,7 +65,7 @@ export function cleanupInstructions(o) {
     'To clean up afterwards:',
     `  IDE:  ${o.idePid ? kill(o.idePid) : 'close the IDE window'}`,
     `  core: ${o.corePid ? kill(o.corePid) : 'no core.lock found (core not running or not started)'}`,
-    `  files: delete ${o.tmpRoot} (IDE profile, extensions, mock ORCHESTRA_HOME) and ${path.dirname(o.repoPath)} (sample repo)`,
+    `  files: delete ${o.tmpRoot} (IDE profile, extensions, mock ORCHESTRA_HOME) and ${paths.dirname(o.repoPath)} (sample repo)`,
   ];
   return lines.join('\n');
 }

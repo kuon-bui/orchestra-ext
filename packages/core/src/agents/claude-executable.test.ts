@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -15,6 +16,8 @@ import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   CLAUDE_DOWNLOAD_HINT,
+  CLAUDE_PENDING_DOWNLOAD,
+  CLAUDE_SIGN_IN_HINT,
   ClaudeBinaryDownloader,
   claudeCachePath,
   claudePlatformKey,
@@ -23,6 +26,7 @@ import {
   resolveClaudeExecutable,
 } from './claude-executable.ts';
 import type { ClaudeResolveDeps, ClaudeSdkPackage } from './claude-executable.ts';
+import type { InstallStatus } from './types.ts';
 
 let dir: string;
 
@@ -132,36 +136,154 @@ describe('resolveClaudeExecutable', () => {
     expect(downloads).toBe(0);
   });
 
-  it('downloads inside a SEA when nothing else is found, and reports a failed download', async () => {
+  it('inside a SEA, names the pinned download for later but never downloads by itself', async () => {
     const key = claudePlatformKey(process.platform, process.arch, () => false);
     const pkg = { version: '1.0.0', tarballUrl: 'https://x', integrity: 'sha512-x' };
     const target = claudeCachePath(path.join(dir, 'orchestra-home'), key, '1.0.0', process.platform);
-    const ok = await resolveClaudeExecutable(
+    let downloads = 0;
+    const found = await resolveClaudeExecutable(
       deps({
         isSea: true,
         isMusl: () => false,
         packages: { [key]: pkg },
-        download: async (p, t) => {
-          expect(p).toBe(pkg);
-          expect(t).toBe(target);
+        download: async (_p, t) => {
+          downloads++;
           return t;
         },
       }),
     );
-    expect(ok).toEqual({ path: target, source: 'download' });
+    expect(found).toEqual({ pending: { pkg, target } });
+    expect(downloads).toBe(0);
 
-    const failed = await resolveClaudeExecutable(
-      deps({
-        isSea: true,
-        isMusl: () => false,
-        packages: { [key]: pkg },
-        download: async () => {
-          throw new Error('offline');
+    const none = await resolveClaudeExecutable(deps({ isSea: true, isMusl: () => false, packages: {}, download: async () => 'x' }));
+    expect(none.error).toMatch(/no pinned/);
+  });
+
+  it('also scans the Antigravity extensions folders, newest copy across all of them (P2.18)', async () => {
+    const suffix = `-${process.platform}-${process.arch}`;
+    const binIn = (root: string, folder: string) =>
+      path.join(dir, 'home', root, 'extensions', folder, 'resources', 'native-binary', exeName);
+    touchExe(binIn('.vscode', `anthropic.claude-code-2.1.0${suffix}`));
+    const ide = touchExe(binIn('.antigravity-ide', `anthropic.claude-code-2.3.0${suffix}`));
+    touchExe(binIn('.antigravity', `anthropic.claude-code-2.2.0${suffix}`));
+    expect(await resolveClaudeExecutable(deps())).toEqual({ path: ide, source: 'vscode' });
+
+    rmSync(path.join(dir, 'home'), { recursive: true, force: true });
+    const only = touchExe(binIn('.antigravity', `anthropic.claude-code-1.0.0${suffix}`));
+    expect(await resolveClaudeExecutable(deps())).toEqual({ path: only, source: 'vscode' });
+  });
+});
+
+describe('prepareClaudeEnv: when the one-time download happens (P2.18 ruling)', () => {
+  const key = () => claudePlatformKey(process.platform, process.arch, () => false);
+  const pkg = { version: '1.0.0', tarballUrl: 'https://x', integrity: 'sha512-x' };
+  const target = () => claudeCachePath(path.join(dir, 'orchestra-home'), key(), '1.0.0', process.platform);
+  const seaDeps = (patch: Partial<ClaudeResolveDeps> = {}) =>
+    deps({ isSea: true, isMusl: () => false, packages: { [key()]: pkg }, ...patch });
+
+  it('a health probe never downloads: not ready, to be downloaded on first use, with the hint', async () => {
+    let downloads = 0;
+    const prepared = await prepareClaudeEnv(
+      {},
+      seaDeps({
+        download: async (_p, t) => {
+          downloads++;
+          return t;
         },
       }),
+      { mode: 'probe' },
     );
-    expect(failed.path).toBeUndefined();
-    expect(failed.error).toMatch(/offline/);
+    expect(downloads).toBe(0);
+    expect(prepared).toEqual({
+      problem: { detail: CLAUDE_PENDING_DOWNLOAD, hint: CLAUDE_DOWNLOAD_HINT, deferred: true },
+    });
+    expect(CLAUDE_PENDING_DOWNLOAD).toBe('Claude Code will be downloaded on first use (~100 MB)');
+  });
+
+  it('a launch (startSession) downloads and waits for it, then tells how to sign in without `claude`', async () => {
+    const statuses: InstallStatus[] = [];
+    const prepared = await prepareClaudeEnv(
+      {},
+      seaDeps({
+        download: async (p, t, onStatus) => {
+          expect(p).toBe(pkg);
+          onStatus?.({ state: 'done' });
+          return t;
+        },
+      }),
+      { mode: 'launch', onInstallStatus: (s) => statuses.push(s) },
+    );
+    expect(prepared.env?.['CLAUDE_CODE_EXECUTABLE']).toBe(target());
+    expect(prepared.hint).toBe(CLAUDE_SIGN_IN_HINT);
+    expect(CLAUDE_SIGN_IN_HINT).not.toMatch(/run `claude`/);
+    expect(CLAUDE_SIGN_IN_HINT).toContain('CLAUDE_CODE_EXECUTABLE');
+    expect(statuses).toEqual([{ state: 'done' }]);
+  });
+
+  it('a failed launch download is a problem with the hint and the error', async () => {
+    const prepared = await prepareClaudeEnv(
+      {},
+      seaDeps({
+        download: async () => {
+          throw new Error('integrity mismatch');
+        },
+      }),
+      { mode: 'launch' },
+    );
+    expect(prepared.env).toBeUndefined();
+    expect(prepared.problem?.hint).toBe(CLAUDE_DOWNLOAD_HINT);
+    expect(prepared.problem?.detail).toMatch(/integrity mismatch/);
+  });
+
+  it('an explicit check starts the download in the background and answers at once', async () => {
+    let started = 0;
+    const prepared = await prepareClaudeEnv(
+      {},
+      seaDeps({
+        download: () => {
+          started++;
+          return new Promise<string>(() => {});
+        },
+        downloadStatus: () => ({ state: 'downloading', percent: 0 }),
+      }),
+      { mode: 'check' },
+    );
+    expect(started).toBe(1);
+    expect(prepared.problem).toEqual({ detail: 'Downloading Claude Code… 0%', hint: CLAUDE_DOWNLOAD_HINT, deferred: true });
+  });
+
+  it('a probe during a download reports its progress, and after a failure the error', async () => {
+    const during = await prepareClaudeEnv({}, seaDeps({ download: async (_p, t) => t, downloadStatus: () => ({ state: 'downloading', percent: 35 }) }), {
+      mode: 'probe',
+    });
+    expect(during.problem?.detail).toBe('Downloading Claude Code… 35%');
+    const failed = await prepareClaudeEnv({}, seaDeps({ download: async (_p, t) => t, downloadStatus: () => ({ state: 'failed', error: 'offline' }) }), {
+      mode: 'probe',
+    });
+    expect(failed.problem).toMatchObject({ detail: 'Claude Code download failed: offline', deferred: true });
+  });
+
+  it('logs the chosen executable and where it came from', async () => {
+    const bin = touchExe(path.join(dir, 'bin', exeName));
+    const logs: string[] = [];
+    await prepareClaudeEnv({}, deps({ env: { PATH: path.join(dir, 'bin'), PATHEXT: '.EXE' } }), {
+      mode: 'probe',
+      log: (m) => logs.push(m),
+    });
+    expect(logs.join('\n').toLowerCase()).toContain(`claude code executable: ${bin} (source: path)`.toLowerCase());
+
+    logs.length = 0;
+    await prepareClaudeEnv({ CLAUDE_CODE_EXECUTABLE: '/mine/claude' }, deps(), { mode: 'probe', log: (m) => logs.push(m) });
+    expect(logs).toEqual(['Claude Code executable: /mine/claude (source: env)']);
+
+    logs.length = 0;
+    const ext = touchExe(
+      path.join(dir, 'home', '.vscode', 'extensions', 'anthropic.claude-code-2.0.0', 'resources', 'native-binary', exeName),
+    );
+    rmSync(path.join(dir, 'bin'), { recursive: true, force: true });
+    const viaExt = await prepareClaudeEnv({}, deps(), { mode: 'probe', log: (m) => logs.push(m) });
+    expect(logs).toEqual([`Claude Code executable: ${ext} (source: vscode-ext)`]);
+    expect(viaExt.hint).toBe(CLAUDE_SIGN_IN_HINT);
   });
 });
 
@@ -189,23 +311,6 @@ describe('prepareClaudeEnv', () => {
     expect(await prepareClaudeEnv({}, deps())).toEqual({});
   });
 
-  it('reports a problem with the hint and the error when the SEA download fails', async () => {
-    const key = claudePlatformKey(process.platform, process.arch, () => false);
-    const prepared = await prepareClaudeEnv(
-      {},
-      deps({
-        isSea: true,
-        isMusl: () => false,
-        packages: { [key]: { version: '1.0.0', tarballUrl: 'https://x', integrity: 'sha512-x' } },
-        download: async () => {
-          throw new Error('integrity mismatch');
-        },
-      }),
-    );
-    expect(prepared.env).toBeUndefined();
-    expect(prepared.problem?.hint).toBe(CLAUDE_DOWNLOAD_HINT);
-    expect(prepared.problem?.detail).toMatch(/integrity mismatch/);
-  });
 });
 
 describe('claudePlatformKey', () => {
@@ -336,6 +441,71 @@ describe('ClaudeBinaryDownloader', () => {
     ]);
     expect(new Set(files)).toEqual(new Set([target()]));
     expect(calls).toHaveLength(1);
+  });
+
+  it('publishes progress at most once per 5 %, then done (P2.18)', async () => {
+    // Many small chunks: an unthrottled meter would report hundreds of times.
+    const fetch = (async () => {
+      const chunks: Uint8Array[] = [];
+      for (let i = 0; i < tarball.length; i += 7) chunks.push(new Uint8Array(tarball.subarray(i, i + 7)));
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const next = chunks.shift();
+          if (next) controller.enqueue(next);
+          else controller.close();
+        },
+      });
+      return new Response(body, { headers: { 'content-length': String(tarball.length) } });
+    }) as typeof globalThis.fetch;
+    const statuses: InstallStatus[] = [];
+    await new ClaudeBinaryDownloader({ fetch, log: quiet }).ensure(pkg, target(), quiet, (s) => statuses.push(s));
+    const progress = statuses.filter((s) => s.state === 'progress').map((s) => (s as { detail: string }).detail);
+    const percents = progress.map((d) => Number(/(\d+)%/.exec(d)?.[1]));
+    expect(progress[0]).toBe('Downloading Claude Code… 0%');
+    expect(percents.length).toBeLessThanOrEqual(21);
+    for (let i = 1; i < percents.length; i++) {
+      expect(percents[i]! - percents[i - 1]!).toBeGreaterThanOrEqual(5);
+      expect(percents[i]! % 5).toBe(0);
+    }
+    expect(statuses.at(-1)).toEqual({ state: 'done' });
+  });
+
+  it('aborts a download that stalls, and reports it failed (P2.18)', async () => {
+    let cancelled = false;
+    const fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(tarball.subarray(0, 100)));
+          init?.signal?.addEventListener('abort', () => {
+            cancelled = true;
+            controller.error(new Error('aborted'));
+          });
+        },
+      });
+      return new Response(body, { headers: { 'content-length': String(tarball.length) } });
+    }) as typeof globalThis.fetch;
+    const statuses: InstallStatus[] = [];
+    const downloader = new ClaudeBinaryDownloader({ fetch, log: quiet, stallMs: 50 });
+    await expect(downloader.ensure(pkg, target(), quiet, (s) => statuses.push(s))).rejects.toThrow(/stalled/);
+    expect(cancelled).toBe(true);
+    expect(statuses.at(-1)).toMatchObject({ state: 'failed' });
+    expect(downloader.status(target())).toMatchObject({ state: 'failed' });
+    expect(existsSync(target())).toBe(false);
+  });
+
+  it('sweeps .download-* folders older than an hour before a new download (P2.18)', async () => {
+    const adapters = path.join(dir, 'oh', 'adapters');
+    const old = path.join(adapters, '.download-old1');
+    const fresh = path.join(adapters, '.download-fresh');
+    mkdirSync(old, { recursive: true });
+    mkdirSync(fresh, { recursive: true });
+    writeFileSync(path.join(old, 'package.tgz'), 'x');
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    utimesSync(old, twoHoursAgo, twoHoursAgo);
+    const { fetch } = fakeFetch(tarball);
+    await new ClaudeBinaryDownloader({ fetch, log: quiet }).ensure(pkg, target());
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(fresh)).toBe(true);
   });
 
   it('reports an HTTP failure and a tarball without the binary', async () => {

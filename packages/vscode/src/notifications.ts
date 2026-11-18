@@ -9,6 +9,8 @@ export type NotificationControllerOptions = {
   isBoardVisible: () => boolean;
   /** Brings the board forward on a task and view. */
   revealBoard: (payload: { taskId: string; view?: UiView }) => Promise<void> | void;
+  /** Clock for the start time (events older than it are history, never notified). Default `Date.now`. */
+  now?: () => number;
 };
 
 type PermissionOption = { optionId: string; name: string; kind: string };
@@ -28,6 +30,35 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function nonEmpty(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/** Longest agent-controlled string shown in a notification. */
+const MAX_SHOWN = 200;
+
+/**
+ * Agent-controlled text (task title, subtask key, tool, command, path) for a notification: markdown link syntax is
+ * neutralised (`[`/`]` become `(`/`)`, so no link can be rendered) and the text is capped at 200 characters.
+ */
+export function shown(text: string): string {
+  const safe = text.replace(/\[/g, '(').replace(/\]/g, ')');
+  return safe.length > MAX_SHOWN ? `${safe.slice(0, MAX_SHOWN - 1)}…` : safe;
+}
+
+/** A command as the core reads it: `command` (or `rawInput.command`), a string or an argv array, plus `args`. */
+function commandOf(detail: Record<string, unknown>): string | undefined {
+  const raw = asRecord(detail['rawInput']);
+  const command = detail['command'] ?? raw['command'];
+  const argsValue = Array.isArray(detail['args']) ? detail['args'] : Array.isArray(raw['args']) ? raw['args'] : [];
+  const args = argsValue.map(String);
+  if (typeof command === 'string' && command.length > 0) return [command, ...args].join(' ');
+  if (Array.isArray(command) && command.length > 0) return [...command.map(String), ...args].join(' ');
+  return undefined;
+}
+
+/** The path of a file tool call: `path`, or the first of the ACP `locations`. */
+function pathOf(detail: Record<string, unknown>): string | undefined {
+  const locations = Array.isArray(detail['locations']) ? detail['locations'] : [];
+  return nonEmpty(detail['path']) ?? nonEmpty(asRecord(locations[0])['path']);
 }
 
 function finite(value: unknown): number | undefined {
@@ -75,6 +106,10 @@ export class NotificationController {
   private readonly resolvedRequests = new Set<string>();
   /** Keys of `<id>:<state>` that are currently notified; cleared when the item leaves that state. */
   private readonly activeStates = new Set<string>();
+  /** Events from before the controller started are history (a replay), not something the user must act on now. */
+  private readonly startedAt: number;
+  /** Highest event seq handled; a seq at or below it is a replay of an event already seen. */
+  private maxSeq = 0;
   private disposed = false;
 
   constructor(options: NotificationControllerOptions) {
@@ -82,9 +117,18 @@ export class NotificationController {
     this.coreManager = options.coreManager;
     this.isBoardVisible = options.isBoardVisible;
     this.revealBoard = options.revealBoard;
+    this.startedAt = (options.now ?? Date.now)();
     this.unsub = options.coreManager.onEvent((event) => {
+      // Replays (a board asking for history over the shared connection, a seq gap) must not toast old requests.
+      if (typeof event.seq === 'number' && event.seq > 0) {
+        if (event.seq <= this.maxSeq) return;
+        this.maxSeq = event.seq;
+      }
+      if (typeof event.ts === 'number' && event.ts < this.startedAt) return;
       // Never let a notification problem reach the event dispatcher.
-      void this.handle(event).catch(() => {});
+      void Promise.resolve()
+        .then(() => this.handle(event))
+        .catch(() => {});
     });
   }
 
@@ -137,9 +181,11 @@ export class NotificationController {
     this.notifiedRequests.add(requestId);
     if (!this.shouldShow()) return;
 
-    const tool = nonEmpty(payload['tool']) ?? 'A tool';
+    const tool = shown(nonEmpty(payload['tool']) ?? 'A tool');
     const detail = asRecord(payload['detail']);
-    const target = nonEmpty(detail['command']) ?? nonEmpty(detail['path']) ?? tool;
+    // Never just the tool title when the agent said what it runs or touches: the user must not approve blind.
+    const command = commandOf(detail);
+    const target = command !== undefined ? shown(command) : shown(pathOf(detail) ?? tool);
     const options = (Array.isArray(payload['options']) ? payload['options'] : [])
       .map((o) => asRecord(o) as unknown as PermissionOption)
       .filter((o) => OFFERED_KINDS.has(o.kind) && nonEmpty(o.name) && nonEmpty(o.optionId));
@@ -215,7 +261,7 @@ export class NotificationController {
     const first = this.enterState(id, payload['from'], to);
     if (!first || (to !== 'failed' && to !== 'blocked') || !this.shouldShow()) return;
 
-    const key = nonEmpty(payload['key']) ?? id;
+    const key = shown(nonEmpty(payload['key']) ?? id);
     // Retry, Skip and Reassign live on the board.
     const choice = await this.vsc.window.showWarningMessage(`Orchestra: subtask ${key} ${to}`, OPEN_BOARD);
     if (!this.disposed && choice === OPEN_BOARD) return this.open(taskId, 'board');
@@ -258,7 +304,8 @@ export class NotificationController {
     if (cached) return cached;
     try {
       const detail = (await this.coreManager.call('task.get', { taskId })) as TaskDetail;
-      const title = nonEmpty(detail.task.title);
+      const raw = nonEmpty(detail.task.title);
+      const title = raw === undefined ? undefined : shown(raw);
       if (title) {
         this.titles.set(taskId, title);
         return title;

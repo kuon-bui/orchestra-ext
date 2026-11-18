@@ -19,6 +19,16 @@
     "Programming Languages"
   ],
   "main": "./dist/extension.cjs",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In Restricted Mode, orchestra.corePath and orchestra.coreEnv are read from your user settings only.",
+      "restrictedConfigurations": [
+        "orchestra.corePath",
+        "orchestra.coreEnv"
+      ]
+    }
+  },
   "activationEvents": [
     "onView:orchestra.board",
     "workspaceContains:.orchestra/orchestra.config.json",
@@ -35,12 +45,14 @@
         "orchestra.corePath": {
           "type": "string",
           "default": "",
-          "description": "Custom path to the Orchestra core executable. If empty, the bundled core is used."
+          "scope": "machine",
+          "description": "Custom path to the Orchestra core executable. If empty, the bundled core is used. User settings only: a workspace value is ignored."
         },
         "orchestra.coreEnv": {
           "type": "object",
           "default": {},
-          "description": "Additional environment variables passed to the Orchestra core process."
+          "scope": "machine",
+          "description": "Additional environment variables passed to the Orchestra core process. User settings only: a workspace value is ignored."
         },
         "orchestra.notifications": {
           "type": "boolean",
@@ -126,7 +138,8 @@
     ],
     "mcpServerDefinitionProviders": [
       {
-        "id": "orchestra"
+        "id": "orchestra",
+        "label": "Orchestra"
       }
     ]
   },

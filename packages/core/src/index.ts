@@ -1,6 +1,6 @@
 import { PROTOCOL_VERSION } from '@orchestra/protocol';
 
-export const CORE_VERSION = '0.0.0';
+export const CORE_VERSION = '0.1.0'; // x-release-please-version
 export { PROTOCOL_VERSION };
 export * from './config/index.ts';
 export * from './rpc/index.ts';

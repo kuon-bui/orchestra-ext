@@ -12,28 +12,47 @@ import type { ResolveResult } from './core-path.ts';
 import type { CoreLockData } from './lock.ts';
 import { readCoreLock } from './lock.ts';
 
+/** The extension's version, sent in `hello`. Release Please keeps it in step with package.json. */
+export const CLIENT_VERSION = '0.1.0'; // x-release-please-version
+
+/** Something that reports a failed spawn (a ChildProcess emits `error`, for example EACCES or ENOENT). */
+export type SpawnedCore = { on(event: 'error', listener: (err: Error) => void): unknown };
+
+export type ConnectionState =
+  | { state: 'connected' }
+  | { state: 'disconnected' }
+  | { state: 'reconnecting'; attempt: number }
+  | { state: 'failed'; error: string };
+
+export type EnsureConnectedResult = 'connected' | 'spawned' | { error: string };
+
+/** Backoff before each reconnect attempt after a lost connection; one attempt per entry, then give up. */
+export const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
+
 export type CoreManagerOptions = {
   workspaceRoot: string;
   wsFactory?: (url: string) => WebSocket;
   clientName?: string;
-  spawnCore?: (cmd: string, args: string[], env: Record<string, string>) => void;
+  spawnCore?: (cmd: string, args: string[], env: Record<string, string>) => SpawnedCore | void;
   corePath?: () => ResolveResult;
   coreEnv?: () => Record<string, string>;
   pollIntervalMs?: number;
   lockTimeoutMs?: number;
   readLock?: (repoPath: string) => CoreLockData | undefined;
+  reconnectDelaysMs?: number[];
 };
 
 export class CoreManager {
   private readonly workspaceRoot: string;
   private readonly wsFactory: (url: string) => WebSocket;
   private readonly clientName: string;
-  private readonly spawnCore?: (cmd: string, args: string[], env: Record<string, string>) => void;
+  private readonly spawnCore?: CoreManagerOptions['spawnCore'];
   private readonly corePath?: () => ResolveResult;
   private readonly coreEnv?: () => Record<string, string>;
   private readonly pollIntervalMs?: number;
   private readonly lockTimeoutMs?: number;
   private readonly readLock?: (repoPath: string) => CoreLockData | undefined;
+  private readonly reconnectDelaysMs: number[];
   private ws?: WebSocket;
   private nextId = 1;
   private readonly pending = new Map<
@@ -42,7 +61,12 @@ export class CoreManager {
   >();
   private readonly eventListeners = new Set<(event: CoreEvent) => void>();
   private readonly revealListeners = new Set<(payload: { taskId: string; view?: UiView }) => void>();
+  private readonly connectionListeners = new Set<(state: ConnectionState) => void>();
   private connected = false;
+  private connecting?: Promise<EnsureConnectedResult>;
+  private reconnectTimer?: ReturnType<typeof setTimeout>;
+  private reconnecting = false;
+  private disposed = false;
 
   constructor(options: CoreManagerOptions) {
     this.workspaceRoot = options.workspaceRoot;
@@ -54,6 +78,7 @@ export class CoreManager {
     this.pollIntervalMs = options.pollIntervalMs;
     this.lockTimeoutMs = options.lockTimeoutMs;
     this.readLock = options.readLock;
+    this.reconnectDelaysMs = options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
   }
 
   isConnected(): boolean {
@@ -61,9 +86,13 @@ export class CoreManager {
   }
 
   async connect(port: number, token: string): Promise<void> {
-    if (this.ws) {
+    const previous = this.ws;
+    // Cleared first, so that closing the old socket is not taken for a lost connection.
+    this.ws = undefined;
+    this.connected = false;
+    if (previous) {
       try {
-        this.ws.close();
+        previous.close();
       } catch {
         // ignore
       }
@@ -81,7 +110,7 @@ export class CoreManager {
           await this.callInternal('hello', {
             token,
             clientName: this.clientName,
-            clientVersion: '0.1.0',
+            clientVersion: CLIENT_VERSION,
             clientKind: 'ide',
             protocolVersion: PROTOCOL_VERSION,
             workspaceRoot: this.workspaceRoot,
@@ -89,10 +118,10 @@ export class CoreManager {
           // The core pushes events only to connections that subscribed. Without this the board and the status
           // bar never see a state change or a permission request.
           await this.callInternal('events.subscribe', {});
-          this.connected = true;
+          this.connected = this.ws === ws;
           resolve();
         } catch (err) {
-          this.connected = false;
+          if (this.ws === ws) this.connected = false;
           reject(err);
         }
       });
@@ -148,13 +177,23 @@ export class CoreManager {
       });
 
       ws.on('close', () => {
-        this.connected = false;
+        const current = this.ws === ws;
+        const wasConnected = current && this.connected;
+        if (current) {
+          this.connected = false;
+          this.ws = undefined;
+        }
         for (const entry of this.pending.values()) {
           entry.reject(new OrchestraError(ErrorCodes.InvalidState, 'Core connection closed'));
         }
         this.pending.clear();
         if (!opened) {
           reject(new Error('Connection closed before opening'));
+        }
+        // The core died or went away: say so, and start it again.
+        if (wasConnected && !this.disposed) {
+          this.notify({ state: 'disconnected' });
+          this.scheduleReconnect(0);
         }
       });
 
@@ -202,7 +241,76 @@ export class CoreManager {
     return () => this.revealListeners.delete(listener);
   }
 
-  async ensureConnected(): Promise<'connected' | 'spawned' | { error: string }> {
+  /** Connection changes: connected, lost, each reconnect attempt, and a failure to connect or to reconnect. */
+  onConnectionChange(listener: (state: ConnectionState) => void): () => void {
+    this.connectionListeners.add(listener);
+    return () => this.connectionListeners.delete(listener);
+  }
+
+  private notify(state: ConnectionState): void {
+    for (const l of this.connectionListeners) {
+      try {
+        l(state);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /** Reconnect attempt `attempt` (0-based) after its backoff step; reports a failure after the last step. */
+  private scheduleReconnect(attempt: number): void {
+    const delay = this.reconnectDelaysMs[attempt];
+    if (this.disposed || delay === undefined) {
+      this.reconnecting = false;
+      return;
+    }
+    this.reconnecting = true;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      if (this.disposed) return;
+      this.notify({ state: 'reconnecting', attempt: attempt + 1 });
+      void this.ensureConnected().then((res) => {
+        if (this.disposed || this.connected) return;
+        if (attempt + 1 >= this.reconnectDelaysMs.length) {
+          this.reconnecting = false;
+          const why = typeof res === 'object' ? res.error : 'not connected';
+          this.notify({
+            state: 'failed',
+            error: `Lost the connection to the Orchestra core and could not reconnect after ${attempt + 1} attempts: ${why}`,
+          });
+          return;
+        }
+        this.scheduleReconnect(attempt + 1);
+      });
+    }, delay);
+  }
+
+  /**
+   * Connects to the repo's core, starting it when needed. Concurrent callers share one attempt (the board's first
+   * RPCs can arrive while activation is still starting the core). Every outcome is reported to the
+   * `onConnectionChange` listeners; while reconnecting, a failure is reported only after the last attempt.
+   */
+  ensureConnected(): Promise<EnsureConnectedResult> {
+    if (this.connected) return Promise.resolve('connected');
+    if (!this.connecting) {
+      this.connecting = this.connectOrSpawn()
+        .then((res) => {
+          if (typeof res === 'object') {
+            if (!this.reconnecting) this.notify({ state: 'failed', error: res.error });
+          } else {
+            this.reconnecting = false;
+            this.notify({ state: 'connected' });
+          }
+          return res;
+        })
+        .finally(() => {
+          this.connecting = undefined;
+        });
+    }
+    return this.connecting;
+  }
+
+  private async connectOrSpawn(): Promise<EnsureConnectedResult> {
     if (this.connected) return 'connected';
 
     const getLock = () =>
@@ -251,11 +359,26 @@ export class CoreManager {
       ...(this.coreEnv ? this.coreEnv() : {}),
     };
 
-    this.spawnCore(resolved.path, ['serve', '--repo', this.workspaceRoot], env);
+    // A failed spawn (EACCES, ENOENT, …) is reported as itself, not as a lock timeout 15 s later.
+    let spawnError: Error | undefined;
+    try {
+      const child = this.spawnCore(resolved.path, ['serve', '--repo', this.workspaceRoot], env);
+      child?.on('error', (err) => {
+        spawnError = err;
+      });
+    } catch (err) {
+      spawnError = err instanceof Error ? err : new Error(String(err));
+    }
+    const spawnFailure = (): { error: string } | undefined =>
+      spawnError ? { error: `Could not start the Orchestra core: ${spawnError.message}` } : undefined;
 
     const start = Date.now();
     while (Date.now() - start < lockTimeoutMs) {
+      const failedEarly = spawnFailure();
+      if (failedEarly) return failedEarly;
       await new Promise((r) => setTimeout(r, pollIntervalMs));
+      const failed = spawnFailure();
+      if (failed) return failed;
       const currentLock = getLock();
       if (currentLock && currentLock.port > 0 && currentLock.token) {
         try {
@@ -284,14 +407,18 @@ export class CoreManager {
   }
 
   dispose(): void {
-    if (this.ws) {
-      this.connected = false;
+    this.disposed = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+    const ws = this.ws;
+    this.ws = undefined;
+    this.connected = false;
+    if (ws) {
       try {
-        this.ws.close();
+        ws.close();
       } catch {
         // ignore
       }
-      this.ws = undefined;
     }
   }
 }

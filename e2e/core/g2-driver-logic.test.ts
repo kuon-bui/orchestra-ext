@@ -70,6 +70,22 @@ describe('cleanupInstructions', () => {
     expect(text).toContain('C:\\t\\orchestra-sample-y');
   });
 
+  it('builds POSIX paths and kill commands for a POSIX platform, whatever OS runs the driver (P2.18 F2)', () => {
+    const text = cleanupInstructions({
+      platform: 'linux',
+      idePid: 111,
+      corePid: 222,
+      tmpRoot: '/tmp/orchestra-g2-x',
+      // A backslash is an ordinary file name character on POSIX, not a separator.
+      repoPath: '/tmp/orchestra-sample-y/sample\\repo',
+    });
+    expect(text).toContain('kill 111');
+    expect(text).toContain('kill 222');
+    expect(text).not.toContain('taskkill');
+    expect(text).toContain('/tmp/orchestra-g2-x');
+    expect(text).toContain('and /tmp/orchestra-sample-y (sample repo)');
+  });
+
   it('warns that the core keeps running the task and its agents until the core is killed', () => {
     const text = cleanupInstructions({ platform: 'win32', idePid: 1, corePid: 222, tmpRoot: 'C:\\t', repoPath: 'C:\\s\\r' });
     expect(text).toMatch(/core keeps running the task/);

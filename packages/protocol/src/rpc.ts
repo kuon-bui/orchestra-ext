@@ -204,7 +204,6 @@ export type RpcMethods = {
       models?: ModelPins;
       /** Idempotency key: a retry with the same value returns the original taskId. */
       clientRequestId?: string;
-      client?: ClientRef;
     };
     result: { taskId: string };
   };
@@ -226,14 +225,14 @@ export type RpcMethods = {
   'subtask.reassign': { params: { subtaskId: string; agentId: string }; result: null };
   'subtask.skip': { params: { subtaskId: string; reason: string }; result: null };
   'run.cancel': { params: { runId: string }; result: null };
-  'permission.respond': { params: { requestId: string; optionId: string; client?: ClientRef }; result: null };
+  // Provenance (who answered, created or decided) comes from the connection's hello, never from params.
+  'permission.respond': { params: { requestId: string; optionId: string }; result: null };
   'review.decide': {
     params: {
       taskId: string;
       decision: ReviewDecision;
       feedback?: string;
       targetBranch?: string;
-      client?: ClientRef;
     };
     result: null;
   };

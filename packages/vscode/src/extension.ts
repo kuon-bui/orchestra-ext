@@ -10,6 +10,7 @@ import { resolveCorePath } from './core-path.ts';
 import { OrchestraGitContentProvider } from './diff-provider.ts';
 import { registerMcpDefinitionProvider } from './mcp-provider.ts';
 import { NotificationController } from './notifications.ts';
+import { readMachineSettings } from './settings.ts';
 import { StatusBarController } from './status-bar.ts';
 
 export type ActivateOptions = {
@@ -41,25 +42,27 @@ export async function activate(
       ? vsc.workspace.workspaceFolders[0].uri.fsPath
       : process.cwd();
 
+  // Machine-only settings: a workspace's `.vscode/settings.json` must not choose the binary or its env (A1).
+  const warnedCorePaths = new Set<string>();
   const coreManager =
     options.coreManager ??
     new CoreManager({
       workspaceRoot,
       clientName: vsc.env?.appName ?? 'Visual Studio Code',
       corePath: () => {
-        const config = vsc.workspace.getConfiguration?.('orchestra');
-        const setting = config?.get<string>('corePath');
-        return resolveCorePath({
-          setting: setting && setting.trim().length > 0 ? setting : undefined,
+        const resolved = resolveCorePath({
+          setting: readMachineSettings(vsc).corePath,
           extensionPath: context.extensionPath,
           platform: process.platform,
           exists: existsSync,
         });
+        if (resolved.ok && resolved.warning && !warnedCorePaths.has(resolved.warning)) {
+          warnedCorePaths.add(resolved.warning);
+          void Promise.resolve(vsc.window.showWarningMessage(`Orchestra: ${resolved.warning}`)).catch(() => {});
+        }
+        return resolved;
       },
-      coreEnv: () => {
-        const config = vsc.workspace.getConfiguration?.('orchestra');
-        return config?.get<Record<string, string>>('coreEnv') ?? {};
-      },
+      coreEnv: () => readMachineSettings(vsc).coreEnv,
       spawnCore: (cmd, args, env) => {
         const child = spawn(cmd, args, {
           detached: true,
@@ -68,6 +71,8 @@ export async function activate(
           env,
         });
         child.unref();
+        // CoreManager reports a spawn `error` (EACCES, ENOENT, …) instead of waiting for the lock.
+        return child;
       },
     });
   activeCoreManager = coreManager;
@@ -106,13 +111,24 @@ export async function activate(
   context.subscriptions.push(statusBar);
 
   statusBar.setState('starting');
-  void coreManager.ensureConnected().then((res) => {
-    if (typeof res === 'object' && res && 'error' in res) {
-      statusBar.setState('error', res.error);
-    } else {
-      statusBar.setState('connected');
-    }
+  // Connected, lost (reconnecting with backoff) or failed: the status bar follows the core connection.
+  context.subscriptions.push({
+    dispose: coreManager.onConnectionChange((s) => {
+      if (s.state === 'connected') statusBar.setState('connected');
+      else if (s.state === 'failed') statusBar.setState('error', s.error);
+      else statusBar.setState('reconnecting', s.state === 'reconnecting' ? `attempt ${s.attempt}` : undefined);
+    }),
   });
+  void coreManager
+    .ensureConnected()
+    .then((res) => {
+      if (typeof res === 'object' && res && 'error' in res) {
+        statusBar.setState('error', res.error);
+      } else {
+        statusBar.setState('connected');
+      }
+    })
+    .catch((err: unknown) => statusBar.setState('error', err instanceof Error ? err.message : String(err)));
 
   // 3b. Native notifications: approve from the toast or click through to the board
   const notifications = new NotificationController({
@@ -120,6 +136,7 @@ export async function activate(
     vscode: vsc,
     isBoardVisible: () => boardProvider.isVisible(),
     revealBoard: (payload) => boardProvider.reveal(payload, { preserveFocus: false }),
+    now: Date.now,
   });
   activeNotifications = notifications;
   context.subscriptions.push(notifications);
@@ -154,9 +171,17 @@ export async function activate(
   context.subscriptions.push(
     vsc.commands.registerCommand('orchestra.checkAgents', async () => {
       try {
+        const connection = await coreManager.ensureConnected();
+        if (typeof connection === 'object') throw new Error(connection.error);
         const agents = await coreManager.call('agents.list', {});
+        // An explicit check per agent: for `claude` this is what may start the one-time Claude Code download.
+        const lines: string[] = [];
+        for (const agent of agents) {
+          const health = await coreManager.call('agents.check', { agentId: agent.id });
+          lines.push(`${agent.id}: ${health.ready ? 'ready' : (health.detail ?? 'not ready')}`);
+        }
         await vsc.window.showInformationMessage(
-          `Orchestra: ${agents.length} agent(s) configured.`,
+          `Orchestra: ${agents.length} agent(s) configured.${lines.length > 0 ? ` ${lines.join('; ')}` : ''}`,
         );
       } catch (err: unknown) {
         await vsc.window.showErrorMessage(

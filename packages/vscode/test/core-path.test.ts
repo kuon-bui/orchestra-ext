@@ -52,3 +52,26 @@ describe('resolveCorePath', () => {
     }
   });
 });
+
+describe('resolveCorePath warnings', () => {
+  it('warns when the configured core does not exist and the bundled one is used instead', () => {
+    const bundled = path.join('/ext', 'bin', 'orchestra-core.exe');
+    const res = resolveCorePath({
+      setting: '/missing/core.exe',
+      extensionPath: '/ext',
+      platform: 'win32',
+      exists: (p) => p === bundled,
+    });
+    expect(res).toEqual({
+      ok: true,
+      path: bundled,
+      warning: 'orchestra.corePath "/missing/core.exe" does not exist; using the bundled core instead',
+    });
+  });
+
+  it('has no warning when the configured core exists or none is configured', () => {
+    const bundled = path.join('/ext', 'bin', 'orchestra-core.exe');
+    const res = resolveCorePath({ extensionPath: '/ext', platform: 'win32', exists: (p) => p === bundled });
+    expect(res).toEqual({ ok: true, path: bundled });
+  });
+});

@@ -28,6 +28,11 @@ export type HealthStatus = {
   detail?: string;
   hint?: string;
   models?: string[];
+  /**
+   * Not ready yet, but launching the agent installs what is missing (the one-time Claude Code download). Selection
+   * still offers the agent, so that a run can start it; that run waits for the install.
+   */
+  installOnLaunch?: boolean;
 };
 
 export type SessionMode = 'read_only' | 'edit' | 'full';

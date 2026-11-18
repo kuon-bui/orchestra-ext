@@ -3,6 +3,7 @@ import { useStore } from 'zustand';
 import type { TaskBudget } from '@orchestra/protocol';
 import type { ScreenType } from './store/types.ts';
 import type { OrchestraStoreInstance } from './store/orchestra-store.ts';
+import { noticeOnFailure } from './store/orchestra-store.ts';
 import { translations } from './store/i18n.ts';
 import { TaskBoardScreen } from './screens/TaskBoardScreen.tsx';
 import { TaskCreateScreen } from './screens/TaskCreateScreen.tsx';
@@ -27,6 +28,12 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
   const pauseTask = (taskId: string) => void store.getState().controlTask(taskId, 'pause').catch(() => {});
   const resumeTask = (taskId: string, budget?: TaskBudget) =>
     void store.getState().controlTask(taskId, 'resume', budget).catch(() => {});
+  // Subtask and run actions: a failure (the subtask moved on, the core refused) shows as a notice.
+  const retrySubtask = (id: string) => noticeOnFailure(store, store.getState().retrySubtask(id));
+  const skipSubtask = (id: string, reason?: string) => noticeOnFailure(store, store.getState().skipSubtask(id, reason));
+  const reassignSubtask = (id: string, agent: string) =>
+    noticeOnFailure(store, store.getState().reassignSubtask(id, agent));
+  const cancelRun = (id: string) => noticeOnFailure(store, store.getState().cancelRun(id));
 
   const navItems: Array<{ id: ScreenType; label: string }> = [
     { id: 'board', label: t.board },
@@ -115,18 +122,20 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
         <div className="px-4 pt-2 space-y-1 shrink-0">
           {state.notices.map((n) => (
             <div
-              key={n.at}
+              key={n.seq}
               data-testid={TESTIDS.notice}
               className={`p-2.5 rounded border text-xs flex items-center justify-between gap-3 ${
-                n.kind === 'budget_exceeded' || n.kind === 'permission_rejected'
+                n.kind === 'budget_exceeded' || n.kind === 'permission_rejected' || n.kind === 'action_failed'
                   ? 'bg-rose-950/80 border-rose-800 text-rose-200'
                   : 'bg-amber-950/80 border-amber-800 text-amber-200'
               }`}
             >
-              <span>{n.text}</span>
+              <span className="min-w-0 break-words">
+                {n.kind === 'action_failed' ? t.actionFailed.replace('{message}', n.text) : n.text}
+              </span>
               <button
                 type="button"
-                onClick={() => store.getState().dismissNotice(n.at)}
+                onClick={() => store.getState().dismissNotice(n.seq)}
                 className="text-neutral-400 hover:text-neutral-100 text-xs px-1.5 py-0.5 rounded border border-neutral-700/60 cursor-pointer"
               >
                 {t.dismiss}
@@ -148,9 +157,9 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
               store.getState().navigate('activity');
             }}
             onNewTask={() => store.getState().navigate('create')}
-            onRetrySubtask={(id) => void store.getState().retrySubtask(id)}
-            onSkipSubtask={(id, reason) => void store.getState().skipSubtask(id, reason)}
-            onReassignSubtask={(id, agent) => void store.getState().reassignSubtask(id, agent)}
+            onRetrySubtask={retrySubtask}
+            onSkipSubtask={skipSubtask}
+            onReassignSubtask={reassignSubtask}
             pauses={state.pauses}
             onPauseTask={pauseTask}
             onResumeTask={resumeTask}
@@ -194,7 +203,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
         {state.currentScreen === 'activity' && (
           <ActivityFeedScreen
             runs={state.activeTask?.runs ?? []}
-            onCancelRun={(id) => void store.getState().cancelRun(id)}
+            onCancelRun={cancelRun}
             t={t}
           />
         )}
@@ -212,9 +221,9 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
             onOpenFile={(path, line) => {
               void store.getState().openFile(path, line);
             }}
-            onRetrySubtask={(id) => void store.getState().retrySubtask(id)}
-            onSkipSubtask={(id, reason) => void store.getState().skipSubtask(id, reason)}
-            onReassignSubtask={(id, agent) => void store.getState().reassignSubtask(id, agent)}
+            onRetrySubtask={retrySubtask}
+            onSkipSubtask={skipSubtask}
+            onReassignSubtask={reassignSubtask}
             pause={state.pauses[state.activeTask.task.id]}
             onPauseTask={pauseTask}
             onResumeTask={resumeTask}

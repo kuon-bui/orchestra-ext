@@ -25,4 +25,7 @@ export const TESTIDS = {
   taskResume: 'taskResume',
   taskPausedReason: 'taskPausedReason',
   taskBudgetInput: 'taskBudgetInput',
+  taskControls: 'taskControls',
+  taskControlsActions: 'taskControlsActions',
+  taskIdRow: 'taskIdRow',
 } as const;

@@ -3,7 +3,7 @@ import type { CoreEvent, TaskDetail, TaskRecord } from '@orchestra/protocol';
 import { createMockBridge } from '../src/bridge/host-bridge.ts';
 import type { MockHostBridge } from '../src/bridge/host-bridge.ts';
 import { WebUiRpcClient } from '../src/bridge/rpc-client.ts';
-import { createOrchestraStore } from '../src/store/orchestra-store.ts';
+import { createOrchestraStore, noticeOnFailure } from '../src/store/orchestra-store.ts';
 import type { OrchestraStoreInstance } from '../src/store/orchestra-store.ts';
 
 describe('useOrchestraStore', () => {
@@ -537,6 +537,167 @@ describe('useOrchestraStore', () => {
       expect(sent).toEqual([
         { method: 'task.resume', params: { taskId: 't-123' } },
         { method: 'task.pause', params: { taskId: 't-123' } },
+      ]);
+    });
+  });
+
+  describe('replays and dedupe (P2.18)', () => {
+    /** Answers task.list / events.subscribe / agents.list; records every RPC. */
+    const answer = (opts: { tasks?: TaskRecord[]; subscribe?: () => boolean } = {}) => {
+      const sent: Array<{ method?: string; params?: unknown }> = [];
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number; params?: unknown };
+        sent.push({ method: msg.method, params: msg.params });
+        if (msg.method === 'task.list') {
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { items: opts.tasks ?? [] } });
+        }
+        if (msg.method === 'agents.list') bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: [] });
+        if (msg.method === 'events.subscribe') {
+          const ok = opts.subscribe?.() ?? true;
+          bridge.simulateHostMessage(
+            ok
+              ? { jsonrpc: '2.0', id: msg.id, result: { subscriptionId: 's' } }
+              : { jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'Not connected' } },
+          );
+        }
+      });
+      return sent;
+    };
+    const ev = (seq: number, type: CoreEvent['type'], payload: unknown, taskId: string | null = 't-123'): CoreEvent => ({
+      seq,
+      taskId,
+      type,
+      ts: 1_000 + seq,
+      payload,
+    });
+
+    it('the first live event in a repo with history does not trigger a replay from 0', async () => {
+      const sent = answer();
+      await store.getState().handleEvent(ev(500, 'run.started', {}));
+      expect(sent.filter((m) => m.method === 'events.subscribe')).toEqual([]);
+      expect(store.getState().lastSeq).toBe(500);
+      // The next event in sequence is not a gap either.
+      await store.getState().handleEvent(ev(501, 'run.ended', {}));
+      expect(sent.filter((m) => m.method === 'events.subscribe')).toEqual([]);
+    });
+
+    it('applying the same event twice changes nothing', async () => {
+      answer();
+      store.setState({ tasks: [sampleTask] });
+      const warning = ev(10, 'budget.warning', { message: '80% budget reached' });
+      const paused = ev(11, 'task.state_changed', { from: 'running', to: 'paused', reason: 'user pause' });
+      await store.getState().handleEvent(warning);
+      await store.getState().handleEvent(paused);
+      const before = store.getState();
+      await store.getState().handleEvent(warning);
+      await store.getState().handleEvent(paused);
+      const after = store.getState();
+      expect(after.notices).toBe(before.notices);
+      expect(after.notices).toHaveLength(1);
+      expect(after.pauses).toBe(before.pauses);
+      expect(after.tasks).toBe(before.tasks);
+    });
+
+    it('dedupes notices by seq, even when two notices share a timestamp', async () => {
+      answer();
+      await store.getState().handleEvent({ ...ev(20, 'budget.warning', { message: 'a' }), ts: 5 });
+      await store.getState().handleEvent({ ...ev(21, 'budget.warning', { message: 'b' }), ts: 5 });
+      expect(store.getState().notices.map((n) => n.seq)).toEqual([20, 21]);
+      store.getState().dismissNotice(20);
+      expect(store.getState().notices.map((n) => n.text)).toEqual(['b']);
+    });
+
+    it('history replayed for pause info sets the pause but no notice, modal or stale state', async () => {
+      answer({ tasks: [{ ...sampleTask, state: 'paused' }] });
+      store.setState({ tasks: [{ ...sampleTask, state: 'paused' }] });
+      // A live event first: the board has seen seq 100.
+      await store.getState().handleEvent(ev(100, 'run.started', {}, 't-other'));
+      // Then the replay from 0 brings older events.
+      await store.getState().handleEvent(ev(3, 'permission.requested', { requestId: 'old', tool: 'Bash', options: [] }));
+      await store
+        .getState()
+        .handleEvent(ev(4, 'budget.exceeded', { message: 'Budget exceeded', metric: 'usd', current: 5.88, limit: 5 }));
+      await store
+        .getState()
+        .handleEvent(ev(5, 'task.state_changed', { from: 'running', to: 'paused', reason: 'budget_exceeded: usd' }));
+      const s = store.getState();
+      expect(s.pendingPermissionRequest).toBeNull();
+      expect(s.notices).toEqual([]);
+      expect(s.pauses['t-123']).toEqual({ reason: 'budget_exceeded: usd', metric: 'usd', current: 5.88, limit: 5 });
+      expect(s.lastSeq).toBe(100);
+    });
+
+    it('history never overrides what a live event already said about a task', async () => {
+      answer();
+      store.setState({ tasks: [sampleTask] });
+      await store
+        .getState()
+        .handleEvent(ev(50, 'task.state_changed', { from: 'paused', to: 'running', reason: 'user resume' }));
+      await store
+        .getState()
+        .handleEvent(ev(7, 'task.state_changed', { from: 'running', to: 'paused', reason: 'user pause' }));
+      expect(store.getState().tasks[0]?.state).toBe('running');
+      expect(store.getState().pauses['t-123']).toBeUndefined();
+    });
+
+    it('marks the pause replay done only after it succeeded, retrying a failed one at most 3 times', async () => {
+      let calls = 0;
+      answer({ tasks: [{ ...sampleTask, state: 'paused' }], subscribe: () => ++calls > 2 });
+      await store.getState().fetchTasks();
+      await expect.poll(() => calls, { timeout: 5_000 }).toBe(3);
+      await store.getState().fetchTasks();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(calls).toBe(3);
+    });
+
+    it('gives up after 3 failed replays and lets the paused task resume without pause info', async () => {
+      let calls = 0;
+      answer({
+        tasks: [{ ...sampleTask, state: 'paused' }],
+        subscribe: () => {
+          calls++;
+          return false;
+        },
+      });
+      await store.getState().fetchTasks();
+      await expect.poll(() => store.getState().pauses['t-123'], { timeout: 5_000 }).toEqual({});
+      expect(calls).toBe(3);
+    });
+
+    it('a replay that brings no pause info leaves the pause known but empty', async () => {
+      answer({ tasks: [{ ...sampleTask, state: 'paused' }] });
+      await store.getState().fetchTasks();
+      await expect.poll(() => store.getState().pauses['t-123']).toEqual({});
+    });
+
+    it('a lost connection shows as disconnected, and a reconnect refetches tasks and agents', async () => {
+      const sent = answer();
+      bridge.simulateHostMessage({ jsonrpc: '2.0', method: 'connection', params: { connected: false } });
+      expect(store.getState().connected).toBe(false);
+      bridge.simulateHostMessage({ jsonrpc: '2.0', method: 'connection', params: { connected: true } });
+      expect(store.getState().connected).toBe(true);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(sent.map((m) => m.method)).toEqual(expect.arrayContaining(['task.list', 'agents.list']));
+    });
+
+    it('reads a permission command from rawInput and a path from locations, as the core does', async () => {
+      answer();
+      await store.getState().handleEvent(
+        ev(30, 'permission.requested', {
+          requestId: 'p1',
+          tool: 'Bash',
+          detail: { rawInput: { command: 'npm test' }, locations: [{ path: 'C:/repo/a.ts' }] },
+          options: [],
+        }),
+      );
+      expect(store.getState().pendingPermissionRequest).toMatchObject({ command: 'npm test', path: 'C:/repo/a.ts' });
+    });
+
+    it('noticeOnFailure turns a rejected action into a notice instead of an unhandled rejection', async () => {
+      noticeOnFailure(store, Promise.reject(new Error('subtask not failed')));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(store.getState().notices).toEqual([
+        expect.objectContaining({ kind: 'action_failed', text: 'subtask not failed' }),
       ]);
     });
   });

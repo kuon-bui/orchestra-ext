@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 export type ResolveResult =
-  | { ok: true; path: string }
+  | { ok: true; path: string; /** Set when a configured core was missing and the bundled one is used. */ warning?: string }
   | { ok: false; reason: 'not_found'; tried: string[] };
 
 export type ResolveCorePathOptions = {
@@ -26,7 +26,10 @@ export function resolveCorePath(opts: ResolveCorePathOptions): ResolveResult {
   const bundled = path.join(opts.extensionPath, 'bin', binaryName);
   tried.push(bundled);
   if (opts.exists(bundled)) {
-    return { ok: true, path: bundled };
+    const custom = tried.length > 1 ? tried[0] : undefined;
+    return custom === undefined
+      ? { ok: true, path: bundled }
+      : { ok: true, path: bundled, warning: `orchestra.corePath "${custom}" does not exist; using the bundled core instead` };
   }
 
   return { ok: false, reason: 'not_found', tried };

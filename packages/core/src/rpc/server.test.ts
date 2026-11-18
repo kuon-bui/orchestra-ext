@@ -480,6 +480,44 @@ describe('RpcServer', () => {
     });
   });
 
+  it.each([
+    ['cli', 'cli'],
+    ['cli-run', 'cli'],
+    ['cli-decide', 'cli'],
+    ['mcp', 'cli'],
+    ['probe', 'probe'],
+    ['Visual Studio Code', 'ide'],
+  ])('a hello without clientKind from %s is recorded as %s (P2.18)', async (clientName, kind) => {
+    const bus = createEventBus();
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const taskService = new TaskService({ store: fx.store, bus, clock: systemClock, workspace });
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      workspace,
+      logger: createTestLogger(),
+    });
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName,
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+    const { taskId } = await callRpc<{ taskId: string }>(ws, 2, 'task.create', {
+      title: 'Kind',
+      description: 'd',
+      mode: 'auto',
+    });
+    expect(fx.store.tasks.get(taskId)?.createdByKind).toBe(kind);
+    ws.close();
+  });
+
   it('validates clientKind and ignores invalid strings', async () => {
     server = await createRpcServer({
       repoPath: repo.path,
@@ -899,6 +937,39 @@ describe('RpcServer', () => {
     expect(withoutTiers?.models).toEqual([
       { id: 'cx/gpt-6-luna', provider: 'openai' },
     ]);
+  });
+
+  it('agents.check re-checks that one agent in check mode (the explicit check may start a download, P2.18)', async () => {
+    const calls: unknown[][] = [];
+    const mockRegistry = {
+      refreshHealth: async (...args: unknown[]) => {
+        calls.push(args);
+      },
+      ensureHealth: async () => {
+        throw new Error('agents.check must not only read the cache');
+      },
+      cachedHealth: () => ({ ready: false, installed: false, authenticated: 'unknown', detail: 'Downloading Claude Code… 0%' }),
+    } as unknown as AgentRegistry;
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus: createEventBus(),
+      registry: mockRegistry,
+      logger: createTestLogger(),
+    });
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+    const res = await callRpc<{ detail?: string }>(ws, 2, 'agents.check', { agentId: 'claude' });
+    expect(calls).toEqual([[['claude'], 'check']]);
+    expect(res.detail).toBe('Downloading Claude Code… 0%');
   });
 
   it('plan.forecast returns the pinned model for each subtask', async () => {
