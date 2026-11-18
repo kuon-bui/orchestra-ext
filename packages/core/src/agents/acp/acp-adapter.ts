@@ -6,7 +6,7 @@ import { OrchestraError } from '@orchestra/protocol';
 import type { AgentCapabilities, HealthStatus, PermissionMode } from '@orchestra/protocol';
 import { CommandResolutionError, resolveCommand } from '../../util/which.ts';
 import type { ResolvedCommand } from '../../util/which.ts';
-import type { AgentAdapter, SessionHooks, StartSessionOptions } from '../types.ts';
+import type { AgentAdapter, PreparedEnv, SessionHooks, StartSessionOptions } from '../types.ts';
 import { AgentProcess } from './agent-process.ts';
 import { AcpSession, isAuthRequired, unavailable } from './acp-session.ts';
 import type { SessionTimeouts } from './acp-session.ts';
@@ -29,6 +29,11 @@ export type AcpAdapterOptions = {
   platform?: NodeJS.Platform;
   hint?: string;
   sessionModes?: Partial<Record<PermissionMode, string>>;
+  /**
+   * Extra env computed before each launch (merged over `env`). A `problem` makes `healthCheck` report
+   * not ready without launching; `startSession` launches without the extra env.
+   */
+  prepareEnv?: () => Promise<PreparedEnv>;
 };
 
 const DEFAULTS: SessionTimeouts = {
@@ -75,9 +80,20 @@ export class AcpAdapter implements AgentAdapter {
 
   /** Installed = the command resolves; ready = the agent answers `initialize`. Login is not probed. */
   async healthCheck(): Promise<HealthStatus> {
+    const prepared = await this.prepare();
+    if (prepared.problem) {
+      return {
+        ready: false,
+        installed: false,
+        authenticated: 'unknown',
+        detail: prepared.problem.detail,
+        hint: prepared.problem.hint,
+      };
+    }
+    const extraEnv = prepared.env;
     let command: ResolvedCommand;
     try {
-      command = this.resolve();
+      command = this.resolve(extraEnv);
     } catch (e) {
       return {
         ready: false,
@@ -90,7 +106,7 @@ export class AcpAdapter implements AgentAdapter {
     let session: AcpSession | undefined;
     try {
       const root = realpathSync.native(os.tmpdir());
-      session = await this.launch(command, root, DENY_ALL);
+      session = await this.launch(command, root, DENY_ALL, root, {}, extraEnv);
       const init = await session.initialize();
       this.learn(init);
 
@@ -140,9 +156,11 @@ export class AcpAdapter implements AgentAdapter {
    */
   async startSession(opts: StartSessionOptions, hooks: SessionHooks): Promise<AcpSession> {
     if (!path.isAbsolute(opts.cwd)) throw new TypeError(`session cwd must be absolute: ${opts.cwd}`);
+    // A problem was reported by the health check; the agent may still manage on its own.
+    const extraEnv = (await this.prepare()).env;
     let command: ResolvedCommand;
     try {
-      command = this.resolve();
+      command = this.resolve(extraEnv);
     } catch (e) {
       throw unavailable('command_not_found', {
         command: this.options.command,
@@ -150,7 +168,7 @@ export class AcpAdapter implements AgentAdapter {
       });
     }
     const root = realpathSync.native(opts.cwd);
-    const session = await this.launch(command, root, hooks, opts.cwd, opts.timeouts);
+    const session = await this.launch(command, root, hooks, opts.cwd, opts.timeouts, extraEnv);
     try {
       hooks.onProcess?.(session.pid);
       const init = await session.initialize();
@@ -249,10 +267,24 @@ export class AcpAdapter implements AgentAdapter {
     this.caps = { ...this.caps, loadSession: init.agentCapabilities?.loadSession === true };
   }
 
-  private resolve(): ResolvedCommand {
+  private async prepare(): Promise<PreparedEnv> {
+    if (!this.options.prepareEnv) return {};
+    try {
+      return await this.options.prepareEnv();
+    } catch (e) {
+      return {
+        problem: {
+          detail: `cannot prepare the agent environment: ${(e as Error).message}`,
+          hint: this.options.hint ?? `Fix the configuration of "${this.id}".`,
+        },
+      };
+    }
+  }
+
+  private resolve(extraEnv?: Record<string, string>): ResolvedCommand {
     try {
       return resolveCommand(this.options.command, this.options.args ?? [], {
-        env: { ...process.env, ...this.options.env },
+        env: { ...process.env, ...this.options.env, ...extraEnv },
         platform: this.options.platform,
       });
     } catch (e) {
@@ -267,12 +299,13 @@ export class AcpAdapter implements AgentAdapter {
     hooks: SessionHooks,
     cwd: string = root,
     overrides: StartSessionOptions['timeouts'] = {},
+    extraEnv?: Record<string, string>,
   ): Promise<AcpSession> {
     let proc: AgentProcess;
     try {
       proc = await AgentProcess.spawn(command, {
         cwd,
-        env: this.options.env,
+        env: extraEnv ? { ...this.options.env, ...extraEnv } : this.options.env,
         platform: this.options.platform,
         onStderr: hooks.onStderr,
       });

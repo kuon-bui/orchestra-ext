@@ -236,12 +236,15 @@ export function buildRegistryAgentConfigs(loaded: LoadedConfig): AgentConfig[] {
     const builtin = builtins.find((b) => b.id === id);
     // The default config names the adapter bare; the pinned copy shipped with core wins (spec §5).
     const isDefaultCommand = agent.command === DEFAULT_CONFIG.agents?.[id]?.command;
+    // Inside the single executable the built-in launch carries args (`adapter <name>`) before any user args.
+    const launch = builtin && isDefaultCommand ? builtin : undefined;
     result.push({
       id,
       transport: agent.transport,
-      command: builtin && isDefaultCommand ? builtin.command : agent.command,
-      args: agent.args,
+      command: launch ? launch.command : agent.command,
+      args: launch?.args ? [...launch.args, ...(agent.args ?? [])] : agent.args,
       env: agent.env,
+      ...(launch?.prepareEnv ? { prepareEnv: launch.prepareEnv } : {}),
       roles: (agent.roles as AgentRole[]) ?? ['implementer'],
       maxConcurrent: agent.maxConcurrent ?? 1,
       model: agent.model,

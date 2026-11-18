@@ -1,6 +1,7 @@
 import { CORE_VERSION, PROTOCOL_VERSION } from '../index.ts';
 import { runMcp } from '../mcp/cli.ts';
 import { runServe } from '../rpc/serve.ts';
+import { runAdapter } from './adapter.ts';
 import { runAgents } from './agents.ts';
 import { runCancel } from './cancel.ts';
 import { runDecide } from './decide.ts';
@@ -49,6 +50,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       return runServe(rest, io);
     case 'trust':
       return runTrust(rest, io);
+    // Hidden: how the core runs its embedded ACP adapters (see adapter.ts).
+    case 'adapter':
+      return runAdapter(rest, io);
     case 'version':
       io.stdout.write(`${JSON.stringify({ core: CORE_VERSION, protocol: PROTOCOL_VERSION })}\n`);
       return 0;

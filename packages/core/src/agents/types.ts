@@ -6,6 +6,13 @@ import type {
   SessionOptions,
 } from '@orchestra/protocol';
 
+/** Env computed right before an agent launch (see `AgentConfig.prepareEnv`). */
+export type PreparedEnv = {
+  env?: Record<string, string>;
+  /** The agent cannot work: the health check reports it instead of launching the agent. */
+  problem?: { detail: string; hint: string };
+};
+
 export interface AgentAdapter {
   readonly id: string;
   /** Best known so far; refreshed by `healthCheck()` and `startSession()` from the agent's `initialize`. */

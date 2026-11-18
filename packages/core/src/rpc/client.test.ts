@@ -17,7 +17,7 @@ import { acquireCoreLock, readCoreLock, releaseCoreLock, updateCoreLock } from '
 import { killTree } from '../util/process-tree.ts';
 import { createRpcServer } from './server.ts';
 import type { RpcServer } from './server.ts';
-import { RpcClient, connectOrSpawn } from './client.ts';
+import { RpcClient, connectOrSpawn, defaultServeCommand } from './client.ts';
 
 let repo: TempRepo;
 let fx: StoreFixture;
@@ -251,3 +251,16 @@ describe('RpcClient', () => {
   });
 });
 
+
+describe('defaultServeCommand', () => {
+  it('runs main.ts with the current node from source, and the binary itself inside a SEA', () => {
+    const source = defaultServeCommand('/repo', { isSea: () => false, execPath: '/usr/bin/node' });
+    expect(source.command).toBe('/usr/bin/node');
+    expect(source.args.slice(1)).toEqual(['serve', '--repo', '/repo']);
+    expect(source.args[0]?.replaceAll('\\', '/')).toMatch(/\/cli\/main\.ts$/);
+    expect(defaultServeCommand('/repo', { isSea: () => true, execPath: '/opt/orchestra-core' })).toEqual({
+      command: '/opt/orchestra-core',
+      args: ['serve', '--repo', '/repo'],
+    });
+  });
+});

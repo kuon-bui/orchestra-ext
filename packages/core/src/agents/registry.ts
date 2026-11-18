@@ -5,10 +5,13 @@ import type { EventPublisher } from '../store/event-publisher.ts';
 import { systemClock } from '../util/clock.ts';
 import type { Logger } from '../util/log.ts';
 import type { Clock } from '../util/clock.ts';
+import { isSeaBinary } from '../util/sea.ts';
 import { which } from '../util/which.ts';
 import { AcpAdapter } from './acp/acp-adapter.ts';
+import { defaultClaudeDeps, prepareClaudeEnv } from './claude-executable.ts';
+import { EMBEDDED_ADAPTERS } from './embedded-adapters.ts';
 import { providerOf, tierOf } from './model-catalog.ts';
-import type { AgentAdapter } from './types.ts';
+import type { AgentAdapter, PreparedEnv } from './types.ts';
 
 export type AgentConfig = {
   id: string;
@@ -29,6 +32,12 @@ export type AgentConfig = {
   hint?: string;
   /** True when repo layer configured command/args/env without trust approval. */
   untrusted?: boolean;
+  /**
+   * Built-in launches only: extra env computed right before each launch (and health check) from the
+   * configured `env`, such as `CLAUDE_CODE_EXECUTABLE` for claude-agent-acp. A `problem` makes the
+   * health check report the agent not ready without launching it.
+   */
+  prepareEnv?: (agentEnv: Record<string, string>, log?: (message: string) => void) => Promise<PreparedEnv>;
 };
 
 /** Spec §5: the adapter probe is bounded so a hung agent cannot stall the workspace opening. */
@@ -44,20 +53,46 @@ export function resolveBundledBin(bin: string, packageDir: string = CORE_PACKAGE
   return which(path.join(packageDir, 'node_modules', '.bin', bin)) ?? bin;
 }
 
-export function builtinAgents(packageDir: string = CORE_PACKAGE_DIR): AgentConfig[] {
+export type BundledAdapterOptions = {
+  /** Default: `isSeaBinary`. */
+  isSea?: () => boolean;
+  /** The core binary inside a SEA. Default: `process.execPath`. */
+  execPath?: string;
+};
+
+/**
+ * Where an adapter bin runs from: (a) inside the single executable, the adapter embedded in it
+ * (`<core> adapter <bin>`); (b) core's `node_modules/.bin`; (c) the bare name on PATH.
+ */
+export function resolveBundledAdapter(
+  bin: string,
+  packageDir: string = CORE_PACKAGE_DIR,
+  options: BundledAdapterOptions = {},
+): { command: string; args?: string[] } {
+  if (Object.hasOwn(EMBEDDED_ADAPTERS, bin) && (options.isSea ?? isSeaBinary)()) {
+    return { command: options.execPath ?? process.execPath, args: ['adapter', bin] };
+  }
+  return { command: resolveBundledBin(bin, packageDir) };
+}
+
+export function builtinAgents(
+  packageDir: string = CORE_PACKAGE_DIR,
+  options: BundledAdapterOptions = {},
+): AgentConfig[] {
   return [
     {
       id: 'claude',
       transport: 'acp',
-      command: resolveBundledBin('claude-agent-acp', packageDir),
+      ...resolveBundledAdapter('claude-agent-acp', packageDir, options),
       roles: ['planner', 'implementer', 'reviewer'],
       maxConcurrent: 2,
       hint: 'Sign in to Claude Code (run `claude` once and log in)',
+      prepareEnv: (agentEnv, log) => prepareClaudeEnv(agentEnv, defaultClaudeDeps(log)),
     },
     {
       id: 'codex',
       transport: 'acp',
-      command: resolveBundledBin('codex-acp', packageDir),
+      ...resolveBundledAdapter('codex-acp', packageDir, options),
       roles: ['implementer', 'reviewer'],
       maxConcurrent: 2,
       sessionModes: { read_only: 'read-only', ask: 'workspace-write', allow_listed: 'workspace-write' },
@@ -71,8 +106,8 @@ export type AgentRegistryOptions = {
   /** Makes `agent.health_changed` durable (appended in a transaction, emitted after commit). */
   publisher?: EventPublisher;
   clock?: Pick<Clock, 'now'>;
-  /** For misuse worth seeing, such as releasing a slot that was never acquired. */
-  logger?: Pick<Logger, 'warn'>;
+  /** For misuse worth seeing (a slot released but never acquired); `info` for launch preparation. */
+  logger?: Pick<Logger, 'warn'> & Partial<Pick<Logger, 'info'>>;
   /** Replaces the real adapter probe (tests must never spawn real agents for health). */
   probe?: (config: AgentConfig) => Promise<HealthStatus>;
 };
@@ -120,7 +155,7 @@ export class AgentRegistry {
   private readonly healthTimeoutMs: number;
   private readonly publisher?: EventPublisher;
   private readonly clock: Pick<Clock, 'now'>;
-  private readonly logger?: Pick<Logger, 'warn'>;
+  private readonly logger?: Pick<Logger, 'warn'> & Partial<Pick<Logger, 'info'>>;
   private readonly probeOverride?: AgentRegistryOptions['probe'];
   private readonly entries = new Map<string, HealthEntry>();
   private readonly probing = new Map<string, Promise<HealthStatus>>();
@@ -391,7 +426,11 @@ export class AgentRegistry {
 
   private adapterFor(config: AgentConfig, startupTimeoutMs?: number): AcpAdapter | undefined {
     if (config.transport !== 'acp') return undefined;
+    const prepare = config.prepareEnv;
+    const info = this.logger?.info?.bind(this.logger);
+    const log = info ? (message: string) => info(message, { agentId: config.id }) : undefined;
     return new AcpAdapter({
+      prepareEnv: prepare ? () => prepare(config.env ?? {}, log) : undefined,
       id: config.id,
       command: config.command,
       args: config.args,

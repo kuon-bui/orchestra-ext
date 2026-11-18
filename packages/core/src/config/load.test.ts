@@ -388,6 +388,18 @@ describe('loadConfig', () => {
     expect(codexCfg?.sessionModes).toEqual({ read_only: 'read-only', ask: 'workspace-write', allow_listed: 'workspace-write' });
   });
 
+  it('buildRegistryAgentConfigs keeps the built-in launch (args, env preparation) for the default command only', () => {
+    const builtin = buildRegistryAgentConfigs(loadConfig(repoDir, { homeDir })).find((c) => c.id === 'claude');
+    expect(typeof builtin?.prepareEnv).toBe('function');
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({ agents: { claude: { transport: 'acp', command: 'my-claude', args: ['--x'] } } }),
+    );
+    const custom = buildRegistryAgentConfigs(loadConfig(repoDir, { homeDir })).find((c) => c.id === 'claude');
+    expect(custom).toMatchObject({ command: 'my-claude', args: ['--x'] });
+    expect(custom?.prepareEnv).toBeUndefined();
+  });
+
   it('builds registry agent configs with untrusted: true for untrusted agents without mutating config', () => {
     const repoConfig = {
       agents: {

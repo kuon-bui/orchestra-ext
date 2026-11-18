@@ -1,10 +1,11 @@
 // Builds dist/sea/orchestra-core(.exe): esbuild bundle -> Node SEA blob injected into a copy of this `node`.
 // Uses Node's own `--build-sea` (no postject), so the node that runs this script is the node that ships.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { readClaudeSdkPackages } from '../packages/core/src/agents/claude-executable.ts';
 import { readPromptTemplates } from '../packages/core/src/orchestrator/prompts.ts';
 import { readMigrations } from '../packages/core/src/store/migrate.ts';
 
@@ -17,6 +18,16 @@ const exe = path.join(outDir, process.platform === 'win32' ? 'orchestra-core.exe
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
 
+const claudeSdkPackages = readClaudeSdkPackages(readFileSync(path.join(root, 'pnpm-lock.yaml'), 'utf8'));
+const claudeKeys = Object.keys(claudeSdkPackages);
+if (claudeKeys.length === 0) throw new Error('build-sea: no Claude Code platform packages in pnpm-lock.yaml');
+const claudeAcpVersion = JSON.parse(
+  readFileSync(
+    path.join(root, 'packages', 'core', 'node_modules', '@agentclientprotocol', 'claude-agent-acp', 'package.json'),
+    'utf8',
+  ),
+).version;
+
 await build({
   entryPoints: [path.join(root, 'packages', 'core', 'src', 'cli', 'main.ts')],
   outfile: bundle,
@@ -26,8 +37,13 @@ await build({
   target: 'node24',
   logLevel: 'warning',
   // Dev-only built-in agent: `run-once --agent mock` is not available in the binary (use --agent-command).
+  // claude-agent-acp is NOT external: its pinned node_modules copy (and its dependencies, not the 285 MB
+  // native Claude Code binary) is bundled as a lazily evaluated part of this bundle, run by
+  // `orchestra-core adapter claude-agent-acp` (a SEA cannot import() a file from disk).
   external: ['@orchestra/mock-agent'],
   define: {
+    // Pinned per-platform Claude Code packages for the one-time download, integrity from the lockfile.
+    __ORCHESTRA_CLAUDE_SDK_PACKAGES__: JSON.stringify(claudeSdkPackages),
     __ORCHESTRA_MIGRATIONS__: JSON.stringify(
       readMigrations(path.join(root, 'packages', 'core', 'src', 'store', 'migrations')),
     ),
@@ -94,4 +110,8 @@ if (process.platform === 'darwin') {
 const mb = (file) => (statSync(file).size / 1024 / 1024).toFixed(1);
 console.log(
   `build-sea: ${path.relative(root, exe)} ${mb(exe)} MB (bundle ${mb(bundle)} MB, node ${process.version})`,
+);
+console.log(
+  `build-sea: embedded claude-agent-acp ${claudeAcpVersion}; Claude Code download pinned for ${claudeKeys.join(', ')} ` +
+    `@ ${claudeSdkPackages[claudeKeys[0]].version}`,
 );

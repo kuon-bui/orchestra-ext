@@ -1,11 +1,17 @@
 import { accessSync, constants, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { isSeaBinary } from './sea.ts';
 
 export type WhichOptions = {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   /** Base for commands given as a relative path with a separator (`./bin/x`). */
   cwd?: string;
+};
+
+export type ResolveCommandOptions = WhichOptions & {
+  /** Inside the single executable `process.execPath` is the core binary, not Node. Default: `isSeaBinary`. */
+  isSea?: () => boolean;
 };
 
 export type ResolvedCommand = { file: string; args: string[] };
@@ -96,13 +102,14 @@ export function parseNodeCmdShim(shimPath: string, content: string): string | un
  *
  * Batch files cannot be spawned without `cmd.exe`, and quoting arguments safely for `cmd.exe` is
  * notoriously fragile (BatBadBut), so `.cmd`/`.bat` are only accepted when they are npm/pnpm shims
- * for a Node script: that script is run directly with the current Node (`process.execPath`). Any
+ * for a Node script: that script is run directly with the current Node (`process.execPath`), or,
+ * inside the single executable (whose `process.execPath` is not Node), with `node` found on PATH. Any
  * other batch file is rejected.
  */
 export function resolveCommand(
   command: string,
   args: readonly string[],
-  options: WhichOptions = {},
+  options: ResolveCommandOptions = {},
 ): ResolvedCommand {
   const platform = options.platform ?? process.platform;
   const file = which(command, options);
@@ -122,7 +129,19 @@ export function resolveCommand(
         `${file} is a batch file that is not a Node bin shim; batch files are not run (no shell)`,
       );
     }
-    return { file: process.execPath, args: [script, ...args] };
+    return { file: nodeFor(command, file, options), args: [script, ...args] };
   }
   return { file, args: [...args] };
+}
+
+function nodeFor(command: string, shim: string, options: ResolveCommandOptions): string {
+  if (!(options.isSea ?? isSeaBinary)()) return process.execPath;
+  const node = which('node', { env: options.env, platform: options.platform });
+  if (node === undefined || /\.(cmd|bat)$/i.test(node)) {
+    throw new CommandResolutionError(
+      command,
+      `${shim} is a Node.js script shim, but Node.js (\`node\`) was not found on PATH`,
+    );
+  }
+  return node;
 }

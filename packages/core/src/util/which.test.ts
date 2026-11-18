@@ -108,6 +108,26 @@ describe('resolveCommand', () => {
     });
   });
 
+  it.runIf(process.platform === 'win32')('runs a Node .cmd shim through node on PATH inside a SEA', () => {
+    const target = path.join(dir, 'pkg', 'bin.js');
+    mkdirSync(path.dirname(target));
+    writeFileSync(target, '');
+    writeFileSync(path.join(dir, 'agent.cmd'), `@"%~dp0\\node.exe" "%~dp0\\pkg\\bin.js" %*\r\n`);
+    const nodeDir = path.join(dir, 'nodejs');
+    mkdirSync(nodeDir);
+    const node = path.join(nodeDir, 'node.exe');
+    writeFileSync(node, '');
+    const env = { Path: `${dir};${nodeDir}`, PATHEXT: '.EXE;.CMD' };
+    // process.execPath is the core binary there, which is not Node.
+    expect(resolveCommand('agent', ['--acp'], { env, isSea: () => true })).toEqual({
+      file: node,
+      args: [target, '--acp'],
+    });
+    expect(() =>
+      resolveCommand('agent', [], { env: { Path: dir, PATHEXT: '.CMD' }, isSea: () => true }),
+    ).toThrow(/Node\.js/);
+  });
+
   it.runIf(process.platform === 'win32')('refuses other batch files', () => {
     writeFileSync(path.join(dir, 'evil.bat'), '@echo off\r\ndel /q *\r\n');
     expect(() => resolveCommand('evil', [], { env: { Path: dir, PATHEXT: '.BAT' } })).toThrow(

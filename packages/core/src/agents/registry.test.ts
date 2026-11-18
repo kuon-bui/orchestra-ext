@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { MOCK_AGENT_MAIN, scenarioPath } from '@orchestra/mock-agent';
@@ -95,6 +95,71 @@ describe('builtin agents', () => {
       expect(path.isAbsolute(agent.command)).toBe(true);
       expect(agent.command.replaceAll(path.sep, '/')).toContain('/node_modules/.bin/');
     }
+  });
+
+  it('runs claude through the core binary itself inside a SEA', () => {
+    const pkg = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'orchestra-bin-')));
+    dirs.push(pkg);
+    const exe = path.join(pkg, 'orchestra-core.exe');
+    const [claude, codex] = builtinAgents(pkg, { isSea: () => true, execPath: exe });
+    expect(claude).toMatchObject({ command: exe, args: ['adapter', 'claude-agent-acp'] });
+    expect(typeof claude?.prepareEnv).toBe('function');
+    // Codex is not embedded: node_modules/.bin, then PATH.
+    expect(codex?.command).toBe('codex-acp');
+    expect(codex?.args).toBeUndefined();
+  });
+
+  it('keeps the node_modules/.bin adapter outside a SEA', () => {
+    const [claude] = builtinAgents(undefined, { isSea: () => false, execPath: 'never-used' });
+    expect(claude?.command.replaceAll(path.sep, '/')).toContain('/node_modules/.bin/claude-agent-acp');
+    expect(claude?.args).toBeUndefined();
+    expect(typeof claude?.prepareEnv).toBe('function');
+  });
+
+  it('passes the prepared env to the agent process', async () => {
+    const tmp = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'orchestra-env-')));
+    dirs.push(tmp);
+    const out = path.join(tmp, 'env.txt');
+    const seen: Record<string, string>[] = [];
+    const registry = new AgentRegistry([
+      mock({
+        id: 'envy',
+        args: [
+          '-e',
+          `require('fs').writeFileSync(${JSON.stringify(out)}, process.env.CLAUDE_CODE_EXECUTABLE ?? ''); process.exit(1)`,
+        ],
+        env: { FROM_CONFIG: '1' },
+        prepareEnv: async (agentEnv) => {
+          seen.push(agentEnv);
+          return { env: { CLAUDE_CODE_EXECUTABLE: '/resolved/claude' } };
+        },
+      }),
+    ]);
+    const health = await registry.healthCheck('envy');
+    expect(health.ready).toBe(false);
+    expect(seen).toEqual([{ FROM_CONFIG: '1' }]);
+    expect(readFileSync(out, 'utf8')).toBe('/resolved/claude');
+  });
+
+  it('reports a prepare problem as not ready with its hint, without launching', async () => {
+    const registry = new AgentRegistry([
+      mock({
+        id: 'claude',
+        // A launch would fail differently: the command does not exist.
+        command: 'orchestra-no-such-agent',
+        hint: 'Sign in',
+        prepareEnv: async () => ({
+          problem: { detail: 'download failed: offline', hint: 'Install Claude Code' },
+        }),
+      }),
+    ]);
+    const health = await registry.healthCheck('claude');
+    expect(health).toMatchObject({
+      ready: false,
+      installed: false,
+      detail: 'download failed: offline',
+      hint: 'Install Claude Code',
+    });
   });
 
   it('prefers the package bin over PATH and falls back to the bare name', () => {

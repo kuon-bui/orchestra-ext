@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { ErrorCodes, OrchestraError, PROTOCOL_VERSION } from '@orchestra/protocol';
 import type { CoreEvent, RpcMethodName, RpcParams, RpcResult } from '@orchestra/protocol';
+import { isSeaBinary } from '../util/sea.ts';
 import { readCoreLock } from './lock.ts';
 
 export type ConnectOrSpawnOptions = {
@@ -172,6 +173,20 @@ function sleep(ms: number): Promise<void> {
 
 const DEFAULT_MAIN_PATH = fileURLToPath(new URL('../cli/main.ts', import.meta.url));
 
+/**
+ * How to start `serve` for `repoPath` with this same core: `node main.ts serve …` from source, or the
+ * single executable itself (`orchestra-core serve …`: it is not Node and takes no script argument).
+ */
+export function defaultServeCommand(
+  repoPath: string,
+  options: { isSea?: () => boolean; execPath?: string } = {},
+): { command: string; args: string[] } {
+  const command = options.execPath ?? process.execPath;
+  const serve = ['serve', '--repo', repoPath];
+  const sea = (options.isSea ?? isSeaBinary)();
+  return { command, args: sea ? serve : [DEFAULT_MAIN_PATH, ...serve] };
+}
+
 export async function connectOrSpawn(
   repoPath: string,
   options: ConnectOrSpawnOptions = {},
@@ -215,8 +230,7 @@ export async function connectOrSpawn(
   }
 
   // 2. Spawn core server detached
-  const cmd = options.spawnCommand?.command ?? process.execPath;
-  const args = options.spawnCommand?.args ?? [DEFAULT_MAIN_PATH, 'serve', '--repo', repoPath];
+  const { command: cmd, args } = options.spawnCommand ?? defaultServeCommand(repoPath);
 
   const child = spawn(cmd, args, {
     detached: true,
