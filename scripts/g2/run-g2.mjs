@@ -16,7 +16,6 @@
 // exits 1 (spec §5.5).
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -25,7 +24,8 @@ import { _electron as electron } from 'playwright';
 import { repoHash } from '../../packages/core/src/util/paths.ts';
 import { TESTIDS } from '../../packages/web-ui/src/testids.ts';
 import { prepareSampleRepo, TASK_DESCRIPTION, TASK_TITLE } from '../g1/task.mjs';
-import { cleanupInstructions, retryAccepted, retryStep } from './driver-logic.mjs';
+import { lastEventSeq, subtaskEventsSince } from './core-db.mjs';
+import { cleanupInstructions, clickAnsweringPermissions, pollRetryAccepted, retryStep } from './driver-logic.mjs';
 import { G2_DEFAULT_SCENARIO, G2_SCENARIOS, writeMockHome } from './mock-home.mjs';
 import { describeEditors, openBoard, tid, waitForOrchestraGitTab } from './webview.mjs';
 
@@ -289,17 +289,10 @@ try {
 
   /**
    * Every click first answers a pending permission question, and a click the permission modal blocks is retried
-   * after answering it, so a question never waits behind board navigation (120 s auto-deny).
+   * after answering it, so a question never waits behind board navigation (120 s auto-deny). Full 10 s timeout
+   * unless a question was pending (driver-logic.mjs).
    */
-  const click = async (selector) => {
-    await answerPermission();
-    try {
-      await rawClick(selector, 5_000);
-    } catch (err) {
-      if (!(await answerPermission())) throw err;
-      await rawClick(selector);
-    }
-  };
+  const click = (selector) => clickAnsweringPermissions({ answerPermission, rawClick }, selector);
 
   await click(tid(TESTIDS.newTaskButton));
   await frame.locator(tid(TESTIDS.taskTitleInput)).fill(TASK_TITLE);
@@ -330,17 +323,15 @@ try {
     await click(tid(TESTIDS.navTab(screen)));
   };
 
-  /** Events of this task from the core DB (read-only), to confirm what a click did. */
-  const taskEvents = () => {
-    if (!existsSync(dbPath)) return [];
-    const db = new DatabaseSync(dbPath, { readOnly: true });
+  /** Last event seq of the task before a click; 0 if the DB cannot be read (safe: one retry per subtask). */
+  const lastSeq = () => {
     try {
-      return db.prepare('SELECT seq, type, payload_json FROM events WHERE task_id = ? ORDER BY seq').all(taskId);
-    } finally {
-      db.close();
+      return lastEventSeq(dbPath, taskId);
+    } catch (err) {
+      log(`Could not read the last event seq (using 0): ${err instanceof Error ? err.message : err}`);
+      return 0;
     }
   };
-  const lastSeq = () => taskEvents().at(-1)?.seq ?? 0;
 
   /**
    * Clicks Retry once on each failed/blocked subtask and checks in the core DB that the retry was accepted; a
@@ -365,11 +356,16 @@ try {
       const entry = { key, clickedAt: new Date().toISOString(), accepted: false };
       retried.push(entry);
       log(`Subtask ${key} failed: clicked Retry (the one allowed retry)`);
-      const until = Date.now() + 15_000;
-      while (!entry.accepted && Date.now() < until) {
-        entry.accepted = retryAccepted(taskEvents(), key, sinceSeq);
-        if (!entry.accepted) await sleep(250);
-      }
+      // Only the subtask.state_changed rows after the click are read (SQL filter); a busy or briefly unreadable DB
+      // is logged and counts as "not yet", never as a failed retry.
+      entry.accepted = await pollRetryAccepted({
+        read: (since) => subtaskEventsSince(dbPath, taskId, since),
+        key,
+        sinceSeq,
+        timeoutMs: 15_000,
+        log,
+        sleep,
+      });
       if (!entry.accepted) {
         throw new Error(
           `Retry of subtask ${key} was not accepted: no "user retry" transition in the core within 15 s of the click (the subtask.retry call failed or was refused)`,

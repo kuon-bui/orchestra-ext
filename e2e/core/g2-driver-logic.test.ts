@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { cleanupInstructions, retryAccepted, retryStep } from '../../scripts/g2/driver-logic.mjs';
+import {
+  cleanupInstructions,
+  clickAnsweringPermissions,
+  pollRetryAccepted,
+  retryAccepted,
+  retryStep,
+} from '../../scripts/g2/driver-logic.mjs';
 
 const ev = (seq: number, type: string, payload: Record<string, unknown>) => ({
   seq,
@@ -58,9 +64,131 @@ describe('cleanupInstructions', () => {
     expect(text).toContain('C:\\t\\orchestra-sample-y');
   });
 
+  it('warns that the core keeps running the task and its agents until the core is killed', () => {
+    const text = cleanupInstructions({ platform: 'win32', idePid: 1, corePid: 222, tmpRoot: 'C:\\t', repoPath: 'C:\\s\\r' });
+    expect(text).toMatch(/core keeps running the task/);
+    expect(text).toMatch(/agents .*may still be running and using quota/);
+    expect(text).toMatch(/Killing the core stops them: taskkill \/PID 222 \/T \/F/);
+  });
+
+  it('says how to stop running agents when the core pid is unknown', () => {
+    const text = cleanupInstructions({ platform: 'win32', idePid: 111, tmpRoot: 'C:\\t', repoPath: 'C:\\s\\r' });
+    expect(text).toMatch(/core keeps running the task/);
+    expect(text).toMatch(/orchestra-core/);
+  });
+
   it('uses kill on other platforms and says when the core pid is unknown', () => {
     const text = cleanupInstructions({ platform: 'linux', idePid: 111, tmpRoot: '/tmp/g', repoPath: '/tmp/s/sample-repo' });
     expect(text).toContain('kill 111');
     expect(text).toMatch(/core: no core\.lock/);
+  });
+});
+
+describe('clickAnsweringPermissions', () => {
+  const setup = (opts: { pending: boolean[]; failFirst?: boolean }) => {
+    const calls: Array<{ selector: string; timeout: number | undefined }> = [];
+    const pending = [...opts.pending];
+    let clicks = 0;
+    return {
+      calls,
+      deps: {
+        answerPermission: async () => pending.shift() ?? false,
+        rawClick: async (selector: string, timeout?: number) => {
+          calls.push({ selector, timeout });
+          if (opts.failFirst && clicks++ === 0) throw new Error('blocked by modal');
+        },
+      },
+    };
+  };
+
+  it('keeps the full 10 s timeout when no permission is pending', async () => {
+    const { calls, deps } = setup({ pending: [false] });
+    await clickAnsweringPermissions(deps, '#x');
+    expect(calls).toEqual([{ selector: '#x', timeout: 10_000 }]);
+  });
+
+  it('does not retry a click that failed with no permission pending', async () => {
+    const { calls, deps } = setup({ pending: [false, false], failFirst: true });
+    await expect(clickAnsweringPermissions(deps, '#x')).rejects.toThrow('blocked by modal');
+    expect(calls).toEqual([{ selector: '#x', timeout: 10_000 }]);
+  });
+
+  it('uses a short first try only after answering a pending permission, then clicks again after the next one', async () => {
+    const { calls, deps } = setup({ pending: [true, true], failFirst: true });
+    await clickAnsweringPermissions(deps, '#x');
+    expect(calls).toEqual([
+      { selector: '#x', timeout: 5_000 },
+      { selector: '#x', timeout: 10_000 },
+    ]);
+  });
+
+  it('answers a permission that popped up during a full-length click and clicks again', async () => {
+    const { calls, deps } = setup({ pending: [false, true], failFirst: true });
+    await clickAnsweringPermissions(deps, '#x');
+    expect(calls.map((c) => c.timeout)).toEqual([10_000, 10_000]);
+  });
+});
+
+describe('pollRetryAccepted', () => {
+  const accepted = [ev(21, 'subtask.state_changed', { key: 'S1', from: 'failed', to: 'ready', reason: 'user retry' })];
+  const fakeClock = () => {
+    let now = 0;
+    return { now: () => now, sleep: async (ms: number) => void (now += ms) };
+  };
+
+  it('treats a DB read error as "not yet", logs it and keeps polling', async () => {
+    const clock = fakeClock();
+    const logs: string[] = [];
+    let reads = 0;
+    const ok = await pollRetryAccepted({
+      read: () => {
+        reads++;
+        if (reads < 3) throw new Error('database is locked');
+        return accepted;
+      },
+      key: 'S1',
+      sinceSeq: 20,
+      timeoutMs: 15_000,
+      log: (m) => logs.push(m),
+      ...clock,
+    });
+    expect(ok).toBe(true);
+    expect(reads).toBe(3);
+    expect(logs).toHaveLength(2);
+    expect(logs[0]).toMatch(/database is locked/);
+  });
+
+  it('returns false when no accepted retry shows up before the timeout, even if every read fails', async () => {
+    const clock = fakeClock();
+    const ok = await pollRetryAccepted({
+      read: () => {
+        throw new Error('SQLITE_BUSY');
+      },
+      key: 'S1',
+      sinceSeq: 20,
+      timeoutMs: 1_000,
+      log: () => {},
+      ...clock,
+    });
+    expect(ok).toBe(false);
+    expect(clock.now()).toBeGreaterThanOrEqual(1_000);
+  });
+
+  it('passes sinceSeq to the read and ignores rows of other subtasks', async () => {
+    const clock = fakeClock();
+    const seen: number[] = [];
+    const ok = await pollRetryAccepted({
+      read: (since) => {
+        seen.push(since);
+        return [ev(21, 'subtask.state_changed', { key: 'S2', from: 'failed', to: 'ready', reason: 'user retry' })];
+      },
+      key: 'S1',
+      sinceSeq: 20,
+      timeoutMs: 500,
+      log: () => {},
+      ...clock,
+    });
+    expect(ok).toBe(false);
+    expect(new Set(seen)).toEqual(new Set([20]));
   });
 });
