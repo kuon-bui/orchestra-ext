@@ -95,6 +95,7 @@ export function createMockVscode() {
   const executedCommands: { command: string; args: unknown[] }[] = [];
   const registeredCommands = new Map<string, (...args: unknown[]) => unknown>();
   const messages: { level: 'info' | 'warn' | 'error'; message: string; items: string[] }[] = [];
+  const settings = new Map<string, unknown>();
 
   return {
     Uri: MockUri,
@@ -118,6 +119,7 @@ export function createMockVscode() {
       getExecuted: () => executedCommands,
     },
     window: {
+      state: { focused: true },
       activeTextEditor: undefined as { document: { getText: (range?: unknown) => string } } | undefined,
       showInformationMessage: async (message: string, ...items: string[]) => {
         messages.push({ level: 'info', message, items });
@@ -176,6 +178,16 @@ export function createMockVscode() {
       getMessages: () => messages,
     },
     workspace: {
+      // Settings are keyed `section.key`; tests set them with `setSetting`.
+      getConfiguration: (section?: string) => ({
+        get: <T>(key: string, defaultValue?: T): T | undefined => {
+          const full = section ? `${section}.${key}` : key;
+          return (settings.has(full) ? settings.get(full) : defaultValue) as T | undefined;
+        },
+      }),
+      setSetting: (key: string, value: unknown) => {
+        settings.set(key, value);
+      },
       registerTextDocumentContentProvider: (scheme: string, provider: unknown) => {
         void scheme;
         void provider;

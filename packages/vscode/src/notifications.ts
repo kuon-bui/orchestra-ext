@@ -1,0 +1,232 @@
+import type * as vscode from 'vscode';
+import type { CoreEvent, TaskDetail, UiView } from '@orchestra/protocol';
+import type { CoreManager } from './core-manager.ts';
+
+export type NotificationControllerOptions = {
+  coreManager: CoreManager;
+  vscode?: typeof vscode;
+  /** True when the board webview is on screen. */
+  isBoardVisible: () => boolean;
+  /** Brings the board forward on a task and view. */
+  revealBoard: (payload: { taskId: string; view?: UiView }) => Promise<void> | void;
+};
+
+type PermissionOption = { optionId: string; name: string; kind: string };
+
+const OPEN_BOARD = 'Open Board';
+const APPROVE_PLAN = 'Approve Plan';
+/** The core turns allow_always into allow once, so it is not offered. */
+const OFFERED_KINDS = new Set(['allow_once', 'reject_once', 'reject']);
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+function nonEmpty(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/**
+ * Shows native IDE notifications when Orchestra needs the user: a permission request, a plan to approve, a
+ * task to review, a failed or blocked subtask. Permissions and plans can be answered from the notification.
+ * Every decision goes through the CoreManager connection, so the core records it as coming from the IDE.
+ */
+export class NotificationController {
+  private readonly vsc: typeof vscode;
+  private readonly coreManager: CoreManager;
+  private readonly isBoardVisible: () => boolean;
+  private readonly revealBoard: NotificationControllerOptions['revealBoard'];
+  private readonly unsub: () => void;
+  private readonly titles = new Map<string, string>();
+  private readonly notifiedRequests = new Set<string>();
+  private readonly resolvedRequests = new Set<string>();
+  /** Keys of `<id>:<state>` that are currently notified; cleared when the item leaves that state. */
+  private readonly activeStates = new Set<string>();
+  private disposed = false;
+
+  constructor(options: NotificationControllerOptions) {
+    this.vsc = options.vscode ?? (globalThis as unknown as { vscode: typeof vscode }).vscode;
+    this.coreManager = options.coreManager;
+    this.isBoardVisible = options.isBoardVisible;
+    this.revealBoard = options.revealBoard;
+    this.unsub = options.coreManager.onEvent((event) => {
+      // Never let a notification problem reach the event dispatcher.
+      void this.handle(event).catch(() => {});
+    });
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.unsub();
+  }
+
+  private async handle(event: CoreEvent): Promise<void> {
+    switch (event.type) {
+      case 'permission.resolved': {
+        const requestId = nonEmpty(asRecord(event.payload)['requestId']);
+        if (requestId) this.resolvedRequests.add(requestId);
+        return;
+      }
+      case 'permission.requested':
+        return this.onPermissionRequested(event);
+      case 'task.state_changed':
+        return this.onTaskState(event);
+      case 'subtask.state_changed':
+        return this.onSubtaskState(event);
+      default:
+        return;
+    }
+  }
+
+  /** Off by setting, or the user is already looking at the board (its own modal or screen is in front). */
+  private shouldShow(): boolean {
+    const enabled = this.vsc.workspace.getConfiguration?.('orchestra')?.get<boolean>('notifications', true);
+    if (enabled === false) return false;
+    const focused = this.vsc.window.state?.focused === true;
+    return !(focused && this.isBoardVisible());
+  }
+
+  /** True the first time an id/state pair is seen; it re-arms once the item leaves that state. */
+  private enterState(id: string, from: unknown, to: string): boolean {
+    if (typeof from === 'string') this.activeStates.delete(`${id}:${from}`);
+    const key = `${id}:${to}`;
+    if (this.activeStates.has(key)) return false;
+    this.activeStates.add(key);
+    return true;
+  }
+
+  private async onPermissionRequested(event: CoreEvent): Promise<void> {
+    const payload = asRecord(event.payload);
+    const requestId = nonEmpty(payload['requestId']);
+    const taskId = event.taskId;
+    if (!requestId || !taskId) return;
+    if (this.notifiedRequests.has(requestId)) return;
+    this.notifiedRequests.add(requestId);
+    if (!this.shouldShow()) return;
+
+    const tool = nonEmpty(payload['tool']) ?? 'A tool';
+    const detail = asRecord(payload['detail']);
+    const target = nonEmpty(detail['command']) ?? nonEmpty(detail['path']) ?? tool;
+    const options = (Array.isArray(payload['options']) ? payload['options'] : [])
+      .map((o) => asRecord(o) as unknown as PermissionOption)
+      .filter((o) => OFFERED_KINDS.has(o.kind) && nonEmpty(o.name) && nonEmpty(o.optionId));
+    const byLabel = new Map<string, string>();
+    for (const o of options) if (!byLabel.has(o.name)) byLabel.set(o.name, o.optionId);
+
+    const choice = await this.vsc.window.showWarningMessage(
+      `Orchestra: ${tool} wants to run \`${target}\``,
+      ...byLabel.keys(),
+      OPEN_BOARD,
+    );
+    if (this.disposed || !choice) return;
+    if (choice === OPEN_BOARD) return this.open(taskId, 'board');
+
+    const optionId = byLabel.get(choice);
+    if (!optionId) return;
+    if (this.resolvedRequests.has(requestId)) {
+      await this.vsc.window.showInformationMessage('Orchestra: this request was already answered');
+      return;
+    }
+    try {
+      await this.coreManager.call('permission.respond', { requestId, optionId });
+    } catch (err) {
+      await this.vsc.window.showErrorMessage(`Orchestra: could not answer the request: ${errorText(err)}`);
+    }
+  }
+
+  private async onTaskState(event: CoreEvent): Promise<void> {
+    const payload = asRecord(event.payload);
+    const to = payload['to'];
+    const taskId = event.taskId;
+    if (!taskId || typeof to !== 'string') return;
+    const first = this.enterState(taskId, payload['from'], to);
+    if (!first || !this.shouldShow()) return;
+
+    if (to === 'awaiting_plan_approval') {
+      const title = await this.titleOf(taskId);
+      const choice = await this.vsc.window.showInformationMessage(
+        `Orchestra: the plan for "${title}" is ready`,
+        APPROVE_PLAN,
+        OPEN_BOARD,
+      );
+      if (this.disposed) return;
+      if (choice === APPROVE_PLAN) return this.approvePlan(taskId, title);
+      if (choice === OPEN_BOARD) return this.open(taskId, 'plan');
+    } else if (to === 'awaiting_user_review') {
+      const title = await this.titleOf(taskId);
+      // No merge button: that decision needs the diff.
+      const choice = await this.vsc.window.showInformationMessage(
+        `Orchestra: "${title}" is ready for review`,
+        OPEN_BOARD,
+      );
+      if (!this.disposed && choice === OPEN_BOARD) return this.open(taskId, 'diff');
+    }
+  }
+
+  private async onSubtaskState(event: CoreEvent): Promise<void> {
+    const payload = asRecord(event.payload);
+    const to = payload['to'];
+    const taskId = event.taskId;
+    if (!taskId || typeof to !== 'string') return;
+    const id = nonEmpty(payload['subtaskId']) ?? `${taskId}/${nonEmpty(payload['key']) ?? ''}`;
+    const first = this.enterState(id, payload['from'], to);
+    if (!first || (to !== 'failed' && to !== 'blocked') || !this.shouldShow()) return;
+
+    const key = nonEmpty(payload['key']) ?? id;
+    // Retry, Skip and Reassign live on the board.
+    const choice = await this.vsc.window.showWarningMessage(`Orchestra: subtask ${key} ${to}`, OPEN_BOARD);
+    if (!this.disposed && choice === OPEN_BOARD) return this.open(taskId, 'board');
+  }
+
+  private async approvePlan(taskId: string, title: string): Promise<void> {
+    try {
+      const detail = (await this.coreManager.call('task.get', { taskId })) as TaskDetail;
+      if (detail.task.state !== 'awaiting_plan_approval') {
+        await this.vsc.window.showInformationMessage(
+          `Orchestra: the plan for "${title}" is no longer waiting for approval`,
+        );
+        return;
+      }
+      const proposed = detail.plans.filter((p) => p.status === 'proposed');
+      const candidates = proposed.length > 0 ? proposed : detail.plans;
+      const version = Math.max(...candidates.map((p) => p.version));
+      if (!Number.isFinite(version)) {
+        await this.vsc.window.showErrorMessage(`Orchestra: the plan for "${title}" has no version to approve`);
+        return;
+      }
+      await this.coreManager.call('plan.approve', { taskId, version });
+      await this.vsc.window.showInformationMessage(`Orchestra: approved the plan for "${title}"`);
+    } catch (err) {
+      await this.vsc.window.showErrorMessage(`Orchestra: could not approve the plan: ${errorText(err)}`);
+    }
+  }
+
+  private async open(taskId: string, view: UiView): Promise<void> {
+    try {
+      await this.revealBoard({ taskId, view });
+    } catch (err) {
+      await this.vsc.window.showErrorMessage(`Orchestra: could not open the board: ${errorText(err)}`);
+    }
+  }
+
+  /** Task title, looked up once per task; the task id when the lookup fails. */
+  private async titleOf(taskId: string): Promise<string> {
+    const cached = this.titles.get(taskId);
+    if (cached) return cached;
+    try {
+      const detail = (await this.coreManager.call('task.get', { taskId })) as TaskDetail;
+      const title = nonEmpty(detail.task.title);
+      if (title) {
+        this.titles.set(taskId, title);
+        return title;
+      }
+    } catch {
+      // fall through to the id
+    }
+    return taskId;
+  }
+}

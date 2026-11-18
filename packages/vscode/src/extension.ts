@@ -9,6 +9,7 @@ import { CoreManager } from './core-manager.ts';
 import { resolveCorePath } from './core-path.ts';
 import { OrchestraGitContentProvider } from './diff-provider.ts';
 import { registerMcpDefinitionProvider } from './mcp-provider.ts';
+import { NotificationController } from './notifications.ts';
 import { StatusBarController } from './status-bar.ts';
 
 export type ActivateOptions = {
@@ -18,6 +19,7 @@ export type ActivateOptions = {
 
 let activeCoreManager: CoreManager | undefined;
 let activeStatusBar: StatusBarController | undefined;
+let activeNotifications: NotificationController | undefined;
 
 function getRuntimeVscode(): typeof vscode {
   try {
@@ -111,6 +113,16 @@ export async function activate(
       statusBar.setState('connected');
     }
   });
+
+  // 3b. Native notifications: approve from the toast or click through to the board
+  const notifications = new NotificationController({
+    coreManager,
+    vscode: vsc,
+    isBoardVisible: () => boardProvider.isVisible(),
+    revealBoard: (payload) => boardProvider.reveal(payload, { preserveFocus: false }),
+  });
+  activeNotifications = notifications;
+  context.subscriptions.push(notifications);
 
   // 4. Commands
   context.subscriptions.push(
@@ -210,6 +222,8 @@ export async function activate(
 export function deactivate(): void {
   activeStatusBar?.dispose();
   activeStatusBar = undefined;
+  activeNotifications?.dispose();
+  activeNotifications = undefined;
   activeCoreManager?.dispose();
   activeCoreManager = undefined;
 }

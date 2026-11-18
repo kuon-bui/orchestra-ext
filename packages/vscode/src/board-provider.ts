@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import type * as vscode from 'vscode';
-import type { RpcMethodName, RpcParams } from '@orchestra/protocol';
+import type { RpcMethodName, RpcParams, UiView } from '@orchestra/protocol';
 import { OrchestraError } from '@orchestra/protocol';
 import type { CoreManager } from './core-manager.ts';
 
@@ -11,6 +11,8 @@ export type BoardViewProviderOptions = {
   vscode?: typeof vscode;
 };
 
+export type RevealPayload = { taskId: string; view?: UiView };
+
 export class BoardViewProvider {
   public static readonly viewType = 'orchestra.board';
 
@@ -18,6 +20,8 @@ export class BoardViewProvider {
   private readonly coreManager: CoreManager;
   private readonly vscodeApi: typeof vscode;
   private view?: vscode.WebviewView;
+  /** A reveal asked for before the board had loaded; it is delivered once the board talks to us. */
+  private pendingReveal?: RevealPayload;
 
   constructor(options: BoardViewProviderOptions) {
     this.extensionUri = options.extensionUri;
@@ -39,6 +43,8 @@ export class BoardViewProvider {
     // Forward incoming webview requests
     webviewView.webview.onDidReceiveMessage(async (message: unknown) => {
       if (typeof message !== 'object' || message === null) return;
+      // The first message proves the board's script is running and can take events.
+      this.flushPendingReveal();
       const msg = message as {
         jsonrpc?: string;
         id?: string | number;
@@ -64,25 +70,56 @@ export class BoardViewProvider {
       });
     });
 
-    // Handle ui.reveal_requested
+    // Handle ui.reveal_requested: keep the user's focus where it is.
     const unsubReveal = this.coreManager.onRevealRequested((payload) => {
-      webviewView.show?.(true);
-      void webviewView.webview.postMessage({
-        jsonrpc: '2.0',
-        method: 'event',
-        params: {
-          seq: 0,
-          taskId: payload.taskId,
-          type: 'ui.reveal_requested',
-          ts: Date.now(),
-          payload,
-        },
-      });
+      void this.reveal(payload);
     });
 
     webviewView.onDidDispose?.(() => {
       unsubEvent();
       unsubReveal();
+      if (this.view === webviewView) this.view = undefined;
+    });
+  }
+
+  /** True when the board is on screen (the sidebar is open on it). False before the view ever resolved. */
+  isVisible(): boolean {
+    return this.view?.visible === true;
+  }
+
+  /**
+   * Brings the board forward on a task and view. Without a resolved view it opens the Orchestra container,
+   * which makes VS Code resolve it, and keeps the request until the board has loaded.
+   */
+  async reveal(payload: RevealPayload, options: { preserveFocus?: boolean } = {}): Promise<void> {
+    const view = this.view;
+    if (!view) {
+      this.pendingReveal = payload;
+      await this.vscodeApi.commands.executeCommand('workbench.view.extension.orchestra');
+      return;
+    }
+    view.show?.(options.preserveFocus ?? true);
+    this.postReveal(view, payload);
+  }
+
+  private flushPendingReveal(): void {
+    const payload = this.pendingReveal;
+    if (!payload || !this.view) return;
+    this.pendingReveal = undefined;
+    this.postReveal(this.view, payload);
+  }
+
+  private postReveal(view: vscode.WebviewView, payload: RevealPayload): void {
+    void view.webview.postMessage({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 0,
+        taskId: payload.taskId,
+        type: 'ui.reveal_requested',
+        ts: Date.now(),
+        payload,
+      },
     });
   }
 

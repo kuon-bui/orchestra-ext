@@ -51,10 +51,28 @@ Khi gửi `hello`, extension báo `clientName` là tên IDE (`Visual Studio Code
 |---|---|---|
 | `orchestra.corePath` | `""` | Đường dẫn tới file core tự chọn. Để trống thì dùng file đóng kèm VSIX (`<extension>/bin/orchestra-core(.exe)`). Dùng khi phát triển extension. |
 | `orchestra.coreEnv` | `{}` | Biến môi trường thêm cho tiến trình core. Ví dụ `{ "ORCHESTRA_HOME": "D:/orchestra-data" }` để tách thư mục dữ liệu. |
+| `orchestra.notifications` | `true` | Hiện thông báo native khi Orchestra cần bạn (quyền, duyệt kế hoạch, review, subtask lỗi). Xem phần 2.1. |
 
 Không tìm thấy core thì status bar hiện lỗi `Orchestra` (tooltip liệt kê các đường dẫn đã thử). Bấm vào đó để mở Settings.
 
 Agent (Claude, 9router) và model lấy từ `~/.orchestra/config.json` như khi dùng CLI. Extension không sửa file này.
+
+### 2.1. Thông báo native
+
+Khi Orchestra cần bạn mà bạn không nhìn vào board, extension hiện thông báo của IDE:
+
+| Sự kiện | Nút |
+|---|---|
+| Agent xin quyền chạy lệnh hoặc ghi file | `Allow once`, `Reject` (tên lấy từ core), `Open Board` |
+| Kế hoạch chờ duyệt | `Approve Plan`, `Open Board` |
+| Task chờ review | `Open Board` |
+| Subtask `failed` hoặc `blocked` | `Open Board` |
+
+- Bấm `Allow once`/`Reject`/`Approve Plan` là trả lời ngay từ thông báo. Core ghi quyết định này là làm từ IDE, giống khi bấm trên board.
+- `Open Board` mở board và chọn đúng task và màn hình (board, kế hoạch hoặc diff).
+- Không có nút merge trên thông báo review: quyết định đó cần xem diff. Retry, Skip, Reassign của subtask lỗi nằm trên board.
+- Nếu yêu cầu quyền đã được trả lời (từ board, hoặc hết 120 giây) thì bấm nút chỉ báo `this request was already answered`, không gửi gì cho core.
+- Không hiện thông báo khi cửa sổ IDE đang focus và board đang hiển thị, vì board đã hiện sẵn việc đó. Tắt hẳn bằng `"orchestra.notifications": false`.
 
 ---
 

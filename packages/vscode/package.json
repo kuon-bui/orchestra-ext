@@ -41,6 +41,11 @@
           "type": "object",
           "default": {},
           "description": "Additional environment variables passed to the Orchestra core process."
+        },
+        "orchestra.notifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show native notifications when Orchestra needs you (permissions, plan approval, review, failed subtasks)."
         }
       }
     },

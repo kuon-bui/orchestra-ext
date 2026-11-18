@@ -170,4 +170,91 @@ describe('BoardViewProvider', () => {
 
     expect(postedBack.some((m) => m.method === 'event' && m.params?.seq === 1)).toBe(true);
   });
+  describe('reveal', () => {
+    function makeProvider() {
+      const vscode = createMockVscode();
+      let revealCb: ((p: { taskId: string; view?: string }) => void) | undefined;
+      const mockCoreManager = {
+        call: async () => ({}),
+        onEvent: () => () => {},
+        onRevealRequested: (cb: (p: { taskId: string; view?: string }) => void) => {
+          revealCb = cb;
+          return () => {};
+        },
+      };
+      const provider = new BoardViewProvider({
+        extensionUri: MockUri.file('/ext') as unknown as vscode.Uri,
+        coreManager: mockCoreManager as unknown as CoreManager,
+        vscode: vscode as unknown as typeof import('vscode'),
+      });
+      const posted: Array<{ method?: string; params?: CoreEvent }> = [];
+      const shows: Array<boolean | undefined> = [];
+      let messageListener: (msg: unknown) => void = () => {};
+      const view = {
+        visible: true,
+        webview: {
+          asWebviewUri: (u: MockUri) => u,
+          cspSource: 'vscode-webview:',
+          onDidReceiveMessage: (fn: (msg: unknown) => void) => {
+            messageListener = fn;
+          },
+          postMessage: (msg: { method?: string; params?: CoreEvent }) => {
+            posted.push(msg);
+          },
+        },
+        show: (preserveFocus?: boolean) => {
+          shows.push(preserveFocus);
+        },
+      };
+      return { vscode, provider, view, posted, shows, revealCb: () => revealCb!, send: (m: unknown) => messageListener(m) };
+    }
+
+    it('isVisible reflects the resolved view and is false before one exists', () => {
+      const { provider, view } = makeProvider();
+      expect(provider.isVisible()).toBe(false);
+      provider.resolveWebviewView(view as unknown as vscode.WebviewView);
+      expect(provider.isVisible()).toBe(true);
+      view.visible = false;
+      expect(provider.isVisible()).toBe(false);
+    });
+
+    it('reveal shows the view with focus and posts ui.reveal_requested', async () => {
+      const { provider, view, posted, shows } = makeProvider();
+      provider.resolveWebviewView(view as unknown as vscode.WebviewView);
+
+      await provider.reveal({ taskId: 't1', view: 'plan' }, { preserveFocus: false });
+
+      expect(shows).toEqual([false]);
+      expect(posted).toHaveLength(1);
+      expect(posted[0]?.method).toBe('event');
+      expect(posted[0]?.params?.type).toBe('ui.reveal_requested');
+      expect(posted[0]?.params?.taskId).toBe('t1');
+      expect(posted[0]?.params?.payload).toEqual({ taskId: 't1', view: 'plan' });
+    });
+
+    it('the core-driven reveal keeps focus where it is (existing behaviour)', () => {
+      const { provider, view, shows, revealCb } = makeProvider();
+      provider.resolveWebviewView(view as unknown as vscode.WebviewView);
+
+      revealCb()({ taskId: 't1', view: 'diff' });
+
+      expect(shows).toEqual([true]);
+    });
+
+    it('opens the Orchestra container first when the view was never resolved, then reveals once the board loads', async () => {
+      const { vscode, provider, view, posted, send } = makeProvider();
+
+      await provider.reveal({ taskId: 't7', view: 'diff' });
+      expect(vscode.commands.getExecuted().map((e) => e.command)).toContain('workbench.view.extension.orchestra');
+      expect(posted).toHaveLength(0);
+
+      // The view resolves, and the board's first message shows it is alive.
+      provider.resolveWebviewView(view as unknown as vscode.WebviewView);
+      expect(posted).toHaveLength(0);
+      await send({ jsonrpc: '2.0', id: 1, method: 'task.list', params: {} });
+
+      const reveal = posted.find((m) => m.params?.type === 'ui.reveal_requested');
+      expect(reveal?.params?.payload).toEqual({ taskId: 't7', view: 'diff' });
+    });
+  });
 });
