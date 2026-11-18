@@ -1,0 +1,95 @@
+name: publish
+
+# Publishes the VSIX files already attached to a GitHub Release, so a release can be (re)published without
+# rebuilding. Two ways in:
+# - automatic: the `publish` job of release-please.yml dispatches this workflow after it uploads the release assets;
+# - manual: Actions, "publish", "Run workflow", with the release tag (e.g. v0.1.0).
+# Both arrive as `workflow_dispatch`, so the OIDC token always names this workflow file: trusted publishing on the
+# Marketplace is configured for `.github/workflows/publish.yml` only.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag whose VSIX assets are published (e.g. v0.1.0)
+        required: true
+        type: string
+      marketplace:
+        description: Publish to the VS Code Marketplace
+        type: boolean
+        default: true
+      openvsx:
+        description: Publish to Open VSX
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Every action is pinned by full commit SHA (the version tag is in the trailing comment).
+jobs:
+  # Publishes with the tools locked in pnpm-lock.yaml (@vscode/vsce in packages/vscode, ovsx at the root), from
+  # the released tag. The Marketplace uses OIDC trusted publishing (`vsce publish --oidc`, no stored token), so only
+  # this job gets `id-token: write`; it is opt-in through the repository variable VSCE_OIDC because the exchange
+  # fails until trusted publishing is configured for the publisher. Open VSX has no OIDC: its token is visible only
+  # to its own step, and a missing token skips that step with a warning. --skip-duplicate makes a re-run safe.
+  publish:
+    runs-on: ubuntu-latest
+    # One publish per tag at a time; a second dispatch for the same tag waits.
+    concurrency:
+      group: publish-${{ inputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag }}
+          # No later step pushes: the token is not left in .git/config.
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Download and verify the release VSIX files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.vsix' --pattern SHA256SUMS --dir stage
+          cd stage
+          # Every VSIX listed in SHA256SUMS must be present and match, and no unlisted VSIX may be published.
+          listed=$(grep -cE '\.vsix$' SHA256SUMS || true)
+          present=$(ls -1 -- *.vsix | wc -l)
+          if [ "$listed" -eq 0 ] || [ "$listed" -ne "$present" ]; then
+            echo "::error::SHA256SUMS lists $listed VSIX files but the release has $present"
+            exit 1
+          fi
+          grep -E '\.vsix$' SHA256SUMS | sha256sum --check --strict
+      - name: Publish to the VS Code Marketplace (OIDC trusted publishing)
+        if: ${{ inputs.marketplace && vars.VSCE_OIDC == 'true' }}
+        run: |
+          for f in "$GITHUB_WORKSPACE"/stage/*.vsix; do
+            pnpm --filter orchestra-vscode exec vsce publish --oidc --packagePath "$f" --skip-duplicate
+          done
+      - name: Marketplace publish skipped
+        if: ${{ inputs.marketplace && vars.VSCE_OIDC != 'true' }}
+        run: |
+          echo "::warning::Marketplace publish skipped: set the repository variable VSCE_OIDC=true after configuring trusted publishing for the publisher"
+      - name: Publish to Open VSX
+        if: ${{ inputs.openvsx }}
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then
+            echo "::warning::OVSX_PAT is not set; skipping Open VSX publish"
+            exit 0
+          fi
+          for f in "$GITHUB_WORKSPACE"/stage/*.vsix; do
+            pnpm exec ovsx publish --packagePath "$f" --skip-duplicate
+          done

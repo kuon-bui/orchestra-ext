@@ -140,11 +140,12 @@ G2 chỉ do người dùng xác nhận. Lần chạy `--mock` chỉ chứng minh
 Quy trình phát hành do GitHub Actions và Release Please lo. Các workflow nằm ở `.github/workflows/`:
 
 - `ci.yml`: typecheck, lint, test trên 3 hệ điều hành (Node 24), cộng một job đóng gói VSIX `win32-x64` (Node 25.9.0, vì cần `node --build-sea`).
-- `release-please.yml`: khi push lên `main`, Release Please mở hoặc cập nhật PR phát hành (cấu hình ở `release-please-config.json` và `.release-please-manifest.json`, một version chung cho cả repo). Khi PR được merge: tạo tag và GitHub Release, build 5 VSIX, upload VSIX, file core và `SHA256SUMS` lên Release, rồi publish lên Marketplace và Open VSX.
+- `release-please.yml`: khi push lên `main`, Release Please mở hoặc cập nhật PR phát hành (cấu hình ở `release-please-config.json` và `.release-please-manifest.json`, một version chung cho cả repo). Khi PR được merge: tạo tag và GitHub Release, build 5 VSIX, upload VSIX, file core và `SHA256SUMS` lên Release, rồi kích hoạt `publish.yml` cho tag vừa tạo.
+- `publish.yml`: publish các VSIX đã đính kèm Release lên Marketplace và Open VSX, không build lại. Chỉ có trigger `workflow_dispatch` với input `tag` (bắt buộc, ví dụ `v0.1.0`), `marketplace` và `openvsx` (mặc định `true`). Release Please tự gọi nó bằng `gh workflow run` sau job `upload`; muốn publish riêng (ví dụ publish lại một release cũ, hoặc chỉ Marketplace) thì vào Actions, **publish**, **Run workflow**, nhập tag, hoặc chạy `gh workflow run publish.yml -f tag=v0.1.0 -f openvsx=false`. Workflow tải `*.vsix` và `SHA256SUMS` của Release, dừng nếu số VSIX khác số dòng VSIX trong `SHA256SUMS` hoặc checksum không khớp.
 - Commit phải theo Conventional Commits (`feat(P2.5): ...`) để Release Please đọc được.
 - Mọi action được ghim bằng commit SHA đầy đủ, tag version ghi ở comment cuối dòng. Job build 5 VSIX dùng Node 25.9.0.
-- Job publish checkout đúng tag, `pnpm install --frozen-lockfile`, rồi chạy bản đã khoá trong lockfile: `pnpm --filter orchestra-vscode exec vsce publish` và `pnpm exec ovsx publish` (cả hai `--skip-duplicate`, nên chạy lại không lỗi).
-- Marketplace publish bằng OIDC (trusted publishing): `vsce publish --oidc`, không lưu token nào. Chỉ job publish có `permissions: id-token: write`. Bước này chỉ chạy khi biến repo `VSCE_OIDC` bằng `true`; chưa đặt thì một bước khác in cảnh báo và bỏ qua, vì chưa cấu hình trusted publishing thì bước đổi token thất bại và làm hỏng cả release.
+- Job publish của `publish.yml` checkout đúng tag, `pnpm install --frozen-lockfile`, rồi chạy bản đã khoá trong lockfile: `pnpm --filter orchestra-vscode exec vsce publish` và `pnpm exec ovsx publish` (cả hai `--skip-duplicate`, nên chạy lại không lỗi).
+- Marketplace publish bằng OIDC (trusted publishing): `vsce publish --oidc`, không lưu token nào. Chỉ job publish của `publish.yml` có `permissions: id-token: write`; job `publish` của `release-please.yml` chỉ có `actions: write` để kích hoạt nó. Bước này chỉ chạy khi biến repo `VSCE_OIDC` bằng `true`; chưa đặt thì một bước khác in cảnh báo và bỏ qua, vì chưa cấu hình trusted publishing thì bước đổi token thất bại và làm hỏng cả release.
 - Open VSX chưa có OIDC nên vẫn dùng secret `OVSX_PAT`, chỉ nằm trong `env` của đúng bước đó. Thiếu `OVSX_PAT` thì bước bị bỏ qua kèm cảnh báo.
 - Version của core (`CORE_VERSION` trong `packages/core/src/index.ts`) và của extension (`CLIENT_VERSION` trong `packages/vscode/src/core-manager.ts`) có chú thích `x-release-please-version`, nên Release Please nâng chúng cùng `package.json`.
 
@@ -155,7 +156,7 @@ Repo đã push lên `kuon-bui/orchestra-ext`. Lần chạy CI đầu tiên (run 
 1. **Đặt `publisher` thật.** `packages/vscode/package.json` hiện có `"publisher": "orchestra"`, một tên đặt tạm. Thay bằng ID publisher thật của bạn trên VS Code Marketplace.
 2. **Cấu hình OIDC trusted publishing** cho VS Code Marketplace (không cần PAT):
    1. Tạo publisher trước ở https://marketplace.visualstudio.com/manage (nếu chưa có).
-   2. Trong trang quản lý publisher đó, cấu hình trusted publishing cho repository `kuon-bui/orchestra-ext`, workflow `.github/workflows/release-please.yml`.
+   2. Trong trang quản lý publisher đó, cấu hình trusted publishing cho repository `kuon-bui/orchestra-ext`, workflow `.github/workflows/publish.yml`. Cả đường tự động lẫn chạy tay đều là `workflow_dispatch` của file này, nên chỉ cần một cấu hình.
    3. Đây là tính năng preview (`vsce` gọi API `7.2-preview.1`, chỉ hỗ trợ GitHub Actions): kiểm lại tài liệu Marketplace hiện hành để biết đúng các trường cần điền.
    4. Sau đó đặt biến repo `VSCE_OIDC=true`: Settings, Secrets and variables, Actions, tab **Variables**, **New repository variable**. Chưa đặt biến này thì bước publish Marketplace bị bỏ qua kèm cảnh báo.
 3. **Tạo `OVSX_PAT`** (Open VSX, chưa có OIDC nên vẫn dùng PAT):
@@ -164,7 +165,7 @@ Repo đã push lên `kuon-bui/orchestra-ext`. Lần chạy CI đầu tiên (run 
    3. Tạo namespace trùng với `publisher`: `npx ovsx create-namespace <publisher> -p <OVSX_PAT>`.
 4. **Thêm secret vào repo GitHub:** Settings, Secrets and variables, Actions, **New repository secret**, tạo `OVSX_PAT`. Biến `VSCE_OIDC` ở bước 2 là biến, không phải secret.
 5. **Cho phép Release Please mở PR:** Settings, Actions, General, bật **Allow GitHub Actions to create and approve pull requests**. Không bật thì Release Please không mở được PR phát hành.
-6. **Merge PR phát hành** do Release Please mở. Merge là hành động duy nhất kích hoạt publish.
+6. **Merge PR phát hành** do Release Please mở. Merge là cách tự động duy nhất kích hoạt publish; ngoài ra có thể chạy tay `publish.yml` cho một tag đã có Release.
 
 Các bước trên có thể đã đổi: kiểm lại tài liệu hiện hành của `vsce` (https://code.visualstudio.com/api/working-with-extensions/publishing-extension) và `ovsx` (https://github.com/eclipse/openvsx/wiki/Publishing-Extensions) trước khi làm.
 
