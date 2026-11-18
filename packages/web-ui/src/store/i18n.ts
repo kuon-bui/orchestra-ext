@@ -93,6 +93,10 @@ export const translations = {
     roles: 'Roles',
     checkAgent: 'Check Health',
 
+    // Core connection banner
+    coreConnecting: 'Connecting to Orchestra core...',
+    coreCrashing: 'The Orchestra core keeps crashing and is no longer restarted automatically.',
+
     // Failed Subtasks & Run Actions
     retry: 'Retry',
     skip: 'Skip',
@@ -216,6 +220,10 @@ export const translations = {
     ready: 'Sẵn sàng',
     roles: 'Vai trò',
     checkAgent: 'Kiểm tra sức khỏe',
+
+    // Core connection banner
+    coreConnecting: 'Đang kết nối lại với Orchestra core...',
+    coreCrashing: 'Orchestra core liên tục bị dừng đột ngột nên không được tự khởi động lại nữa.',
 
     // Failed Subtasks & Run Actions
     retry: 'Thử lại',

@@ -22,6 +22,47 @@ export function noticeText(notice: Notice, t: TranslationDict): string {
   return notice.kind === 'action_failed' ? t.actionFailed.replace('{message}', () => notice.text) : notice.text;
 }
 
+/**
+ * Shown while the core is not reachable. When the host stopped restarting a core that keeps crashing, it says so with
+ * the last error; Retry then asks the host to restart it.
+ */
+export function ConnectionBanner({
+  coreCrash,
+  t,
+  onRetry,
+}: {
+  coreCrash: { error: string } | null;
+  t: TranslationDict;
+  onRetry: () => void;
+}): React.ReactElement {
+  const crashed = coreCrash !== null;
+  return (
+    <div
+      className={`w-full text-xs px-4 py-1.5 flex items-center justify-between gap-3 border-b shrink-0 ${
+        crashed ? 'bg-rose-950/90 text-rose-200 border-rose-800' : 'bg-amber-950/90 text-amber-300 border-amber-800'
+      }`}
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <span
+          className={`w-2 h-2 shrink-0 rounded-full ${crashed ? 'bg-rose-400' : 'bg-amber-400 animate-ping'}`}
+        />
+        <span className="min-w-0 break-words">
+          {crashed ? t.coreCrashing : t.coreConnecting}
+          {crashed && coreCrash.error ? <span className="block opacity-80">{coreCrash.error}</span> : null}
+        </span>
+      </div>
+      <button
+        type="button"
+        data-testid={TESTIDS.connectionRetry}
+        onClick={onRetry}
+        className="shrink-0 underline hover:text-amber-100 cursor-pointer"
+      >
+        {t.retry}
+      </button>
+    </div>
+  );
+}
+
 export function App({ store }: { store: OrchestraStoreInstance }): React.ReactElement {
   const state = useStore(store);
   const t = translations[state.language];
@@ -54,25 +95,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
   return (
     <div className="flex flex-col h-screen w-full bg-neutral-950 text-neutral-100 overflow-hidden text-xs">
       {!state.connected && (
-        <div className="w-full bg-amber-950/90 text-amber-300 text-xs px-4 py-1.5 flex items-center justify-between border-b border-amber-800 shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-            <span>
-              {state.language === 'en'
-                ? 'Connecting to Orchestra core...'
-                : 'Đang kết nối lại với Orchestra core...'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              void store.getState().fetchTasks();
-            }}
-            className="underline hover:text-amber-100 cursor-pointer"
-          >
-            {state.language === 'en' ? 'Retry' : 'Thử lại'}
-          </button>
-        </div>
+        <ConnectionBanner coreCrash={state.coreCrash} t={t} onRetry={() => void store.getState().retryConnection()} />
       )}
 
       {/* Header bar */}

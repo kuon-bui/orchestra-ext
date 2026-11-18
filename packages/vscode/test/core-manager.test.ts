@@ -576,3 +576,80 @@ describe('CoreManager: a core that keeps crashing (P2.19 R2)', () => {
     manager.dispose();
   });
 });
+
+describe('CoreManager: dispose during a connection attempt (P2.19 fix round 1)', () => {
+  it('a reconnect waiting for the spawned core neither connects nor leaves a socket after dispose', async () => {
+    let lock: CoreLockData | undefined;
+    let spawns = 0;
+    const { sockets, factory } = socketsFactory();
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      pollIntervalMs: 5,
+      lockTimeoutMs: 2_000,
+      wsFactory: factory,
+      corePath: () => ({ ok: true, path: '/bin/core.exe' }),
+      spawnCore: () => {
+        spawns++;
+        setTimeout(() => (lock = LOCK), 30);
+      },
+      readLock: () => lock,
+    });
+    const states: string[] = [];
+    manager.onConnectionChange((s) => states.push(s.state));
+    const pending = manager.ensureConnected();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(spawns).toBe(1);
+    manager.dispose();
+    const res = await pending;
+    await new Promise((r) => setTimeout(r, 60));
+    expect(typeof res).toBe('object');
+    expect(sockets).toHaveLength(0);
+    expect(manager.isConnected()).toBe(false);
+    expect(states).toEqual([]);
+  });
+
+  it('does not spawn a core when disposed while waiting for another window to start one', async () => {
+    let spawns = 0;
+    const { sockets, factory } = socketsFactory();
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      pollIntervalMs: 5,
+      lockTimeoutMs: 40,
+      wsFactory: factory,
+      corePath: () => ({ ok: true, path: '/bin/core.exe' }),
+      spawnCore: () => {
+        spawns++;
+      },
+      // Another window is starting the core (port 0) and never finishes.
+      readLock: () => ({ ...LOCK, port: 0 }),
+    });
+    const pending = manager.ensureConnected();
+    await new Promise((r) => setTimeout(r, 10));
+    manager.dispose();
+    await pending;
+    await new Promise((r) => setTimeout(r, 60));
+    expect(spawns).toBe(0);
+    expect(sockets).toHaveLength(0);
+  });
+
+  it('closes a socket that opens after dispose', async () => {
+    const ws = new MockWebSocket();
+    let closed = false;
+    ws.close = () => {
+      closed = true;
+    };
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      wsFactory: (() => ws) as unknown as (url: string) => never,
+      readLock: () => LOCK,
+    });
+    const pending = manager.connect(LOCK.port, LOCK.token);
+    // Disposed after the socket was made but before it opened; dispose's own close did not reach this socket.
+    (manager as unknown as { ws?: unknown }).ws = undefined;
+    manager.dispose();
+    ws.emit('open');
+    await expect(pending).rejects.toThrow(/disposed/);
+    expect(closed).toBe(true);
+    expect(ws.sent).toEqual([]);
+  });
+});

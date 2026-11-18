@@ -19,7 +19,7 @@ import {
 } from '../src/components/TaskControls.tsx';
 import { TESTIDS } from '../src/testids.ts';
 import { translations } from '../src/store/i18n.ts';
-import { App, noticeText } from '../src/App.tsx';
+import { App, ConnectionBanner, noticeText } from '../src/App.tsx';
 import { createMockBridge } from '../src/bridge/host-bridge.ts';
 import { WebUiRpcClient } from '../src/bridge/rpc-client.ts';
 import { createOrchestraStore } from '../src/store/orchestra-store.ts';
@@ -671,6 +671,28 @@ describe('Web UI 7 Canonical Screens', () => {
       expect(noticeText(notice, translations.en)).toBe(`Action failed: ${text}`);
       expect(noticeText(notice, translations.vi)).toBe(`Thao tác thất bại: ${text}`);
       expect(noticeText({ ...notice, kind: 'budget_warning' }, translations.en)).toBe(text);
+    });
+
+    it('the banner says the core keeps crashing, with its error, instead of a false "Connecting" (fix round 1)', () => {
+      const html = renderToString(
+        <ConnectionBanner coreCrash={{ error: 'closed 0 s after connecting (code 1006)' }} t={translations.en} onRetry={() => {}} />,
+      );
+      expect(html).toContain(translations.en.coreCrashing);
+      expect(html).toContain('closed 0 s after connecting (code 1006)');
+      expect(html).not.toContain(translations.en.coreConnecting);
+      expect(html).not.toContain('animate-ping');
+      expect(html).toContain(translations.en.retry);
+      expect(html).toContain(`data-testid="${TESTIDS.connectionRetry}"`);
+
+      const vi = renderToString(<ConnectionBanner coreCrash={{ error: 'x' }} t={translations.vi} onRetry={() => {}} />);
+      expect(vi).toContain(translations.vi.coreCrashing);
+      expect(vi).toContain(translations.vi.retry);
+    });
+
+    it('the banner still says Connecting while the core is only reconnecting', () => {
+      const html = renderToString(<ConnectionBanner coreCrash={null} t={translations.vi} onRetry={() => {}} />);
+      expect(html).toContain(translations.vi.coreConnecting);
+      expect(html).not.toContain(translations.vi.coreCrashing);
     });
 
     it('lets the header nav wrap in a narrow sidebar instead of scrolling sideways (M6)', () => {

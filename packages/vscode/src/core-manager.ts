@@ -126,6 +126,16 @@ export class CoreManager {
 
       ws.on('open', async () => {
         opened = true;
+        // Deactivated while this socket was opening: nobody would close it.
+        if (this.disposed) {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          reject(new Error('CoreManager disposed'));
+          return;
+        }
         try {
           await this.callInternal('hello', {
             token,
@@ -339,8 +349,8 @@ export class CoreManager {
   private crashMessage(): string {
     const minutes = Math.round(RESPAWN_WINDOW_MS / 60_000);
     return (
-      `The Orchestra core keeps crashing (${MAX_RESPAWNS} restarts within ${minutes} minutes), so it is not ` +
-      `restarted again. Open the board or click here to retry. Last error: ${this.lastError ?? 'unknown'}`
+      `The Orchestra core keeps crashing (${MAX_RESPAWNS} restarts within ${minutes} minutes) and is no longer ` +
+      `restarted automatically. Last error: ${this.lastError ?? 'unknown'}`
     );
   }
 
@@ -369,6 +379,7 @@ export class CoreManager {
     if (!this.connecting) {
       this.connecting = this.connectOrSpawn()
         .then((res) => {
+          if (this.disposed) return res;
           if (typeof res === 'object') {
             if (!this.reconnecting) this.notify({ state: 'failed', error: res.error });
           } else {
@@ -386,6 +397,9 @@ export class CoreManager {
 
   private async connectOrSpawn(): Promise<EnsureConnectedResult> {
     if (this.connected) return 'connected';
+    // Checked again after every wait: a deactivated extension must not spawn a core or open a socket.
+    const DISPOSED: { error: string } = { error: 'CoreManager disposed' };
+    if (this.disposed) return DISPOSED;
 
     const getLock = () =>
       this.readLock ? this.readLock(this.workspaceRoot) : readCoreLock(this.workspaceRoot);
@@ -399,6 +413,7 @@ export class CoreManager {
       const waitStart = Date.now();
       while (Date.now() - waitStart < lockTimeoutMs) {
         await new Promise((r) => setTimeout(r, pollIntervalMs));
+        if (this.disposed) return DISPOSED;
         lock = getLock();
         if (!lock || lock.port > 0) break;
       }
@@ -411,6 +426,7 @@ export class CoreManager {
       } catch {
         // Lock exists but not reachable; may be stale, continue to spawn
       }
+      if (this.disposed) return DISPOSED;
     }
 
     if (!this.corePath) {
@@ -451,6 +467,7 @@ export class CoreManager {
       const failedEarly = spawnFailure();
       if (failedEarly) return failedEarly;
       await new Promise((r) => setTimeout(r, pollIntervalMs));
+      if (this.disposed) return DISPOSED;
       const failed = spawnFailure();
       if (failed) return failed;
       const currentLock = getLock();
@@ -460,6 +477,7 @@ export class CoreManager {
           return 'spawned';
         } catch {
           // Keep polling until port is accepting connections
+          if (this.disposed) return DISPOSED;
         }
       }
     }

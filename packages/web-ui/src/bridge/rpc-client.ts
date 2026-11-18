@@ -3,6 +3,9 @@ import type { CoreEvent, ErrorCode, RpcMethodName, RpcParams, RpcResult } from '
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol/errors';
 import type { HostBridge } from './types.ts';
 
+/** With `connected: false`: whether the host stopped restarting a core that keeps crashing, and its last error. */
+export type ConnectionInfo = { crashed: boolean; error?: string };
+
 export class WebUiRpcClient {
   private readonly bridge: HostBridge;
   private nextId = 1;
@@ -11,7 +14,7 @@ export class WebUiRpcClient {
     { resolve: (val: unknown) => void; reject: (err: unknown) => void }
   >();
   private readonly eventListeners = new Set<(event: CoreEvent) => void>();
-  private readonly connectionListeners = new Set<(connected: boolean) => void>();
+  private readonly connectionListeners = new Set<(connected: boolean, info: ConnectionInfo) => void>();
 
   constructor(bridge: HostBridge) {
     this.bridge = bridge;
@@ -40,10 +43,15 @@ export class WebUiRpcClient {
 
       // The host tells whether the core is reachable (VS Code: CoreManager connection changes).
       if (msg.method === 'connection' && msg.params && typeof msg.params === 'object') {
-        const connected = (msg.params as { connected?: unknown }).connected === true;
+        const params = msg.params as { connected?: unknown; crashed?: unknown; error?: unknown };
+        const connected = params.connected === true;
+        const info: ConnectionInfo = {
+          crashed: !connected && params.crashed === true,
+          ...(typeof params.error === 'string' ? { error: params.error } : {}),
+        };
         for (const listener of this.connectionListeners) {
           try {
-            listener(connected);
+            listener(connected, info);
           } catch {
             // ignore
           }
@@ -94,7 +102,7 @@ export class WebUiRpcClient {
     return () => this.eventListeners.delete(listener);
   }
 
-  onConnection(listener: (connected: boolean) => void): () => void {
+  onConnection(listener: (connected: boolean, info: ConnectionInfo) => void): () => void {
     this.connectionListeners.add(listener);
     return () => this.connectionListeners.delete(listener);
   }

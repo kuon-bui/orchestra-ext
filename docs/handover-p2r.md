@@ -24,9 +24,9 @@ Spec: `docs/superpowers/specs/2026-11-17-p2-g2-design.md`. Plan: `docs/superpowe
   - Lần 4: task tự dừng vì vượt ngân sách $5 mà board không có cách tiếp tục. Sửa ở P2.17 (nút Pause/Resume, nhập ngân sách mới).
   - Lần 5: hết hạn mức 5 giờ của Claude. Không phải lỗi sản phẩm.
 - **Đổi config theo yêu cầu người dùng:** `agents.9router.modelByKind.review = gcli/grok-4.6`. Trước đó có lúc là `ag/gemini-3.8-flash-high`, model này trả `model_unavailable`.
-- **Nhánh:** `main`. HEAD trước đợt sửa: `13374d5` (đã push lên `origin`). Đợt P2.18 gồm vài commit trên `main` (xem `git log`), **chưa push**: push là việc của controller sau khi người dùng duyệt.
+- **Nhánh:** `main`. Đợt P2.18 kết thúc ở `2bc441a`, đã push lên `origin/main` (CI xanh trên 3 hệ điều hành). Các commit P2.19 nằm trên đó, **chưa push**: push là việc của controller sau khi người dùng duyệt.
 - **P2.19** (sau P2.18, `2bc441a` đã push): đóng các mục còn lại của review cuối (phát lại lịch sử không sinh thông báo cũ, giới hạn khởi chạy lại core, manifest cho Marketplace, các mục nhỏ). Chi tiết ở `docs/decisions.md` và báo cáo `.superpowers/sdd/2026-11-17-p2-g2/task-15-report.md`. Chưa push.
-- **HEAD sau P2.18 chỉ mới chạy G2 `--mock`** (VS Code mặc định, VS Code `--scenario g2-ide-budget`, Antigravity mặc định; thư mục ở báo cáo `.superpowers/sdd/2026-11-17-p2-g2/final-fix-wave-report.md`). Nên chạy một lần thật ngắn (smoke) trước khi publish, vì P2.18 đổi cách kết nối, cách tải Claude Code và cách board xử lý sự kiện phát lại.
+- **HEAD sau P2.18 và cả HEAD sau P2.19 chỉ mới chạy G2 `--mock`** (VS Code mặc định, VS Code `--scenario g2-ide-budget`, Antigravity mặc định; thư mục ở `.superpowers/sdd/2026-11-17-p2-g2/final-fix-wave-report.md` và `task-15-report.md`). Nên chạy một lần thật ngắn (smoke) trước khi publish, vì P2.18 và P2.19 đổi cách kết nối lại, cách tải Claude Code và cách board xử lý sự kiện phát lại.
 - **Task P2 đã xong:**
 
 | Task | Nội dung | Commit |

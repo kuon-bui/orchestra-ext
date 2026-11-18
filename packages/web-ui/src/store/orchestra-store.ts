@@ -102,6 +102,8 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
    * answer, and the answer's `lastSeq` says which of them are history (at or below it) and which are live (P2.19 R1).
    */
   let replayBuffer: CoreEvent[] | undefined;
+  /** Seqs a replay found live although they are at or below its baseline (see requestPauseReplay). */
+  const forcedLive = new Set<number>();
 
   /** Paused tasks still without pause info after the replay (or after giving up) resume without a budget. */
   const settleUnknownPauses = () => {
@@ -123,12 +125,25 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       .call('events.subscribe', { sinceSeq: 0 })
       .then(async (res) => {
         // The core sent the replayed events before this answer, so they are all in the buffer by now.
-        const held = takeReplayBuffer();
+        const all = takeReplayBuffer();
+        // An event committed after the request left and before the core handled it comes twice: pushed live first,
+        // then replayed. It is at or below lastSeq, but it is live.
+        const twice = new Set<number>();
+        const held: CoreEvent[] = [];
+        for (const e of all) {
+          if (held.length > 0 && held[held.length - 1]!.seq === e.seq) twice.add(e.seq);
+          else held.push(e);
+        }
         // An older core does not send lastSeq: everything it sent before answering is then taken for history.
         const baseline =
           typeof res?.lastSeq === 'number' ? res.lastSeq : held.reduce((max, e) => Math.max(max, e.seq), 0);
-        applyReplayedHistory(held.filter((e) => e.seq <= baseline), baseline);
-        for (const e of held.filter((e) => e.seq > baseline)) await store.getState().handleEvent(e);
+        const isHistory = (e: CoreEvent) => e.seq <= baseline && !twice.has(e.seq);
+        markReplayBaseline(baseline);
+        // In seq order, so the last word on a task's pause comes last.
+        for (const e of held) {
+          if (isHistory(e)) applyReplayedHistory(e);
+          else await applyLive(e);
+        }
         pauseReplayRequested = true;
         pauseReplayRunning = false;
         settleUnknownPauses();
@@ -148,6 +163,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
 
   const store = createStore<OrchestraState>((set, get) => ({
     connected: true,
+    coreCrash: null,
     tasks: [],
     activeTaskId: null,
     activeTask: null,
@@ -164,6 +180,18 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     error: null,
 
     setConnected: (connected) => set({ connected }),
+    retryConnection: async () => {
+      if (!get().coreCrash) {
+        await get().fetchTasks();
+        return;
+      }
+      // The host restarts the core; once it reports the connection, the board refetches (see onConnection).
+      try {
+        await bridge.callIde('ide.retryCore', {});
+      } catch (err) {
+        get().pushNotice('action_failed', err instanceof Error ? err.message : String(err));
+      }
+    },
     setLanguage: (lang) => set({ language: lang }),
     setTheme: (theme) => set({ theme }),
     navigate: (screen) => set({ currentScreen: screen }),
@@ -389,7 +417,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
         if (state.lastSeq === 0) {
           // The first event: the board starts from here. Its history is fetched (task.list), not replayed.
           firstSeq = event.seq;
-        } else if (firstSeq !== undefined && event.seq < firstSeq) {
+        } else if (firstSeq !== undefined && event.seq < firstSeq && !forcedLive.has(event.seq)) {
           history = true;
         } else if (event.seq > state.lastSeq + 1) {
           // Gap detected: request catch-up and resync state
@@ -580,18 +608,27 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     return [...held].sort((a, b) => a.seq - b.seq);
   }
 
-  /**
-   * The replayed events at or below `baseline` (the core's last seq when it answered) are history: each is counted as
-   * seen and may only rebuild pause info. Later events older than the baseline are history too.
-   */
-  function applyReplayedHistory(events: CoreEvent[], baseline: number): void {
-    for (const e of events) {
-      if (applied.has(e.seq)) continue;
-      applied.add(e.seq);
-      applyHistory(e);
-    }
+  /** After a replay up to `baseline` (the core's last seq when it answered), events older than it are history. */
+  function markReplayBaseline(baseline: number): void {
     if (firstSeq === undefined && baseline > 0) firstSeq = baseline + 1;
     if (baseline > store.getState().lastSeq) store.setState({ lastSeq: baseline });
+  }
+
+  /** A replayed event at or below the baseline: counted as seen, and it may only rebuild pause info. */
+  function applyReplayedHistory(e: CoreEvent): void {
+    if (applied.has(e.seq)) return;
+    applied.add(e.seq);
+    applyHistory(e);
+  }
+
+  /** A held event that is live, even if its seq is at or below the baseline. */
+  async function applyLive(e: CoreEvent): Promise<void> {
+    forcedLive.add(e.seq);
+    try {
+      await store.getState().handleEvent(e);
+    } finally {
+      forcedLive.delete(e.seq);
+    }
   }
 
   /**
@@ -623,9 +660,10 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
   });
 
   // The host says whether the core is reachable. After a reconnect the board refetches what it shows.
-  client.onConnection((connected) => {
+  client.onConnection((connected, info) => {
     const wasConnected = store.getState().connected;
     store.getState().setConnected(connected);
+    store.setState({ coreCrash: info?.crashed ? { error: info.error ?? '' } : null });
     if (connected && !wasConnected) {
       void store.getState().fetchTasks();
       void store.getState().fetchAgents();

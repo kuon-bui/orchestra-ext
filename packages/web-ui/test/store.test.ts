@@ -786,6 +786,31 @@ describe('useOrchestraStore', () => {
       expect(store.getState().lastSeq).toBe(5);
     });
 
+    it('an event committed while the replay request was on its way arrives twice and stays live (fix round 1)', async () => {
+      // seq 3 was committed after the board sent events.subscribe and before the core handled it: the core pushes it
+      // live first, then replays it again with the history, and it is at or below lastSeq.
+      const replay: CoreEvent[] = [
+        ev(1, 'budget.warning', { message: 'old warning' }),
+        ev(2, 'task.state_changed', { from: 'running', to: 'paused', reason: 'user pause' }),
+        ev(3, 'budget.warning', { message: 'live warning' }),
+      ];
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number };
+        if (msg.method === 'task.list') {
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { items: [{ ...sampleTask, state: 'paused' }] } });
+        }
+        if (msg.method === 'events.subscribe') {
+          bridge.simulateHostMessage({ jsonrpc: '2.0', method: 'event', params: replay[2] });
+          for (const e of replay) bridge.simulateHostMessage({ jsonrpc: '2.0', method: 'event', params: e });
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { subscriptionId: 's', lastSeq: 3 } });
+        }
+      });
+      await store.getState().fetchTasks();
+      await expect.poll(() => store.getState().notices.map((n) => n.text)).toEqual(['live warning']);
+      expect(store.getState().pauses['t-123']).toEqual({ reason: 'user pause' });
+      expect(store.getState().lastSeq).toBe(3);
+    });
+
     it('a paused task seen after the replay is done does not wait for pause info forever (M1)', async () => {
       let tasks: TaskRecord[] = [{ ...sampleTask, state: 'paused' }];
       const subscribes: unknown[] = [];
@@ -824,6 +849,72 @@ describe('useOrchestraStore', () => {
       const agents = store.getState().agents;
       expect(agents.find((a) => a.id === 'claude')?.health).toEqual(health);
       expect(agents.find((a) => a.id === 'other')?.health.ready).toBe(true);
+    });
+  });
+
+  describe('a core that keeps crashing (P2.19 fix round 1)', () => {
+    it('keeps the crash and its error from the connection message, and forgets them once connected', () => {
+      bridge.simulateHostMessage({
+        jsonrpc: '2.0',
+        method: 'connection',
+        params: { connected: false, crashed: true, error: 'closed 0 s after connecting' },
+      });
+      expect(store.getState().connected).toBe(false);
+      expect(store.getState().coreCrash).toEqual({ error: 'closed 0 s after connecting' });
+      bridge.simulateHostMessage({ jsonrpc: '2.0', method: 'connection', params: { connected: false } });
+      expect(store.getState().coreCrash).toBeNull();
+      bridge.simulateHostMessage({
+        jsonrpc: '2.0',
+        method: 'connection',
+        params: { connected: false, crashed: true, error: 'again' },
+      });
+      bridge.simulateHostMessage({ jsonrpc: '2.0', method: 'connection', params: { connected: true } });
+      expect(store.getState().coreCrash).toBeNull();
+    });
+
+    it('Retry asks the host to restart the core when it keeps crashing, and refetches once connected', async () => {
+      const sent: Array<string | undefined> = [];
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number };
+        sent.push(msg.method);
+        if (msg.method === 'task.list') bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { items: [] } });
+        if (msg.method === 'agents.list') bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: [] });
+      });
+      let retried = 0;
+      bridge.setIdeHandler('ide.retryCore', () => {
+        retried++;
+        // The host restarts the core; CoreManager then reports it connected.
+        bridge.simulateHostMessage({ jsonrpc: '2.0', method: 'connection', params: { connected: true } });
+        return { retried: true };
+      });
+      bridge.simulateHostMessage({
+        jsonrpc: '2.0',
+        method: 'connection',
+        params: { connected: false, crashed: true, error: 'boom' },
+      });
+      await store.getState().retryConnection();
+      expect(retried).toBe(1);
+      expect(store.getState().connected).toBe(true);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(sent).toEqual(expect.arrayContaining(['task.list', 'agents.list']));
+    });
+
+    it('Retry without a crash just refetches the tasks', async () => {
+      const sent: Array<string | undefined> = [];
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number };
+        sent.push(msg.method);
+        if (msg.method === 'task.list') bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { items: [] } });
+      });
+      let retried = 0;
+      bridge.setIdeHandler('ide.retryCore', () => {
+        retried++;
+        return { retried: false };
+      });
+      bridge.simulateHostMessage({ jsonrpc: '2.0', method: 'connection', params: { connected: false } });
+      await store.getState().retryConnection();
+      expect(retried).toBe(0);
+      expect(sent).toEqual(['task.list']);
     });
   });
 

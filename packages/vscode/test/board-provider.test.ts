@@ -376,13 +376,46 @@ describe('BoardViewProvider: connection (P2.18)', () => {
     notify({ state: 'disconnected' });
     notify({ state: 'reconnecting' });
     notify({ state: 'connected' });
-    notify({ state: 'crashing' });
+    (notify as (s: { state: string; error?: string }) => void)({ state: 'crashing', error: 'core closed' });
     expect(posted.filter((m) => m['method'] === 'connection').map((m) => m['params'])).toEqual([
       { connected: false },
       { connected: false },
       { connected: false },
       { connected: true },
-      { connected: false },
+      { connected: false, crashed: true, error: 'core closed' },
+    ]);
+  });
+
+  it('ide.retryCore from the board calls CoreManager.retry and answers whether it retried (P2.19 fix round 1)', async () => {
+    let retries = 0;
+    let crashed = true;
+    const coreManager = {
+      isConnected: () => false,
+      ensureConnected: async () => ({ error: 'keeps crashing' }),
+      call: async () => ({}),
+      onEvent: () => () => {},
+      onRevealRequested: () => () => {},
+      onConnectionChange: () => () => {},
+      retry: () => {
+        if (!crashed) return undefined;
+        crashed = false;
+        retries++;
+        return Promise.resolve('spawned');
+      },
+    };
+    const provider = new BoardViewProvider({
+      extensionUri: MockUri.file('/ext') as unknown as vscode.Uri,
+      coreManager: coreManager as unknown as CoreManager,
+      vscode: createMockVscode() as unknown as typeof import('vscode'),
+    });
+    const { view, posted, send } = makeView();
+    provider.resolveWebviewView(view as unknown as vscode.WebviewView);
+    await send({ jsonrpc: '2.0', id: 'ide_1', method: 'ide.retryCore', params: {} });
+    await send({ jsonrpc: '2.0', id: 'ide_2', method: 'ide.retryCore', params: {} });
+    expect(retries).toBe(1);
+    expect(posted.filter((m) => m['id'] === 'ide_1' || m['id'] === 'ide_2')).toEqual([
+      { jsonrpc: '2.0', id: 'ide_1', result: { retried: true } },
+      { jsonrpc: '2.0', id: 'ide_2', result: { retried: false } },
     ]);
   });
 

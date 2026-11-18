@@ -52,6 +52,8 @@ export type Notice = {
 
 export type OrchestraState = {
   connected: boolean;
+  /** Set while the host has stopped restarting a core that keeps crashing; `error` is its last error. */
+  coreCrash: { error: string } | null;
   tasks: TaskRecord[];
   activeTaskId: string | null;
   activeTask: TaskDetail | null;
@@ -73,6 +75,8 @@ export type OrchestraState = {
 
   // Actions
   setConnected: (connected: boolean) => void;
+  /** The banner's Retry: restarts a core that keeps crashing (through the host), otherwise refetches the tasks. */
+  retryConnection: () => Promise<void>;
   setLanguage: (lang: 'en' | 'vi') => void;
   setTheme: (theme: 'light' | 'dark') => void;
   navigate: (screen: ScreenType) => void;

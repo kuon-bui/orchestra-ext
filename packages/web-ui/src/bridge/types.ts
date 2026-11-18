@@ -11,6 +11,11 @@ export type IdeMethods = {
     params: { level: 'info' | 'warn' | 'error'; message: string; actions?: string[] };
     result: string | null;
   };
+  /** The core keeps crashing and the host stopped restarting it: restart it now. `retried` is false when not stopped. */
+  'ide.retryCore': {
+    params: Record<string, never>;
+    result: { retried: boolean };
+  };
   'ide.getContext': {
     params: Record<string, never> | undefined;
     result: {

@@ -73,7 +73,7 @@ export class StatusBarController {
       // Stopped after too many restarts: a click opens the board, which retries.
       this.item.text = '$(error) Orchestra: core keeps crashing';
       this.item.command = 'orchestra.openBoard';
-      this.item.tooltip = this.errorMessage ?? 'Orchestra: the core keeps crashing. Click to retry.';
+      this.item.tooltip = `${this.errorMessage ?? 'Orchestra: the core keeps crashing.'}\n\nClick to retry.`;
       return;
     }
 

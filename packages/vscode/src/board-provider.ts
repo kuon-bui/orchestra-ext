@@ -76,12 +76,19 @@ export class BoardViewProvider {
     });
 
     // Tell the board whether the core is reachable: it shows a banner while not, and refetches on reconnect.
-    const postConnection = (connected: boolean) =>
-      void Promise.resolve(
-        webviewView.webview.postMessage({ jsonrpc: '2.0', method: 'connection', params: { connected } }),
-      ).catch(() => {});
-    if (!this.coreManager.isConnected()) postConnection(false);
-    const unsubConnection = this.coreManager.onConnectionChange((s) => postConnection(s.state === 'connected'));
+    // A core that keeps crashing is stopped: the board says so with the last error, and offers a retry.
+    const postConnection = (params: { connected: boolean; crashed?: true; error?: string }) =>
+      void Promise.resolve(webviewView.webview.postMessage({ jsonrpc: '2.0', method: 'connection', params })).catch(
+        () => {},
+      );
+    if (!this.coreManager.isConnected()) postConnection({ connected: false });
+    const unsubConnection = this.coreManager.onConnectionChange((s) =>
+      postConnection(
+        s.state === 'crashing'
+          ? { connected: false, crashed: true, error: s.error }
+          : { connected: s.state === 'connected' },
+      ),
+    );
 
     webviewView.onDidDispose?.(() => {
       unsubEvent();
@@ -184,6 +191,14 @@ export class BoardViewProvider {
           } else {
             result = await this.vscodeApi.window.showInformationMessage(message, ...actions);
           }
+          break;
+        }
+
+        case 'ide.retryCore': {
+          // The board's Retry after the core kept crashing. The board refetches once the connection is reported.
+          const retry = this.coreManager.retry();
+          if (retry) void retry.catch(() => {});
+          result = { retried: retry !== undefined };
           break;
         }
 

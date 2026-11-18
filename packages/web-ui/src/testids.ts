@@ -28,4 +28,5 @@ export const TESTIDS = {
   taskControls: 'taskControls',
   taskControlsActions: 'taskControlsActions',
   taskIdRow: 'taskIdRow',
+  connectionRetry: 'connectionRetry',
 } as const;
