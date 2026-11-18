@@ -37,6 +37,20 @@ describe('release config and conventions', () => {
     }
   });
 
+  it('every workspace package.json says MIT, e2e included (P2.19 M5)', () => {
+    for (const rel of [
+      'package.json',
+      'e2e/package.json',
+      'packages/core/package.json',
+      'packages/mock-agent/package.json',
+      'packages/protocol/package.json',
+      'packages/vscode/package.json',
+      'packages/web-ui/package.json',
+    ]) {
+      expect(readJson(rel).license, rel).toBe('MIT');
+    }
+  });
+
   it('conventions require Conventional Commits with the task code as scope and no unasked push', () => {
     const doc = readFileSync(path.join(rootDir, 'docs/conventions.md'), 'utf8');
     expect(doc).toMatch(/Conventional Commits/);

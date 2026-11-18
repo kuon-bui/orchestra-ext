@@ -166,6 +166,17 @@ describe('GitHub workflows', () => {
     expect(extPkg.devDependencies['@vscode/vsce']).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
+  it('build and publish check out without persisting the token in .git/config (P2.19 M4)', () => {
+    for (const name of ['build', 'publish']) {
+      const checkouts = (jobOf(release.wf, name).steps ?? []).filter((s) => s.uses?.startsWith('actions/checkout@'));
+      expect(checkouts.length, name).toBeGreaterThan(0);
+      for (const c of checkouts) {
+        expect(c.with?.['persist-credentials'], name).toBe(false);
+        expect(c.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
+      }
+    }
+  });
+
   it('jobs declare minimal permissions', () => {
     for (const [name, job] of Object.entries(release.wf.jobs)) {
       expect(job.permissions, name).toBeDefined();

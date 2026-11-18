@@ -103,6 +103,24 @@ describe('Extension Activation', () => {
     ...extra,
   });
 
+  it('activates on a host without the MCP provider API (engines ^1.90, P2.19 R3)', async () => {
+    for (const lm of [undefined, {}, { registerMcpServerDefinitionProvider: 'not a function' }]) {
+      const vsc = createMockVscode() as ReturnType<typeof createMockVscode> & { lm?: unknown };
+      if (lm === undefined) delete vsc.lm;
+      else vsc.lm = lm;
+      const context = contextOf();
+      await expect(
+        activate(context as unknown as vscode.ExtensionContext, {
+          vscode: vsc as unknown as typeof vscode,
+          coreManager: quietCore() as unknown as CoreManager,
+        }),
+      ).resolves.toBeUndefined();
+      // Everything else is still there.
+      expect(await vsc.commands.executeCommand('orchestra.openBoard')).toBe(true);
+      deactivate();
+    }
+  });
+
   it('a core that keeps crashing shows on the status bar; Open Board (or a click on it) retries (P2.19 R2)', async () => {
     const vsc = createMockVscode();
     const items: Array<{ text: string; tooltip: string; command: unknown }> = [];

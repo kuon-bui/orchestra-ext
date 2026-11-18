@@ -4,8 +4,8 @@
   "description": "Multi-agent orchestration in VS Code & Antigravity IDE",
   "version": "0.1.0",
   "publisher": "orchestra",
-  "private": true,
   "license": "MIT",
+  "icon": "media/icon.png",
   "repository": {
     "type": "git",
     "url": "https://github.com/kuon-bui/orchestra-ext.git"
@@ -16,8 +16,8 @@
   },
   "categories": [
     "AI",
-    "Collaboration",
-    "Programming Languages"
+    "Chat",
+    "Other"
   ],
   "main": "./dist/extension.cjs",
   "capabilities": {

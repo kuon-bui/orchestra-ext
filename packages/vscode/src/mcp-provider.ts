@@ -12,7 +12,8 @@ export function registerMcpDefinitionProvider(
 ): vscode.Disposable | undefined {
   const vsc = options.vscode ?? (globalThis as unknown as { vscode: typeof vscode }).vscode;
 
-  // Safe feature detection: lm.registerMcpServerDefinitionProvider is available in VS Code 1.90+ with Copilot
+  // Feature detection instead of a higher engines.vscode: lm.registerMcpServerDefinitionProvider only exists in newer
+  // hosts (about 1.101), while the manifest allows ^1.90.0. Without it activation goes on with no MCP provider.
   if (
     !vsc ||
     typeof (vsc as unknown as { lm?: { registerMcpServerDefinitionProvider?: unknown } }).lm
