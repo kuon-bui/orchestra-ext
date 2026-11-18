@@ -2,21 +2,27 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { vsixTarget } from './vsix-target.mjs';
+import { cspViolationsInDir } from './csp-guard.mjs';
+import { assertHostTarget, vsixTarget } from './vsix-target.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
 // 1. Resolve target
 let target;
+let allowCross = false;
 for (let i = 2; i < process.argv.length; i++) {
   if (process.argv[i] === '--target' && process.argv[i + 1]) {
     target = process.argv[i + 1];
     i++;
+  } else if (process.argv[i] === '--allow-cross') {
+    allowCross = true;
   }
 }
 if (!target) {
   target = vsixTarget();
 }
+// The SEA is a copy of this machine's Node: a VSIX for another platform would carry the wrong core.
+assertHostTarget(target, { allowCross });
 
 // 2. Read extension version
 const vscodePkgPath = path.join(root, 'packages', 'vscode', 'package.json');
@@ -35,6 +41,14 @@ function runPnpm(args) {
 // 3. Step 1: build web-ui
 console.log('package-vsix: building web-ui...');
 runPnpm(['--filter', '@orchestra/web-ui', 'build']);
+// The webview CSP has no 'unsafe-eval': a bundle that compiles code at runtime shows a blank board.
+const cspProblems = cspViolationsInDir(path.join(root, 'packages', 'web-ui', 'dist'));
+if (cspProblems.length > 0) {
+  throw new Error(
+    `package-vsix: the web-ui bundle would break under the webview CSP (no 'unsafe-eval'):\n` +
+      cspProblems.map((p) => `  ${path.relative(root, p.file)}: ${p.found.join(', ')}`).join('\n'),
+  );
+}
 
 // 4. Step 2: build SEA core
 console.log('package-vsix: building SEA core...');

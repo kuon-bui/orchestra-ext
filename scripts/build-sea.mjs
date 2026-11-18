@@ -8,6 +8,10 @@ import { build } from 'esbuild';
 import { readClaudeSdkPackages } from '../packages/core/src/agents/claude-executable.ts';
 import { readPromptTemplates } from '../packages/core/src/orchestrator/prompts.ts';
 import { readMigrations } from '../packages/core/src/store/migrate.ts';
+import { assertBuildSeaSupported } from './sea-node.mjs';
+
+// Fail before any work when this Node cannot build a SEA (Node 24 has no --build-sea).
+assertBuildSeaSupported(execFileSync(process.execPath, ['--help'], { encoding: 'utf8' }), process.version);
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const outDir = path.join(root, 'dist', 'sea');

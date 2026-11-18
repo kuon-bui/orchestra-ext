@@ -16,6 +16,7 @@ interface Step {
 }
 interface Job {
   needs?: string | string[];
+  concurrency?: { group?: string; 'cancel-in-progress'?: boolean };
   if?: string;
   env?: Record<string, string>;
   permissions?: Record<string, string>;
@@ -55,16 +56,27 @@ function allSteps(wf: Workflow): Step[] {
 }
 
 describe('GitHub workflows', () => {
-  it('every uses: is pinned to a version tag or a SHA, never a branch', () => {
-    for (const wf of [release.wf, ci.wf]) {
+  it('every uses: is pinned by a full 40-hex commit SHA with its version tag in a trailing comment (P2.18 B7)', () => {
+    for (const { text, wf } of [release, ci]) {
       const uses = allSteps(wf)
         .map((s) => s.uses)
         .filter((u): u is string => typeof u === 'string');
       expect(uses.length).toBeGreaterThan(0);
       for (const u of uses) {
-        expect(u).toMatch(/@(v\d+(\.\d+){0,2}|[0-9a-f]{40})$/);
+        expect(u).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+        // The same line in the file names the tag, e.g. `# v4.4.0`.
+        const line = text.split(/\r?\n/).find((l) => l.includes(u));
+        expect(line, u).toMatch(/@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
       }
     }
+  });
+
+  it('jobs that build the SEA use the exact Node that has --build-sea; the checks stay on Node 24 (P2.18 F1)', () => {
+    const nodeOf = (job: Job) =>
+      job.steps?.find((s) => s.uses?.startsWith('actions/setup-node@'))?.with?.['node-version'];
+    expect(String(nodeOf(jobOf(ci.wf, 'package-win')))).toBe('25.9.0');
+    expect(String(nodeOf(jobOf(release.wf, 'build')))).toBe('25.9.0');
+    expect(String(nodeOf(jobOf(ci.wf, 'check')))).toBe('24');
   });
 
   it('release-please job uses the pinned action with the config and manifest and exposes outputs', () => {
@@ -75,7 +87,8 @@ describe('GitHub workflows', () => {
     expect(step?.with?.['manifest-file']).toBe('.release-please-manifest.json');
     expect(job.outputs?.release_created).toBeDefined();
     expect(job.outputs?.tag_name).toBeDefined();
-    expect(job.permissions).toMatchObject({ contents: 'write', 'pull-requests': 'write' });
+    expect(job.permissions).toMatchObject({ contents: 'write', 'pull-requests': 'write', issues: 'write' });
+    expect(job.concurrency).toEqual({ group: 'release-please', 'cancel-in-progress': false });
   });
 
   it('build matrix has the five targets exactly once with their runners', () => {
@@ -117,25 +130,40 @@ describe('GitHub workflows', () => {
     expect(build).toContain('dist/sea');
   });
 
-  it('publish steps read each secret into a job env var and are guarded by an if on it', () => {
+  it('publish runs the locked vsce and ovsx from the tag, each token only in its own step (P2.18 B7)', () => {
     const job = jobOf(release.wf, 'publish');
-    expect(job.env?.VSCE_PAT).toBe('${{ secrets.VSCE_PAT }}');
-    expect(job.env?.OVSX_PAT).toBe('${{ secrets.OVSX_PAT }}');
+    // No job-level token: every other step (checkout, install, download) runs without it.
+    expect(job.env).toBeUndefined();
     const steps = job.steps ?? [];
-    for (const [tool, secret] of [
-      ['vsce', 'VSCE_PAT'],
-      ['ovsx', 'OVSX_PAT'],
+    const checkout = steps.find((s) => s.uses?.startsWith('actions/checkout@'));
+    expect(checkout?.with?.ref).toBe('${{ needs.release-please.outputs.tag_name }}');
+    expect(steps.some((s) => s.run === 'pnpm install --frozen-lockfile')).toBe(true);
+    for (const [tool, secret, exec] of [
+      ['vsce', 'VSCE_PAT', 'pnpm --filter orchestra-vscode exec vsce publish'],
+      ['ovsx', 'OVSX_PAT', 'pnpm exec ovsx publish'],
     ] as const) {
-      const publish = steps.find((s) => s.run?.includes(`${tool}@`) && s.run.includes('publish'));
+      const publish = steps.find((s) => s.run?.includes(`exec ${tool} publish`));
       expect(publish, tool).toBeDefined();
-      expect(publish?.run).toMatch(new RegExp(`${tool}@\\d+\\.\\d+\\.\\d+ publish`));
+      expect(publish?.run).toContain(exec);
+      expect(publish?.run).not.toContain('npx');
       expect(publish?.run).toContain('--packagePath');
-      expect(publish?.if).toMatch(new RegExp(`env\\.${secret}\\s*!=\\s*''`));
-      const warn = steps.find((s) => s.run?.includes('::warning::') && s.if?.includes(`env.${secret}`));
-      expect(warn, `${tool} warning`).toBeDefined();
+      expect(publish?.run).toContain('--skip-duplicate');
+      expect(publish?.env).toEqual({ [secret]: `\${{ secrets.${secret} }}` });
+      // A missing token skips the step with a warning instead of failing the release.
+      expect(publish?.run).toContain(`if [ -z "$${secret}" ]`);
+      expect(publish?.run).toContain('::warning::');
     }
-    // Secrets are never referenced in step-level conditions.
+    // Only the two publish steps see a secret, and no condition reads one.
+    const withSecrets = steps.filter((s) => JSON.stringify(s.env ?? {}).includes('secrets.'));
+    expect(withSecrets).toHaveLength(2);
     for (const s of steps) expect(s.if ?? '').not.toContain('secrets.');
+  });
+
+  it('ovsx is an exact-pinned root devDependency and vsce an exact one of the extension', () => {
+    const rootPkg = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+    const extPkg = JSON.parse(readFileSync(path.join(rootDir, 'packages/vscode/package.json'), 'utf8'));
+    expect(rootPkg.devDependencies.ovsx).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(extPkg.devDependencies['@vscode/vsce']).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
   it('jobs declare minimal permissions', () => {
