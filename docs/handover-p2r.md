@@ -1,6 +1,6 @@
 # Bàn giao: P2 tới cổng G2
 
-Viết ngày 2026-11-17, cập nhật ngày 2026-11-18 sau đợt sửa P2.18 (G2 đã đạt). Đây là **điểm bắt đầu cho người làm P2**, thay cho `docs/handover-p2.md`. File cũ có nhiều câu đã sai, ví dụ "G1 đã hoàn tất" từ ngày 3/11. Chỉ dùng file cũ để tra lịch sử commit P2.1/P2.2.
+Viết ngày 2026-11-17, cập nhật ngày 2026-11-18 sau đợt sửa P2.18 (G2 đã đạt) và P2.19. Đây là **điểm bắt đầu cho người làm P2**, thay cho `docs/handover-p2.md`. File cũ có nhiều câu đã sai, ví dụ "G1 đã hoàn tất" từ ngày 3/11. Chỉ dùng file cũ để tra lịch sử commit P2.1/P2.2.
 
 Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đọc §1–§3, rồi làm theo §4.
 
@@ -25,6 +25,7 @@ Spec: `docs/superpowers/specs/2026-11-17-p2-g2-design.md`. Plan: `docs/superpowe
   - Lần 5: hết hạn mức 5 giờ của Claude. Không phải lỗi sản phẩm.
 - **Đổi config theo yêu cầu người dùng:** `agents.9router.modelByKind.review = gcli/grok-4.6`. Trước đó có lúc là `ag/gemini-3.8-flash-high`, model này trả `model_unavailable`.
 - **Nhánh:** `main`. HEAD trước đợt sửa: `13374d5` (đã push lên `origin`). Đợt P2.18 gồm vài commit trên `main` (xem `git log`), **chưa push**: push là việc của controller sau khi người dùng duyệt.
+- **P2.19** (sau P2.18, `2bc441a` đã push): đóng các mục còn lại của review cuối (phát lại lịch sử không sinh thông báo cũ, giới hạn khởi chạy lại core, manifest cho Marketplace, các mục nhỏ). Chi tiết ở `docs/decisions.md` và báo cáo `.superpowers/sdd/2026-11-17-p2-g2/task-15-report.md`. Chưa push.
 - **HEAD sau P2.18 chỉ mới chạy G2 `--mock`** (VS Code mặc định, VS Code `--scenario g2-ide-budget`, Antigravity mặc định; thư mục ở báo cáo `.superpowers/sdd/2026-11-17-p2-g2/final-fix-wave-report.md`). Nên chạy một lần thật ngắn (smoke) trước khi publish, vì P2.18 đổi cách kết nối, cách tải Claude Code và cách board xử lý sự kiện phát lại.
 - **Task P2 đã xong:**
 
@@ -44,6 +45,7 @@ Spec: `docs/superpowers/specs/2026-11-17-p2-g2-design.md`. Plan: `docs/superpowe
 | P2.16 | Thông báo native của IDE: duyệt ngay trên thông báo hoặc mở board | `ed6c157` |
 | P2.17 | Pause/Resume trên board, tăng ngân sách sau khi dừng vì ngân sách | `13374d5` |
 | P2.18 | Sửa sau review toàn nhánh (bảo mật setting, kết nối lại, phát lại sự kiện, thời điểm tải Claude Code, CI ghim SHA, Node 25.9 cho SEA, README, giấy phép MIT) | xem `git log` |
+| P2.19 | Phát lại lịch sử theo `lastSeq`, giới hạn 5 lần khởi chạy lại core trong 5 phút, manifest Marketplace (category, icon, bỏ `private`), các mục nhỏ | xem `git log` |
 
   P2.1–P2.4 là phần P2 cũ (web-ui, extension, tới `8831738`), xem §2.
 - **Kiểm chứng P2.18:** `pnpm typecheck && pnpm lint && pnpm test` trước mỗi commit; số liệu ở báo cáo đợt sửa. Integration test trên VS Code thật (`test:integration`) không nằm trong lệnh này.
@@ -65,12 +67,12 @@ Commit P2 ban đầu (2026-11-02..04) kết thúc ở `8831738`. Plan cũ: `docs
 
 ### 3.1. Trước khi publish
 
-- Chạy một lần G2 thật ngắn trên HEAD sau P2.18 (xem §1). Phải báo trước vì tốn hạn mức.
+- Chạy một lần G2 thật ngắn trên HEAD sau P2.19 (xem §1). Phải báo trước vì tốn hạn mức. P2.19 lại đổi cách kết nối lại và cách board xử lý lần phát lại, và chỉ mới chạy `--mock`.
 - Đặt `publisher` thật trong `packages/vscode/package.json` (đang là `orchestra`, tên tạm).
 - Bật **Allow GitHub Actions to create and approve pull requests** (Settings, Actions, General) để Release Please mở được PR.
 - Thêm secret `VSCE_PAT` và `OVSX_PAT`. Chi tiết ở `docs/usage-vscode.md` §4.1.
-- CI sau P2.18 chưa chạy lại trên GitHub (chưa push). Kiểm cả 3 hệ điều hành xanh sau khi push.
-- `packages/vscode/package.json` có `"private": true` và category `Collaboration` (không có trong danh sách của Marketplace). Chưa đổi; nên kiểm lại trước lần publish đầu.
+- CI sau P2.19 chưa chạy trên GitHub (chưa push). Kiểm cả 3 hệ điều hành xanh sau khi push.
+- Đã xong ở P2.19: category hợp lệ (`AI`, `Chat`, `Other`), bỏ `"private": true`, icon PNG 128×128 trong VSIX. Nên xem icon trên trang Marketplace sau lần publish đầu (nét xanh trên nền trong suốt).
 
 ### 3.2. Để sang P4 (người dùng quyết 2026-11-17)
 
@@ -86,7 +88,7 @@ Commit P2 ban đầu (2026-11-02..04) kết thúc ở `8831738`. Plan cũ: `docs
 
 ## 4. Việc tiếp theo
 
-1. Controller trình đợt P2.18 cho người dùng duyệt, rồi mới push.
+1. Controller trình đợt P2.19 cho người dùng duyệt, rồi mới push.
 2. Sau khi push: kiểm CI xanh trên 3 hệ điều hành và job `package-win`.
 3. Chạy smoke G2 thật trên HEAD mới (khi người dùng cho phép), rồi làm các việc ở §3.1 trước lần publish đầu.
 4. **Phase tiếp theo là P3. P3 cần người dùng:** người dùng quyết phạm vi và thứ tự trước khi bắt đầu.
