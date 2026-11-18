@@ -1,10 +1,11 @@
 import React, { useEffect } from 'react';
 import { useStore } from 'zustand';
 import type { TaskBudget } from '@orchestra/protocol';
-import type { ScreenType } from './store/types.ts';
+import type { Notice, ScreenType } from './store/types.ts';
 import type { OrchestraStoreInstance } from './store/orchestra-store.ts';
 import { noticeOnFailure } from './store/orchestra-store.ts';
 import { translations } from './store/i18n.ts';
+import type { TranslationDict } from './store/i18n.ts';
 import { TaskBoardScreen } from './screens/TaskBoardScreen.tsx';
 import { TaskCreateScreen } from './screens/TaskCreateScreen.tsx';
 import { PlanApprovalScreen } from './screens/PlanApprovalScreen.tsx';
@@ -14,6 +15,12 @@ import { ResultReviewScreen } from './screens/ResultReviewScreen.tsx';
 import { AgentsScreen } from './screens/AgentsScreen.tsx';
 import { Modal } from './components/Modal.tsx';
 import { TESTIDS } from './testids.ts';
+
+/** A notice's text; a failed action's message goes into the translated sentence as is. */
+export function noticeText(notice: Notice, t: TranslationDict): string {
+  // A function replacer: `$&`, `$1` or `$$` in an error message are not replacement patterns.
+  return notice.kind === 'action_failed' ? t.actionFailed.replace('{message}', () => notice.text) : notice.text;
+}
 
 export function App({ store }: { store: OrchestraStoreInstance }): React.ReactElement {
   const state = useStore(store);
@@ -69,14 +76,15 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
       )}
 
       {/* Header bar */}
-      <header className="flex items-center justify-between px-4 py-2 bg-neutral-900 border-b border-neutral-800 shrink-0">
-        <div className="flex items-center gap-4">
+      {/* flex-wrap and min-w-0: in a narrow sidebar the tabs wrap instead of scrolling the page sideways. */}
+      <header className="flex flex-wrap min-w-0 items-center justify-between gap-y-1 px-4 py-2 bg-neutral-900 border-b border-neutral-800 shrink-0">
+        <div className="flex flex-wrap min-w-0 items-center gap-x-4 gap-y-1">
           <div className="flex items-center gap-2 font-bold text-sm text-neutral-100">
             <span className="w-2.5 h-2.5 rounded-full bg-blue-500 shadow-sm" />
             <span>Orchestra</span>
           </div>
 
-          <nav className="flex items-center gap-1">
+          <nav className="flex flex-wrap min-w-0 items-center gap-1">
             {navItems.map((item) => {
               const isActive = state.currentScreen === item.id;
               return (
@@ -98,11 +106,11 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
           </nav>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           {state.activeTask && (
-            <div className="flex items-center gap-1.5 font-mono text-neutral-400">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-              <span>{state.activeTask.task.title}</span>
+            <div className="flex min-w-0 items-center gap-1.5 font-mono text-neutral-400">
+              <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-emerald-400" />
+              <span className="truncate">{state.activeTask.task.title}</span>
             </div>
           )}
 
@@ -131,7 +139,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
               }`}
             >
               <span className="min-w-0 break-words">
-                {n.kind === 'action_failed' ? t.actionFailed.replace('{message}', n.text) : n.text}
+                {noticeText(n, t)}
               </span>
               <button
                 type="button"

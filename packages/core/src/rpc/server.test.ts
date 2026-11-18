@@ -452,6 +452,51 @@ describe('RpcServer', () => {
     });
   });
 
+  it('events.subscribe answers with the last seq, so a client can tell replayed history from live events (P2.19 R1)', async () => {
+    const bus = createEventBus();
+    const publisher = createEventPublisher(fx.store, bus);
+    publisher.transact((append) => {
+      append({ taskId: fx.taskId, type: 'budget.warning', ts: 1000, payload: { message: 'old' } });
+      append({ taskId: null, type: 'agent.health_changed', ts: 1001, payload: { agentId: 'a', health: {} } });
+    });
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      logger: createTestLogger(),
+    });
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'test-cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+    const received: CoreEvent[] = [];
+    ws.on('message', (data) => {
+      const msg = JSON.parse(data.toString('utf8'));
+      if (msg.method === 'event') received.push(msg.params as CoreEvent);
+    });
+
+    const res = (await callRpc(ws, 2, 'events.subscribe', { sinceSeq: 0 })) as { lastSeq?: number };
+    const lastSeq = fx.store.events.lastSeq();
+    expect(res.lastSeq).toBe(lastSeq);
+    // Every replayed event is at or below it.
+    expect(received.length).toBeGreaterThanOrEqual(2);
+    expect(received.every((e) => e.seq <= lastSeq)).toBe(true);
+    expect(received.at(-1)?.seq).toBe(lastSeq);
+
+    // A live event comes after it.
+    publisher.transact((append) => {
+      append({ taskId: fx.taskId, type: 'budget.warning', ts: 1002, payload: { message: 'new' } });
+    });
+    await vi.waitFor(() => expect(received.at(-1)?.ts).toBe(1002));
+    expect(received.at(-1)!.seq).toBeGreaterThan(lastSeq);
+  });
+
   it('rejects ui.reveal with NoIdeClient if no IDE client is connected', async () => {
     server = await createRpcServer({
       repoPath: repo.path,

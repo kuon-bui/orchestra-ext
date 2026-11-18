@@ -135,4 +135,13 @@ describe('StatusBarController (P2.18)', () => {
     expect(item.tooltip).toContain('attempt 2');
     controller.dispose();
   });
+
+  it('a core that keeps crashing shows it, with the last error, and a click opens the board to retry (P2.19 R2)', () => {
+    const { controller, item } = make();
+    controller.setState('crashing', 'Last error: The Orchestra core closed the connection 0 s after connecting');
+    expect(item.text).toBe('$(error) Orchestra: core keeps crashing');
+    expect(item.tooltip).toContain('closed the connection 0 s after connecting');
+    expect(item.command).toBe('orchestra.openBoard');
+    controller.dispose();
+  });
 });

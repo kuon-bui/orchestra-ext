@@ -240,7 +240,11 @@ export type RpcMethods = {
   'file.readAtRef': { params: { ref: string; path: string }; result: { content: string } };
   'events.subscribe': {
     params: { taskId?: string; sinceSeq?: number };
-    result: { subscriptionId: string };
+    /**
+     * `lastSeq` (P2.19) is the newest event seq when the call was handled: replayed events are at or below it, live
+     * ones above. Optional because an older core does not send it.
+     */
+    result: { subscriptionId: string; lastSeq?: number };
   };
   'transcript.get': {
     params: { runId: string; offset?: number; limit?: number };

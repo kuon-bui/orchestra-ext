@@ -702,6 +702,131 @@ describe('useOrchestraStore', () => {
     });
   });
 
+  describe('history replay and agent health (P2.19)', () => {
+    const ev = (seq: number, type: CoreEvent['type'], payload: unknown, taskId: string | null = 't-123'): CoreEvent => ({
+      seq,
+      taskId,
+      type,
+      ts: 1_000 + seq,
+      payload,
+    });
+    const history: CoreEvent[] = [
+      ev(1, 'budget.warning', { message: '80% budget reached' }),
+      ev(2, 'permission.resolved', { requestId: 'p-old', decision: 'reject', decidedBy: 'policy', reason: 'deny_list' }),
+      ev(3, 'permission.requested', { requestId: 'p-old2', tool: 'Bash', options: [] }),
+      ev(4, 'budget.exceeded', { message: 'Budget exceeded', metric: 'usd', current: 5.88, limit: 5 }),
+      ev(5, 'task.state_changed', { from: 'running', to: 'paused', reason: 'budget_exceeded: usd' }),
+    ];
+    /** A core that answers events.subscribe {sinceSeq: 0} by sending `history` first, then its answer. */
+    const core = (opts: { tasks: TaskRecord[]; lastSeq?: number }) => {
+      const subscribes: unknown[] = [];
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number; params?: { sinceSeq?: number } };
+        if (msg.method === 'task.list') {
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { items: opts.tasks } });
+        }
+        if (msg.method === 'events.subscribe') {
+          subscribes.push(msg.params);
+          for (const e of history) bridge.simulateHostMessage({ jsonrpc: '2.0', method: 'event', params: e });
+          bridge.simulateHostMessage({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { subscriptionId: 's', ...(opts.lastSeq !== undefined ? { lastSeq: opts.lastSeq } : {}) },
+          });
+        }
+      });
+      return subscribes;
+    };
+
+    it('opening onto a paused task with no live events replays the history: pause info set, no notice', async () => {
+      core({ tasks: [{ ...sampleTask, state: 'paused' }], lastSeq: 5 });
+      await store.getState().fetchTasks();
+      await expect.poll(() => store.getState().pauses['t-123']).toEqual({
+        reason: 'budget_exceeded: usd',
+        metric: 'usd',
+        current: 5.88,
+        limit: 5,
+      });
+      const s = store.getState();
+      expect(s.notices).toEqual([]);
+      expect(s.pendingPermissionRequest).toBeNull();
+      expect(s.lastSeq).toBe(5);
+    });
+
+    it('a live event after that replay still creates its notice', async () => {
+      core({ tasks: [{ ...sampleTask, state: 'paused' }], lastSeq: 5 });
+      await store.getState().fetchTasks();
+      await expect.poll(() => store.getState().pauses['t-123']?.metric).toBe('usd');
+      bridge.simulateHostMessage({
+        jsonrpc: '2.0',
+        method: 'event',
+        params: ev(6, 'budget.warning', { message: 'live warning' }),
+      });
+      await expect.poll(() => store.getState().notices.map((n) => n.text)).toEqual(['live warning']);
+      expect(store.getState().lastSeq).toBe(6);
+    });
+
+    it('a live event delivered during the replay, above lastSeq, still creates its notice', async () => {
+      history.push(ev(6, 'budget.warning', { message: 'live during replay' }));
+      try {
+        core({ tasks: [{ ...sampleTask, state: 'paused' }], lastSeq: 5 });
+        await store.getState().fetchTasks();
+        await expect.poll(() => store.getState().notices.map((n) => n.text)).toEqual(['live during replay']);
+        expect(store.getState().pauses['t-123']?.metric).toBe('usd');
+      } finally {
+        history.pop();
+      }
+    });
+
+    it('an older core without lastSeq: everything sent before the answer is history', async () => {
+      core({ tasks: [{ ...sampleTask, state: 'paused' }] });
+      await store.getState().fetchTasks();
+      await expect.poll(() => store.getState().pauses['t-123']?.metric).toBe('usd');
+      expect(store.getState().notices).toEqual([]);
+      expect(store.getState().lastSeq).toBe(5);
+    });
+
+    it('a paused task seen after the replay is done does not wait for pause info forever (M1)', async () => {
+      let tasks: TaskRecord[] = [{ ...sampleTask, state: 'paused' }];
+      const subscribes: unknown[] = [];
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number; params?: unknown };
+        if (msg.method === 'task.list') bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { items: tasks } });
+        if (msg.method === 'events.subscribe') {
+          subscribes.push(msg.params);
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { subscriptionId: 's', lastSeq: 0 } });
+        }
+      });
+      await store.getState().fetchTasks();
+      await expect.poll(() => store.getState().pauses['t-123']).toEqual({});
+      // A second task paused while the board missed its pause event.
+      tasks = [...tasks, { ...sampleTask, id: 't-456', state: 'paused' }];
+      await store.getState().fetchTasks();
+      expect(store.getState().pauses['t-456']).toEqual({});
+      expect(subscribes).toHaveLength(1);
+    });
+
+    it('agent.health_changed updates the agent on the Agents screen live, with its download progress (M2)', async () => {
+      store.setState({
+        agents: [
+          { id: 'claude', health: { ready: true, installed: true, authenticated: 'unknown' } },
+          { id: 'other', health: { ready: true, installed: true, authenticated: 'unknown' } },
+        ] as never,
+      });
+      const health = {
+        ready: false,
+        installed: false,
+        authenticated: 'unknown',
+        detail: 'Downloading Claude Code… 42%',
+        installOnLaunch: true,
+      };
+      await store.getState().handleEvent(ev(10, 'agent.health_changed', { agentId: 'claude', health }, null));
+      const agents = store.getState().agents;
+      expect(agents.find((a) => a.id === 'claude')?.health).toEqual(health);
+      expect(agents.find((a) => a.id === 'other')?.health.ready).toBe(true);
+    });
+  });
+
   describe('budget and permission notices', () => {
     it('pushes a notice on budget.warning and budget.exceeded events', async () => {
       const warnEvent: CoreEvent = {

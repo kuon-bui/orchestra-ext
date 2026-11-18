@@ -347,10 +347,30 @@ const MB = 1024 * 1024;
 const mb = (bytes: number): string => (bytes / MB).toFixed(1);
 /** Progress is published at most once per this many percent. */
 const PROGRESS_STEP = 5;
-/** `.download-*` work folders older than this are left over from a crashed core and are removed. */
+/** `.download-*` work folders with no activity for this long are left over from a crashed core and are removed. */
 const STALE_WORK_MS = 60 * 60 * 1000;
 
-/** Removes `.download-*` folders older than an hour (a core killed mid-download leaves them behind). */
+/**
+ * The newest mtime of `dir` and of everything inside it. A folder's own mtime only changes when an entry is added or
+ * removed, so a long download that keeps writing its tarball would look idle by it.
+ */
+function newestActivity(dir: string): number {
+  let newest = statSync(dir).mtimeMs;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    try {
+      newest = Math.max(newest, entry.isDirectory() ? newestActivity(full) : statSync(full).mtimeMs);
+    } catch {
+      // Removed meanwhile: it says nothing about activity.
+    }
+  }
+  return newest;
+}
+
+/**
+ * Removes `.download-*` folders with no activity for an hour (a core killed mid-download leaves them behind). Activity
+ * is the newest mtime in the folder, so another core's download still writing is never removed.
+ */
 function sweepStaleDownloads(adapters: string, now: number): void {
   let names: string[];
   try {
@@ -362,7 +382,7 @@ function sweepStaleDownloads(adapters: string, now: number): void {
     if (!name.startsWith('.download-')) continue;
     const dir = path.join(adapters, name);
     try {
-      if (now - statSync(dir).mtimeMs > STALE_WORK_MS) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+      if (now - newestActivity(dir) > STALE_WORK_MS) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     } catch {
       // In use or already gone: left for a later sweep.
     }

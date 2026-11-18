@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CoreEvent } from '@orchestra/protocol';
 import { CoreManager } from '../src/core-manager.ts';
+import type { ConnectionState } from '../src/core-manager.ts';
 import type { CoreLockData } from '../src/lock.ts';
 
 class MockWebSocket extends EventEmitter {
@@ -428,5 +429,150 @@ describe('CoreManager: first use and lost connections (P2.18)', () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(states).toEqual(['connected']);
     expect(sockets).toHaveLength(1);
+  });
+});
+
+describe('CoreManager: a core that keeps crashing (P2.19 R2)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * A core that comes up when spawned and, while `crashing` is set, dies right after the hello (its socket closes and
+   * its lock goes away). Uses the default backoff [1, 2, 5, 10, 30] s.
+   */
+  function crashingCore() {
+    const ctl = { crashing: true, spawns: 0, lock: undefined as CoreLockData | undefined };
+    const { sockets, factory } = socketsFactory();
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      pollIntervalMs: 5,
+      lockTimeoutMs: 1_000,
+      wsFactory: factory,
+      corePath: () => ({ ok: true, path: '/bin/core.exe' }),
+      spawnCore: () => {
+        ctl.spawns++;
+        ctl.lock = LOCK;
+      },
+      readLock: () => ctl.lock,
+    });
+    const states: ConnectionState[] = [];
+    manager.onConnectionChange((s) => {
+      states.push(s);
+      if (s.state === 'connected' && ctl.crashing) {
+        setTimeout(() => {
+          ctl.lock = undefined;
+          sockets.at(-1)!.close();
+        }, 10);
+      }
+    });
+    return { ctl, manager, states, sockets };
+  }
+
+  const reconnectTimes = (states: ConnectionState[]) => states.filter((s) => s.state === 'reconnecting').length;
+
+  it('respawns a core that crashes right after hello at most 5 times in 5 minutes, then stops with the error', async () => {
+    vi.useFakeTimers();
+    const { ctl, manager, states } = crashingCore();
+    void manager.ensureConnected();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    // The first start plus at most 5 respawns.
+    expect(ctl.spawns).toBeLessThanOrEqual(6);
+    expect(reconnectTimes(states)).toBe(5);
+    const last = states.at(-1);
+    expect(last?.state).toBe('crashing');
+    expect(last && 'error' in last ? last.error : '').toMatch(/closed/i);
+    expect(manager.isConnected()).toBe(false);
+
+    // Stopped: nothing more happens, and a board RPC does not start it again either.
+    const spawns = ctl.spawns;
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(ctl.spawns).toBe(spawns);
+    expect(await manager.ensureConnected()).toEqual({ error: expect.stringMatching(/keeps crashing/) });
+    expect(ctl.spawns).toBe(spawns);
+    manager.dispose();
+  });
+
+  it('keeps backing off across short-lived connections, and resets the backoff after 30 s up', async () => {
+    vi.useFakeTimers();
+    const { ctl, manager, states, sockets } = crashingCore();
+    void manager.ensureConnected();
+    // Up, crash at +10 ms, 1 s backoff, up, crash, then the next wait is 2 s, not 1 s.
+    await vi.advanceTimersByTimeAsync(10 + 1_000 + 200);
+    expect(reconnectTimes(states)).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(reconnectTimes(states)).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reconnectTimes(states)).toBe(2);
+
+    // That second connection dies too, after a 5 s wait comes the third; it stays up past 30 s, then dies: the
+    // backoff starts again at 1 s.
+    ctl.crashing = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reconnectTimes(states)).toBe(3);
+    expect(states.at(-1)?.state).toBe('connected');
+    await vi.advanceTimersByTimeAsync(30_000);
+    ctl.lock = undefined;
+    sockets.at(-1)!.close();
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(reconnectTimes(states)).toBe(4);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(states.at(-1)?.state).toBe('connected');
+    manager.dispose();
+  });
+
+  it('a rejected reconnect attempt does not stop the loop (no stuck "Reconnecting...")', async () => {
+    vi.useFakeTimers();
+    let lock: CoreLockData | undefined = LOCK;
+    let throwOnce = false;
+    const { sockets, factory } = socketsFactory();
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      pollIntervalMs: 5,
+      lockTimeoutMs: 1_000,
+      wsFactory: factory,
+      corePath: () => ({ ok: true, path: '/bin/core.exe' }),
+      spawnCore: () => {
+        lock = LOCK;
+      },
+      readLock: () => {
+        if (throwOnce) {
+          throwOnce = false;
+          throw new Error('EBUSY: lock file busy');
+        }
+        return lock;
+      },
+    });
+    const states: ConnectionState[] = [];
+    manager.onConnectionChange((s) => states.push(s));
+    void manager.ensureConnected();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(states.at(-1)?.state).toBe('connected');
+
+    throwOnce = true;
+    lock = undefined;
+    sockets.at(-1)!.close();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reconnectTimes(states)).toBe(2);
+    expect(states.at(-1)?.state).toBe('connected');
+    manager.dispose();
+  });
+
+  it('a manual retry after the cap starts it again', async () => {
+    vi.useFakeTimers();
+    const { ctl, manager, states } = crashingCore();
+    void manager.ensureConnected();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(states.at(-1)?.state).toBe('crashing');
+
+    ctl.crashing = false;
+    const retried = manager.retry();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await retried).toBe('spawned');
+    expect(states.at(-1)?.state).toBe('connected');
+    expect(manager.isConnected()).toBe(true);
+    // When nothing is stopped, retry does nothing.
+    expect(manager.retry()).toBeUndefined();
+    manager.dispose();
   });
 });

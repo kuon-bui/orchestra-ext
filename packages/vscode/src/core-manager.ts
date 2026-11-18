@@ -22,12 +22,22 @@ export type ConnectionState =
   | { state: 'connected' }
   | { state: 'disconnected' }
   | { state: 'reconnecting'; attempt: number }
-  | { state: 'failed'; error: string };
+  | { state: 'failed'; error: string }
+  /** Respawned too often (`MAX_RESPAWNS` in `RESPAWN_WINDOW_MS`): stopped until `retry()`. `error` is the last one. */
+  | { state: 'crashing'; error: string };
 
 export type EnsureConnectedResult = 'connected' | 'spawned' | { error: string };
 
-/** Backoff before each reconnect attempt after a lost connection; one attempt per entry, then give up. */
+/**
+ * Backoff before each reconnect attempt after a lost connection. The step goes on across connections that die within
+ * `STABLE_CONNECTION_MS` (staying at the last one), and as many failed attempts in a row as entries give up.
+ */
 export const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
+/** A connection that stayed up this long resets the backoff. */
+export const STABLE_CONNECTION_MS = 30_000;
+/** At most this many reconnect attempts (each may respawn the core) within `RESPAWN_WINDOW_MS`, then stop. */
+export const MAX_RESPAWNS = 5;
+export const RESPAWN_WINDOW_MS = 5 * 60_000;
 
 export type CoreManagerOptions = {
   workspaceRoot: string;
@@ -67,6 +77,16 @@ export class CoreManager {
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private reconnecting = false;
   private disposed = false;
+  /** Index into the backoff delays of the next reconnect; reset only by a connection that stayed up 30 s. */
+  private backoffStep = 0;
+  /** Failed reconnect attempts since the connection was lost. */
+  private failedInARow = 0;
+  /** When each recent reconnect attempt started, for the respawn cap. */
+  private attemptTimes: number[] = [];
+  private connectedAt?: number;
+  private lastError?: string;
+  /** The respawn cap was hit: no reconnect until `retry()`. */
+  private crashed = false;
 
   constructor(options: CoreManagerOptions) {
     this.workspaceRoot = options.workspaceRoot;
@@ -119,6 +139,7 @@ export class CoreManager {
           // bar never see a state change or a permission request.
           await this.callInternal('events.subscribe', {});
           this.connected = this.ws === ws;
+          if (this.connected) this.connectedAt = Date.now();
           resolve();
         } catch (err) {
           if (this.ws === ws) this.connected = false;
@@ -176,7 +197,7 @@ export class CoreManager {
         }
       });
 
-      ws.on('close', () => {
+      ws.on('close', (code?: number) => {
         const current = this.ws === ws;
         const wasConnected = current && this.connected;
         if (current) {
@@ -192,8 +213,16 @@ export class CoreManager {
         }
         // The core died or went away: say so, and start it again.
         if (wasConnected && !this.disposed) {
+          const upMs = Date.now() - (this.connectedAt ?? Date.now());
+          // Only a connection that stayed up a while resets the backoff: a core that dies right after starting
+          // is not respawned every second.
+          if (upMs >= STABLE_CONNECTION_MS) this.backoffStep = 0;
+          this.failedInARow = 0;
+          this.lastError = `The Orchestra core closed the connection ${Math.round(upMs / 1000)} s after connecting${
+            typeof code === 'number' ? ` (code ${code})` : ''
+          }`;
           this.notify({ state: 'disconnected' });
-          this.scheduleReconnect(0);
+          this.scheduleReconnect();
         }
       });
 
@@ -257,32 +286,75 @@ export class CoreManager {
     }
   }
 
-  /** Reconnect attempt `attempt` (0-based) after its backoff step; reports a failure after the last step. */
-  private scheduleReconnect(attempt: number): void {
-    const delay = this.reconnectDelaysMs[attempt];
-    if (this.disposed || delay === undefined) {
+  /**
+   * The next reconnect attempt after its backoff step. Stops with `crashing` once `MAX_RESPAWNS` attempts started
+   * within `RESPAWN_WINDOW_MS`, and with `failed` after as many failed attempts in a row as backoff steps.
+   */
+  private scheduleReconnect(): void {
+    if (this.disposed || this.reconnectTimer) return;
+    const now = Date.now();
+    this.attemptTimes = this.attemptTimes.filter((t) => now - t < RESPAWN_WINDOW_MS);
+    if (this.attemptTimes.length >= MAX_RESPAWNS) {
       this.reconnecting = false;
+      this.crashed = true;
+      this.notify({ state: 'crashing', error: this.crashMessage() });
       return;
     }
+    const steps = this.reconnectDelaysMs;
+    const delay = steps[Math.min(this.backoffStep, steps.length - 1)] ?? 0;
+    this.backoffStep++;
     this.reconnecting = true;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
       if (this.disposed) return;
-      this.notify({ state: 'reconnecting', attempt: attempt + 1 });
-      void this.ensureConnected().then((res) => {
-        if (this.disposed || this.connected) return;
-        if (attempt + 1 >= this.reconnectDelaysMs.length) {
-          this.reconnecting = false;
+      // Something else (a board call) reconnected meanwhile.
+      if (this.connected) {
+        this.reconnecting = false;
+        return;
+      }
+      this.attemptTimes.push(Date.now());
+      const attempt = this.failedInARow + 1;
+      this.notify({ state: 'reconnecting', attempt });
+      // A rejection (not only an `{ error }`) is a failed attempt too: the loop goes on either way.
+      void this.ensureConnected()
+        .catch((err: unknown): EnsureConnectedResult => ({ error: err instanceof Error ? err.message : String(err) }))
+        .then((res) => {
+          if (this.disposed || this.connected) return;
+          this.failedInARow = attempt;
           const why = typeof res === 'object' ? res.error : 'not connected';
-          this.notify({
-            state: 'failed',
-            error: `Lost the connection to the Orchestra core and could not reconnect after ${attempt + 1} attempts: ${why}`,
-          });
-          return;
-        }
-        this.scheduleReconnect(attempt + 1);
-      });
+          this.lastError = why;
+          if (attempt >= steps.length) {
+            this.reconnecting = false;
+            this.notify({
+              state: 'failed',
+              error: `Lost the connection to the Orchestra core and could not reconnect after ${attempt} attempts: ${why}`,
+            });
+            return;
+          }
+          this.scheduleReconnect();
+        });
     }, delay);
+  }
+
+  private crashMessage(): string {
+    const minutes = Math.round(RESPAWN_WINDOW_MS / 60_000);
+    return (
+      `The Orchestra core keeps crashing (${MAX_RESPAWNS} restarts within ${minutes} minutes), so it is not ` +
+      `restarted again. Open the board or click here to retry. Last error: ${this.lastError ?? 'unknown'}`
+    );
+  }
+
+  /**
+   * After the respawn cap: forgets it and connects again now (the Open Board command and a click on the status bar
+   * call this). Undefined when nothing is stopped.
+   */
+  retry(): Promise<EnsureConnectedResult> | undefined {
+    if (!this.crashed || this.disposed) return undefined;
+    this.crashed = false;
+    this.attemptTimes = [];
+    this.backoffStep = 0;
+    this.failedInARow = 0;
+    return this.ensureConnected();
   }
 
   /**
@@ -292,6 +364,8 @@ export class CoreManager {
    */
   ensureConnected(): Promise<EnsureConnectedResult> {
     if (this.connected) return Promise.resolve('connected');
+    // Stopped after the respawn cap: only `retry()` starts the core again, not every board call.
+    if (this.crashed) return Promise.resolve({ error: this.crashMessage() });
     if (!this.connecting) {
       this.connecting = this.connectOrSpawn()
         .then((res) => {

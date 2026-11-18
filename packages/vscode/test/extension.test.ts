@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type * as vscode from 'vscode';
 import type { CoreEvent } from '@orchestra/protocol';
-import type { CoreManager } from '../src/core-manager.ts';
+import type { ConnectionState, CoreManager } from '../src/core-manager.ts';
 import { activate, deactivate } from '../src/extension.ts';
 import { createMockVscode, MockUri } from './helpers/mock-vscode.ts';
 
@@ -26,6 +26,7 @@ describe('Extension Activation', () => {
       onEvent: () => () => {},
       onRevealRequested: () => () => {},
       onConnectionChange: () => () => {},
+      retry: () => undefined,
       dispose: () => {},
     };
 
@@ -61,6 +62,7 @@ describe('Extension Activation', () => {
       },
       onRevealRequested: () => () => {},
       onConnectionChange: () => () => {},
+      retry: () => undefined,
       dispose: () => {},
     };
 
@@ -82,5 +84,58 @@ describe('Extension Activation', () => {
 
     deactivate();
     expect(listeners.size).toBe(0);
+  });
+
+  const contextOf = () => ({
+    subscriptions: [] as { dispose: () => void }[],
+    extensionPath: '/ext',
+    extensionUri: MockUri.file('/ext') as unknown as vscode.Uri,
+  });
+  const quietCore = (extra: Record<string, unknown> = {}) => ({
+    isConnected: () => true,
+    ensureConnected: async () => 'connected',
+    call: async () => [],
+    onEvent: () => () => {},
+    onRevealRequested: () => () => {},
+    onConnectionChange: () => () => {},
+    retry: () => undefined,
+    dispose: () => {},
+    ...extra,
+  });
+
+  it('a core that keeps crashing shows on the status bar; Open Board (or a click on it) retries (P2.19 R2)', async () => {
+    const vsc = createMockVscode();
+    const items: Array<{ text: string; tooltip: string; command: unknown }> = [];
+    const create = vsc.window.createStatusBarItem;
+    vsc.window.createStatusBarItem = (...args: unknown[]) => {
+      const item = create(...args);
+      items.push(item);
+      return item;
+    };
+    let notify: (s: ConnectionState) => void = () => {};
+    let retries = 0;
+    const core = quietCore({
+      onConnectionChange: (cb: (s: ConnectionState) => void) => {
+        notify = cb;
+        return () => {};
+      },
+      retry: () => {
+        retries++;
+        return Promise.resolve('spawned');
+      },
+    });
+    await activate(contextOf() as unknown as vscode.ExtensionContext, {
+      vscode: vsc as unknown as typeof vscode,
+      coreManager: core as unknown as CoreManager,
+    });
+    notify({ state: 'crashing', error: 'Last error: The Orchestra core closed the connection 0 s after connecting' });
+    const item = items[0]!;
+    expect(item.text).toBe('$(error) Orchestra: core keeps crashing');
+    expect(item.tooltip).toContain('closed the connection');
+    expect(item.command).toBe('orchestra.openBoard');
+
+    await vsc.commands.executeCommand(item.command as string);
+    expect(retries).toBe(1);
+    deactivate();
   });
 });

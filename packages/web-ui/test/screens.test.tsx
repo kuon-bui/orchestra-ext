@@ -19,6 +19,10 @@ import {
 } from '../src/components/TaskControls.tsx';
 import { TESTIDS } from '../src/testids.ts';
 import { translations } from '../src/store/i18n.ts';
+import { App, noticeText } from '../src/App.tsx';
+import { createMockBridge } from '../src/bridge/host-bridge.ts';
+import { WebUiRpcClient } from '../src/bridge/rpc-client.ts';
+import { createOrchestraStore } from '../src/store/orchestra-store.ts';
 
 describe('Web UI 7 Canonical Screens', () => {
   const t = translations.en;
@@ -652,6 +656,32 @@ describe('Web UI 7 Canonical Screens', () => {
 
     it('has every string in Vietnamese too', () => {
       expect(Object.keys(translations.vi).sort()).toEqual(Object.keys(translations.en).sort());
+    });
+  });
+
+  describe('App shell (P2.19)', () => {
+    const appStore = () => {
+      const bridge = createMockBridge();
+      return createOrchestraStore({ client: new WebUiRpcClient(bridge), bridge });
+    };
+
+    it('shows a failed action message literally, even with $& or $1 in it (M3)', () => {
+      const text = 'bad ref $& and $1 and $$ and $`';
+      const notice = { kind: 'action_failed' as const, text, at: 1, seq: -1 };
+      expect(noticeText(notice, translations.en)).toBe(`Action failed: ${text}`);
+      expect(noticeText(notice, translations.vi)).toBe(`Thao tác thất bại: ${text}`);
+      expect(noticeText({ ...notice, kind: 'budget_warning' }, translations.en)).toBe(text);
+    });
+
+    it('lets the header nav wrap in a narrow sidebar instead of scrolling sideways (M6)', () => {
+      const html = renderToString(<App store={appStore()} />);
+      const header = /<header class="([^"]*)"/.exec(html)?.[1] ?? '';
+      expect(header.split(' ')).toEqual(expect.arrayContaining(['flex-wrap', 'min-w-0']));
+      const nav = /<nav class="([^"]*)"/.exec(html)?.[1] ?? '';
+      expect(nav.split(' ')).toEqual(expect.arrayContaining(['flex-wrap', 'min-w-0']));
+      // The group holding the logo and the nav may shrink and wrap too.
+      const group = /<header class="[^"]*"><div class="([^"]*)"/.exec(html)?.[1] ?? '';
+      expect(group.split(' ')).toEqual(expect.arrayContaining(['flex-wrap', 'min-w-0']));
     });
   });
 });

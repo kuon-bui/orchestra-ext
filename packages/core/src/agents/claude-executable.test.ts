@@ -501,11 +501,36 @@ describe('ClaudeBinaryDownloader', () => {
     mkdirSync(fresh, { recursive: true });
     writeFileSync(path.join(old, 'package.tgz'), 'x');
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    utimesSync(path.join(old, 'package.tgz'), twoHoursAgo, twoHoursAgo);
     utimesSync(old, twoHoursAgo, twoHoursAgo);
     const { fetch } = fakeFetch(tarball);
     await new ClaudeBinaryDownloader({ fetch, log: quiet }).ensure(pkg, target());
     expect(existsSync(old)).toBe(false);
     expect(existsSync(fresh)).toBe(true);
+  });
+
+  it('never sweeps a .download-* folder created long ago whose files are still being written (P2.19 M7)', async () => {
+    const adapters = path.join(dir, 'oh', 'adapters');
+    // Another core's download that started 2 h ago on a slow link: the folder is old, its tarball is not.
+    const active = path.join(adapters, '.download-active');
+    mkdirSync(path.join(active, 'nested'), { recursive: true });
+    writeFileSync(path.join(active, 'package.tgz'), 'partial');
+    writeFileSync(path.join(active, 'nested', 'claude'), 'partial');
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    utimesSync(path.join(active, 'package.tgz'), twoHoursAgo, twoHoursAgo);
+    utimesSync(path.join(active, 'nested'), twoHoursAgo, twoHoursAgo);
+    utimesSync(active, twoHoursAgo, twoHoursAgo);
+    // An idle one: nothing in it changed for 2 h, down to the nested file.
+    const idle = path.join(adapters, '.download-idle');
+    mkdirSync(path.join(idle, 'nested'), { recursive: true });
+    writeFileSync(path.join(idle, 'nested', 'claude'), 'x');
+    for (const p of [path.join(idle, 'nested', 'claude'), path.join(idle, 'nested'), idle]) {
+      utimesSync(p, twoHoursAgo, twoHoursAgo);
+    }
+    const { fetch } = fakeFetch(tarball);
+    await new ClaudeBinaryDownloader({ fetch, log: quiet }).ensure(pkg, target());
+    expect(existsSync(active)).toBe(true);
+    expect(existsSync(idle)).toBe(false);
   });
 
   it('reports an HTTP failure and a tarball without the binary', async () => {

@@ -6,7 +6,7 @@ export type StatusBarControllerOptions = {
   vscode?: typeof vscode;
 };
 
-export type StatusBarState = 'starting' | 'connected' | 'reconnecting' | 'error';
+export type StatusBarState = 'starting' | 'connected' | 'reconnecting' | 'error' | 'crashing';
 
 /** Opens the Settings editor filtered to the core path, the setting to look at when the core cannot start. */
 const OPEN_CORE_SETTINGS = {
@@ -66,6 +66,14 @@ export class StatusBarController {
       this.item.text = '$(sync~spin) Orchestra: Reconnecting...';
       this.item.command = 'orchestra.openBoard';
       this.item.tooltip = `Orchestra: lost the connection to the core, reconnecting${this.errorMessage ? ` (${this.errorMessage})` : ''}`;
+      return;
+    }
+
+    if (this.state === 'crashing') {
+      // Stopped after too many restarts: a click opens the board, which retries.
+      this.item.text = '$(error) Orchestra: core keeps crashing';
+      this.item.command = 'orchestra.openBoard';
+      this.item.tooltip = this.errorMessage ?? 'Orchestra: the core keeps crashing. Click to retry.';
       return;
     }
 

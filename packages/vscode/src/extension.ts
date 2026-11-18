@@ -116,6 +116,7 @@ export async function activate(
     dispose: coreManager.onConnectionChange((s) => {
       if (s.state === 'connected') statusBar.setState('connected');
       else if (s.state === 'failed') statusBar.setState('error', s.error);
+      else if (s.state === 'crashing') statusBar.setState('crashing', s.error);
       else statusBar.setState('reconnecting', s.state === 'reconnecting' ? `attempt ${s.attempt}` : undefined);
     }),
   });
@@ -144,6 +145,8 @@ export async function activate(
   // 4. Commands
   context.subscriptions.push(
     vsc.commands.registerCommand('orchestra.openBoard', async () => {
+      // Also the status bar's click: after the core kept crashing, this is the manual retry.
+      void coreManager.retry()?.catch(() => {});
       await vsc.commands.executeCommand('workbench.view.extension.orchestra');
       return true;
     }),

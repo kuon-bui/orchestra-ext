@@ -376,11 +376,13 @@ describe('BoardViewProvider: connection (P2.18)', () => {
     notify({ state: 'disconnected' });
     notify({ state: 'reconnecting' });
     notify({ state: 'connected' });
+    notify({ state: 'crashing' });
     expect(posted.filter((m) => m['method'] === 'connection').map((m) => m['params'])).toEqual([
       { connected: false },
       { connected: false },
       { connected: false },
       { connected: true },
+      { connected: false },
     ]);
   });
 

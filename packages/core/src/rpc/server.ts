@@ -647,7 +647,8 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
             conn.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: ev }));
           }
         }
-        return { subscriptionId };
+        // The newest seq right now: everything replayed above is at or below it, every live event comes after it.
+        return { subscriptionId, lastSeq: store.events.lastSeq() };
       }
 
       case 'transcript.get': {

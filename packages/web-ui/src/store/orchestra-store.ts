@@ -1,5 +1,6 @@
 import { createStore } from 'zustand/vanilla';
 import type {
+  AgentInfo,
   CoreEvent,
   DiffEntry,
   PlanV1,
@@ -96,6 +97,11 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
   const liveTasks = new Set<string>();
   /** Notices raised by the board itself (a failed action) use negative seqs, so they never meet an event's. */
   let localNoticeSeq = 0;
+  /**
+   * Core events that arrived while the pause-info replay was in flight. The core sends the replayed events before its
+   * answer, and the answer's `lastSeq` says which of them are history (at or below it) and which are live (P2.19 R1).
+   */
+  let replayBuffer: CoreEvent[] | undefined;
 
   /** Paused tasks still without pause info after the replay (or after giving up) resume without a budget. */
   const settleUnknownPauses = () => {
@@ -106,18 +112,30 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     });
   };
 
-  /** Asks the core for the events since 0; marked done only once that call succeeded, retried up to 3 times. */
+  /**
+   * Asks the core for the events since 0; marked done only once that call succeeded, retried up to 3 times. The events
+   * that arrive meanwhile are held, then the history among them only rebuilds pause info: no notice, modal or reveal.
+   */
   const requestPauseReplay = (attempt: number): void => {
     pauseReplayRunning = true;
+    replayBuffer = [];
     client
       .call('events.subscribe', { sinceSeq: 0 })
-      .then(() => {
-        // The core sends the missed events before this answer, so they have been applied by now.
+      .then(async (res) => {
+        // The core sent the replayed events before this answer, so they are all in the buffer by now.
+        const held = takeReplayBuffer();
+        // An older core does not send lastSeq: everything it sent before answering is then taken for history.
+        const baseline =
+          typeof res?.lastSeq === 'number' ? res.lastSeq : held.reduce((max, e) => Math.max(max, e.seq), 0);
+        applyReplayedHistory(held.filter((e) => e.seq <= baseline), baseline);
+        for (const e of held.filter((e) => e.seq > baseline)) await store.getState().handleEvent(e);
         pauseReplayRequested = true;
         pauseReplayRunning = false;
         settleUnknownPauses();
       })
-      .catch(() => {
+      .catch(async () => {
+        // Nothing tells history from live here, so what arrived is applied as usual (a lost notice is worse).
+        for (const e of takeReplayBuffer()) await store.getState().handleEvent(e);
         if (attempt + 1 >= PAUSE_REPLAY_ATTEMPTS) {
           pauseReplayRunning = false;
           pauseReplayRequested = true;
@@ -162,7 +180,9 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
         // (and a budget pause needs a raised budget to resume). Ask the core to replay the history once.
         const { pauses } = get();
         const unexplained = res.items.some((t) => t.state === 'paused' && !pauses[t.id]);
-        if (unexplained && !pauseReplayRequested && !pauseReplayRunning) requestPauseReplay(0);
+        // The replay is asked once: a task paused later whose pause event this board missed resumes without a budget.
+        if (unexplained && pauseReplayRequested) settleUnknownPauses();
+        else if (unexplained && !pauseReplayRunning) requestPauseReplay(0);
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err), loading: false });
       }
@@ -357,6 +377,11 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       const state = get();
       // seq 0 is the host's own reveal request, not a core event: always handled, never counted.
       const tracked = typeof event.seq === 'number' && event.seq > 0;
+      // During the pause-info replay, events wait until its answer says which are history.
+      if (tracked && replayBuffer) {
+        replayBuffer.push(event);
+        return;
+      }
       let history = false;
       if (tracked) {
         if (applied.has(event.seq)) return;
@@ -519,6 +544,17 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
           break;
         }
 
+        case 'agent.health_changed': {
+          // The Agents screen follows health live, including the Claude Code download progress in `detail`.
+          const payload = event.payload as { agentId?: string; health?: AgentInfo['health'] } | undefined;
+          const agentId = payload?.agentId;
+          const health = payload?.health;
+          if (agentId && health) {
+            set((s) => ({ agents: s.agents.map((a) => (a.id === agentId ? { ...a, health } : a)) }));
+          }
+          break;
+        }
+
         case 'ui.reveal_requested': {
           const payload = event.payload as { taskId: string; view: UiView };
           const screenMap: Record<UiView, ScreenType> = {
@@ -537,6 +573,26 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       }
     },
   }));
+
+  function takeReplayBuffer(): CoreEvent[] {
+    const held = replayBuffer ?? [];
+    replayBuffer = undefined;
+    return [...held].sort((a, b) => a.seq - b.seq);
+  }
+
+  /**
+   * The replayed events at or below `baseline` (the core's last seq when it answered) are history: each is counted as
+   * seen and may only rebuild pause info. Later events older than the baseline are history too.
+   */
+  function applyReplayedHistory(events: CoreEvent[], baseline: number): void {
+    for (const e of events) {
+      if (applied.has(e.seq)) continue;
+      applied.add(e.seq);
+      applyHistory(e);
+    }
+    if (firstSeq === undefined && baseline > 0) firstSeq = baseline + 1;
+    if (baseline > store.getState().lastSeq) store.setState({ lastSeq: baseline });
+  }
 
   /**
    * An event older than the first one this board saw, replayed for pause info: only the pause info of tasks no live
