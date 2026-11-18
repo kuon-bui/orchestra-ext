@@ -30,10 +30,39 @@ function nonEmpty(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+function finite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** An amount in the budget metric's own unit, as on the board: `$5.88`, `12000 tokens`, `620 s`. */
+function budgetAmount(metric: string, n: number): string {
+  if (metric === 'usd') {
+    // Cents as usual; a sub-cent amount keeps its digits ($0.015, not a misleading $0.01).
+    const cents = n * 100;
+    return Math.abs(cents - Math.round(cents)) < 1e-9 ? `$${n.toFixed(2)}` : `$${String(Number(n.toFixed(6)))}`;
+  }
+  return metric === 'tokens' ? `${n} tokens` : `${n} s`;
+}
+
+/**
+ * `$5.88 of $5.00` for a budget pause (`task.state_changed` to `paused` with `metric`/`current`/`limit`, reason
+ * `budget_exceeded: <metric>`); undefined for any other pause.
+ */
+function budgetPauseText(payload: Record<string, unknown>): string | undefined {
+  const reason = nonEmpty(payload['reason']);
+  const metric = nonEmpty(payload['metric']) ?? reason?.match(/^budget_exceeded:\s*(\w+)/)?.[1];
+  if (!metric) return undefined;
+  const current = finite(payload['current']);
+  const limit = finite(payload['limit']);
+  if (current === undefined || limit === undefined) return `${metric} limit reached`;
+  return `${budgetAmount(metric, current)} of ${budgetAmount(metric, limit)}`;
+}
+
 /**
  * Shows native IDE notifications when Orchestra needs the user: a permission request, a plan to approve, a
- * task to review, a failed or blocked subtask. Permissions and plans can be answered from the notification.
- * Every decision goes through the CoreManager connection, so the core records it as coming from the IDE.
+ * task to review, a failed or blocked subtask, a task paused on its budget. Permissions and plans can be answered
+ * from the notification. Every decision goes through the CoreManager connection, so the core records it as coming
+ * from the IDE.
  */
 export class NotificationController {
   private readonly vsc: typeof vscode;
@@ -164,6 +193,16 @@ export class NotificationController {
         OPEN_BOARD,
       );
       if (!this.disposed && choice === OPEN_BOARD) return this.open(taskId, 'diff');
+    } else if (to === 'paused') {
+      const budget = budgetPauseText(payload);
+      // A user pause needs no notice. A budget pause offers only Open Board: the new budget is set on the board.
+      if (!budget) return;
+      const title = await this.titleOf(taskId);
+      const choice = await this.vsc.window.showWarningMessage(
+        `Orchestra: "${title}" paused: budget exceeded (${budget})`,
+        OPEN_BOARD,
+      );
+      if (!this.disposed && choice === OPEN_BOARD) return this.open(taskId, 'board');
     }
   }
 

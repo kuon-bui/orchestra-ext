@@ -7,13 +7,18 @@
 //
 // --mock: a temp ORCHESTRA_HOME (passed with the `orchestra.coreEnv` setting) declares `claude` and `9router` as the
 // mock agent on e2e/fixtures/scenarios/<scenario> (default g2-ide; g2-ide-retry fails S1 once so the driver clicks
-// Retry; see scripts/g2/mock-home.mjs), and the grading is strict (parallel implement + review→fix required).
+// Retry; g2-ide-budget pauses the task on a tiny budget so the driver clicks Resume; see scripts/g2/mock-home.mjs),
+// and the grading is strict (parallel implement + review→fix required).
 // Without --mock the user's real ~/.orchestra is used, as in G1. The IDE always runs on a temp --user-data-dir and
 // --extensions-dir. Not part of `pnpm test`: it needs a GUI.
 //
 // On success the IDE and the core are closed. On a driver failure (including a subtask that fails again after its
 // one Retry) the driver stops and leaves the IDE, the core and every file as they are, prints how to clean up, and
 // exits 1 (spec §5.5).
+//
+// A task paused on its budget is resumed from the board's Resume button with the raised budget the board pre-fills,
+// at most twice per run (user decision 2026-11-18, docs/decisions.md P2.17); each resume is logged and recorded as
+// `budgetResumes` in run.json. Any other pause, or a third budget pause, is a driver failure.
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -24,8 +29,17 @@ import { _electron as electron } from 'playwright';
 import { repoHash } from '../../packages/core/src/util/paths.ts';
 import { TESTIDS } from '../../packages/web-ui/src/testids.ts';
 import { prepareSampleRepo, TASK_DESCRIPTION, TASK_TITLE } from '../g1/task.mjs';
-import { lastEventSeq, subtaskEventsSince } from './core-db.mjs';
-import { cleanupInstructions, clickAnsweringPermissions, pollRetryAccepted, retryStep } from './driver-logic.mjs';
+import { lastEventSeq, subtaskEventsSince, taskStateEventsSince } from './core-db.mjs';
+import {
+  budgetResumeStep,
+  cleanupInstructions,
+  clickAnsweringPermissions,
+  MAX_BUDGET_RESUMES,
+  pendingPause,
+  pollResumeAccepted,
+  pollRetryAccepted,
+  retryStep,
+} from './driver-logic.mjs';
 import { G2_DEFAULT_SCENARIO, G2_SCENARIOS, writeMockHome } from './mock-home.mjs';
 import { describeEditors, openBoard, tid, waitForOrchestraGitTab } from './webview.mjs';
 
@@ -244,6 +258,8 @@ let diffEvidence;
 let taskId;
 const permissions = [];
 const retried = [];
+/** @type {Array<{ metric: string; current?: number; limit?: number; newLimit: number }>} */
+const budgetResumes = [];
 let failure;
 
 try {
@@ -375,6 +391,60 @@ try {
     }
   };
 
+  /** Seqs of the pause events already resumed (the board can still show `paused` for a moment after Resume). */
+  const resumedPauses = new Set();
+
+  /**
+   * The task shows `paused` on the board. A budget pause is resumed with the board's Resume button and the raised
+   * budget it pre-fills (at most MAX_BUDGET_RESUMES per run); the core DB must then show the task leaving `paused`.
+   * Any other pause, or one budget pause too many, stops the run. The pause is read from the core DB, so a board
+   * that is merely behind (the task already resumed) is left alone.
+   */
+  const handlePause = async () => {
+    let pause;
+    try {
+      pause = pendingPause(taskStateEventsSince(dbPath, taskId, 0));
+    } catch (err) {
+      log(`Reading the core DB failed (will look again): ${err instanceof Error ? err.message : err}`);
+      return;
+    }
+    if (!pause || resumedPauses.has(pause.seq)) return;
+    const step = budgetResumeStep(budgetResumes, pause);
+    if (step.action === 'stop') {
+      await screenshot('paused');
+      throw new Error(step.reason);
+    }
+
+    await click(tid(TESTIDS.navTab('board')));
+    const input = frame.locator(`${cardSel} ${tid(TESTIDS.taskBudgetInput)}`).first();
+    await input.waitFor({ state: 'visible', timeout: 15_000 });
+    const reasonText = ((await frame.locator(`${cardSel} ${tid(TESTIDS.taskPausedReason)}`).first().textContent().catch(() => '')) ?? '').trim();
+    const newLimit = Number(await input.inputValue());
+    const n = budgetResumes.length + 1;
+    await screenshot(`budget-pause-${n}`);
+    const sinceSeq = lastSeq();
+    await click(`${cardSel} ${tid(TESTIDS.taskResume)}`);
+    const entry = { metric: pause.metric, current: pause.current, limit: pause.limit, newLimit };
+    log(
+      `Budget pause ${n}/${MAX_BUDGET_RESUMES} ("${reasonText}", ${pause.metric} ${pause.current} of ${pause.limit}): clicked Resume with the pre-filled new limit ${newLimit}`,
+    );
+    const accepted = await pollResumeAccepted({
+      read: (since) => taskStateEventsSince(dbPath, taskId, since),
+      sinceSeq,
+      timeoutMs: 15_000,
+      log,
+      sleep,
+    });
+    if (!accepted) {
+      throw new Error(
+        `Resume after budget pause ${n} was not accepted: the task did not leave paused in the core within 15 s of the click`,
+      );
+    }
+    budgetResumes.push(entry);
+    resumedPauses.add(pause.seq);
+    log(`Budget resume ${n} accepted by the core.`);
+  };
+
   const deadline = Date.now() + (values.mock ? 10 : 120) * 60_000;
   let lastState = '';
   let lastRefresh = 0;
@@ -392,6 +462,12 @@ try {
 
     if (state === 'completed') break;
     if (state === 'failed' || state === 'cancelled') throw new Error(`task ${taskId} ended ${state}`);
+
+    if (state === 'paused') {
+      await handlePause();
+      await sleep(500);
+      continue;
+    }
 
     if (state === 'awaiting_plan_approval' && !planApproved) {
       await openTaskScreen('plan');
@@ -486,6 +562,7 @@ const summary = {
   taskId: taskId ?? null,
   permissionsAnswered: permissions,
   retried,
+  budgetResumes,
   diffEvidence: diffEvidence ?? null,
   driverError: failure?.message ?? null,
   idePid,
@@ -502,6 +579,9 @@ console.log(`Repo hash:   ${hash}`);
 console.log(`Task:        ${taskId ?? '(none)'}`);
 console.log(`Screenshots: ${resultsDir}`);
 console.log(`Retries:     ${retried.length === 0 ? 'none' : retried.map((r) => `${r.key} (${r.accepted ? 'accepted' : 'not accepted'})`).join(', ')}`);
+console.log(
+  `Budget:      ${budgetResumes.length === 0 ? 'no budget resumes' : budgetResumes.map((b) => `${b.metric} ${b.current} of ${b.limit} -> ${b.newLimit}`).join(', ')}`,
+);
 if (failure) console.log(`Driver:      FAILED (${failure.message})`);
 console.log('');
 

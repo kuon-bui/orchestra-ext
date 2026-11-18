@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import type { DiffEntry, ReviewDecision, SubtaskRecord, TaskDetail } from '@orchestra/protocol';
+import type { DiffEntry, ReviewDecision, SubtaskRecord, TaskBudget, TaskDetail } from '@orchestra/protocol';
 import { Badge } from '../components/Badge.tsx';
 import { Button } from '../components/Button.tsx';
 import { Modal } from '../components/Modal.tsx';
+import { TaskControls } from '../components/TaskControls.tsx';
 import { TESTIDS } from '../testids.ts';
 import type { TranslationDict } from '../store/i18n.ts';
+import type { PauseInfo } from '../store/types.ts';
 
 export function ResultReviewScreen({
   detail,
@@ -15,6 +17,9 @@ export function ResultReviewScreen({
   onRetrySubtask,
   onSkipSubtask,
   onReassignSubtask,
+  pause,
+  onPauseTask,
+  onResumeTask,
   t,
 }: {
   detail: TaskDetail;
@@ -25,6 +30,10 @@ export function ResultReviewScreen({
   onRetrySubtask?: (subtaskId: string) => void;
   onSkipSubtask?: (subtaskId: string, reason?: string) => void;
   onReassignSubtask?: (subtaskId: string, agentId: string) => void;
+  /** Pause info of this task (store `pauses[taskId]`). */
+  pause?: PauseInfo;
+  onPauseTask?: (taskId: string) => void;
+  onResumeTask?: (taskId: string, budget?: TaskBudget) => void;
   t: TranslationDict;
 }): React.ReactElement {
   const [feedback, setFeedback] = useState('');
@@ -62,9 +71,21 @@ export function ResultReviewScreen({
             {task.title} (<span className="font-mono">{task.integrationBranch}</span>)
           </p>
         </div>
-        <Badge variant={task.state === 'awaiting_user_review' ? 'info' : 'default'}>
-          {task.state}
-        </Badge>
+        <div className="flex items-center gap-3">
+          {onPauseTask && onResumeTask && (
+            <TaskControls
+              taskId={task.id}
+              state={task.state}
+              pause={pause}
+              onPause={onPauseTask}
+              onResume={onResumeTask}
+              t={t}
+            />
+          )}
+          <Badge variant={task.state === 'awaiting_user_review' ? 'info' : 'default'}>
+            {task.state}
+          </Badge>
+        </div>
       </div>
 
       {err && (

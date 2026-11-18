@@ -393,6 +393,53 @@ export function evaluateG2(
     });
   }
 
+  // Advisory 5. budget_resumes (P2.17): each budget pause (task.state_changed to paused with a budget reason) and
+  // whether a resume to planning/running/integrating followed it. Informational only, never required.
+  {
+    type StateChange = {
+      from?: string;
+      to?: string;
+      reason?: string;
+      metric?: string;
+      current?: number;
+      limit?: number;
+      budget?: Record<string, number>;
+    };
+    const budgetField: Record<string, string> = { usd: 'maxUsd', tokens: 'maxTokens', duration: 'maxDurationSec' };
+    const resumedTo = new Set(['planning', 'running', 'integrating']);
+    let pauses = 0;
+    const resumes: string[] = [];
+    let open: StateChange | undefined;
+    for (const e of events) {
+      if (e.type !== 'task.state_changed') continue;
+      const p = parse<StateChange>(e.payload_json);
+      if (!p) continue;
+      if (p.to === 'paused') {
+        const metric = p.metric ?? /^budget_exceeded:\s*(\w+)/.exec(p.reason ?? '')?.[1];
+        open = metric ? { ...p, metric } : undefined;
+        if (open) pauses++;
+      } else if (open && p.from === 'paused') {
+        if (resumedTo.has(p.to ?? '')) {
+          const metric = open.metric!;
+          const newLimit = p.budget?.[budgetField[metric] ?? ''];
+          resumes.push(`${metric} ${open.current ?? '?'} of ${open.limit ?? '?'} -> ${newLimit ?? '?'}`);
+        }
+        open = undefined;
+      }
+    }
+    advisory.push({
+      id: 'budget_resumes',
+      label: 'Budget pauses resumed from IDE',
+      ok: resumes.length === pauses,
+      detail:
+        pauses === 0
+          ? 'No budget pauses'
+          : `${pauses} budget pause${pauses === 1 ? '' : 's'}, ${resumes.length} resumed${
+              resumes.length > 0 ? ` (${resumes.join('; ')})` : ''
+            }`,
+    });
+  }
+
   const requiredOk = required.every((c) => c.ok);
   const strictLoopsOk =
     options.strict === true

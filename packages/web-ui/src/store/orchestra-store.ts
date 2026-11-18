@@ -5,13 +5,52 @@ import type {
   PlanV1,
   ReviewDecision,
   SubtaskState,
+  TaskBudget,
   TaskMode,
   TaskState,
   UiView,
 } from '@orchestra/protocol';
 import type { HostBridge } from '../bridge/types.ts';
 import type { WebUiRpcClient } from '../bridge/rpc-client.ts';
-import type { OrchestraState, ScreenType } from './types.ts';
+import type { BudgetMetric, OrchestraState, PauseInfo, ScreenType } from './types.ts';
+
+const BUDGET_METRICS: readonly BudgetMetric[] = ['usd', 'tokens', 'duration'];
+
+function asBudgetMetric(value: unknown): BudgetMetric | undefined {
+  return BUDGET_METRICS.includes(value as BudgetMetric) ? (value as BudgetMetric) : undefined;
+}
+
+function finite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** The budget numbers of a `budget.exceeded` or `task.state_changed` payload, without the unset ones. */
+function budgetNumbers(payload: Record<string, unknown>): Omit<PauseInfo, 'reason'> {
+  const metric = asBudgetMetric(payload['metric']);
+  const current = finite(payload['current']);
+  const limit = finite(payload['limit']);
+  return {
+    ...(metric ? { metric } : {}),
+    ...(current !== undefined ? { current } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
+/**
+ * Pause info from a `task.state_changed` to `paused`. The core puts `metric`/`current`/`limit` on a budget pause; if
+ * they are missing, the numbers of the `budget.exceeded` just before it (kept in `previous`) are used, but only for a
+ * budget reason, so a user pause never inherits an old budget pause.
+ */
+function pauseInfoOf(payload: Record<string, unknown>, previous: PauseInfo | undefined): PauseInfo {
+  const reason = typeof payload['reason'] === 'string' ? payload['reason'] : undefined;
+  const own = budgetNumbers(payload);
+  const isBudget = own.metric !== undefined || reason?.startsWith('budget_exceeded') === true;
+  if (!isBudget) return reason ? { reason } : {};
+  const reasonMetric = asBudgetMetric(reason?.split(':')[1]?.trim());
+  const metric = own.metric ?? reasonMetric;
+  const inherited = previous && previous.metric === metric ? budgetNumbers(previous) : {};
+  return { ...(reason ? { reason } : {}), ...inherited, ...own, ...(metric ? { metric } : {}) };
+}
 
 export type OrchestraStoreOptions = {
   client: WebUiRpcClient;
@@ -22,6 +61,8 @@ export type OrchestraStoreInstance = ReturnType<typeof createOrchestraStore>;
 
 export function createOrchestraStore(options: OrchestraStoreOptions) {
   const { client, bridge } = options;
+  /** Set once the store asked the core to replay events because a paused task had no pause info. */
+  let pauseReplayRequested = false;
 
   const store = createStore<OrchestraState>((set, get) => ({
     connected: true,
@@ -32,6 +73,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     agents: [],
     pendingPermissionRequest: null,
     notices: [],
+    pauses: {},
     lastSeq: 0,
     language: 'en',
     theme: 'dark',
@@ -50,6 +92,14 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       try {
         const res = await client.call('task.list', { limit: 50 });
         set({ tasks: res.items, loading: false });
+        // A board opened after a task paused has seen no event yet, so it does not know why the task is paused
+        // (and a budget pause needs a raised budget to resume). Ask for the same replay a sequence gap triggers.
+        const { pauses, lastSeq } = get();
+        const unexplained = res.items.some((t) => t.state === 'paused' && !pauses[t.id]);
+        if (unexplained && lastSeq === 0 && !pauseReplayRequested) {
+          pauseReplayRequested = true;
+          void client.call('events.subscribe', { sinceSeq: 0 }).catch(() => {});
+        }
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err), loading: false });
       }
@@ -134,10 +184,10 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       }
     },
 
-    controlTask: async (taskId: string, action: 'pause' | 'resume' | 'cancel') => {
+    controlTask: async (taskId: string, action: 'pause' | 'resume' | 'cancel', budget?: TaskBudget) => {
       try {
         if (action === 'pause') await client.call('task.pause', { taskId });
-        else if (action === 'resume') await client.call('task.resume', { taskId });
+        else if (action === 'resume') await client.call('task.resume', budget ? { taskId, budget } : { taskId });
         else if (action === 'cancel') await client.call('task.cancel', { taskId });
         await get().selectTask(taskId);
       } catch (err) {
@@ -265,6 +315,18 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
           // The core puts the task id on the event itself; the payload is { from, to, reason, ... }.
           const payload = event.payload as { taskId?: string; to: TaskState };
           const taskId = event.taskId ?? payload.taskId;
+          // Replays come in seq order too, so the last event applied always leaves the current pause info.
+          if (taskId) {
+            set((s) => {
+              const { [taskId]: previous, ...others } = s.pauses;
+              return {
+                pauses:
+                  payload.to === 'paused'
+                    ? { ...others, [taskId]: pauseInfoOf(event.payload as Record<string, unknown>, previous) }
+                    : others,
+              };
+            });
+          }
           set((s) => ({
             tasks: s.tasks.map((t) => (t.id === taskId ? { ...t, state: payload.to } : t)),
             activeTask:
@@ -364,6 +426,14 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
 
         case 'budget.exceeded': {
           const payload = event.payload as { message?: string } | undefined;
+          const taskId = event.taskId;
+          // The task.state_changed to paused follows; it keeps these numbers if it lacks its own.
+          if (taskId && payload) {
+            const numbers = budgetNumbers(payload as Record<string, unknown>);
+            if (numbers.metric) {
+              set((s) => ({ pauses: { ...s.pauses, [taskId]: { ...s.pauses[taskId], ...numbers } } }));
+            }
+          }
           const text = payload?.message ?? 'Budget exceeded';
           set((s) => ({
             notices: [...s.notices, { kind: 'budget_exceeded', text, at: event.ts }],

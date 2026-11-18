@@ -199,6 +199,47 @@ describe('evaluateG2', () => {
     expect(c?.ok).toBe(false);
   });
 
+  it('counts budget pauses resumed from the board in an advisory line, without touching the 8 required checks', () => {
+    const db = createMockDb();
+    seedPassingG2Task(db, 'task-1', 'Antigravity IDE');
+    const opts = { ideName: 'Antigravity IDE', gitRunner: cleanGit('task-1'), diffEvidence: defaultDiffEvidence, strict: true };
+
+    const none = evaluateG2(db, opts);
+    expect(none.required).toHaveLength(8);
+    expect(none.advisory.find((x) => x.id === 'budget_resumes')).toMatchObject({
+      label: 'Budget pauses resumed from IDE',
+      ok: true,
+      detail: 'No budget pauses',
+    });
+
+    db.exec(`
+      INSERT INTO events (task_id, type, payload_json, ts) VALUES
+        ('task-1', 'task.state_changed', '{"from":"running","to":"paused","pausedFrom":"running","reason":"budget_exceeded: usd","metric":"usd","current":0.02,"limit":0.015}', 1400),
+        ('task-1', 'task.state_changed', '{"from":"paused","to":"running","reason":"user resume","budget":{"maxUsd":1.015}}', 1410),
+        ('task-1', 'task.state_changed', '{"from":"running","to":"paused","pausedFrom":"running","reason":"user pause"}', 1420),
+        ('task-1', 'task.state_changed', '{"from":"paused","to":"running","reason":"user resume"}', 1430),
+        ('task-1', 'task.state_changed', '{"from":"integrating","to":"paused","pausedFrom":"integrating","reason":"budget_exceeded: tokens","metric":"tokens","current":12000,"limit":10000}', 1440),
+        ('task-1', 'task.state_changed', '{"from":"paused","to":"integrating","reason":"user resume","budget":{"maxTokens":22000}}', 1450);
+    `);
+    const resumed = evaluateG2(db, opts);
+    expect(resumed.pass).toBe(true);
+    expect(resumed.required.map((c) => c.ok)).toEqual(none.required.map((c) => c.ok));
+    const line = resumed.advisory.find((x) => x.id === 'budget_resumes');
+    expect(line?.ok).toBe(true);
+    expect(line?.detail).toBe('2 budget pauses, 2 resumed (usd 0.02 of 0.015 -> 1.015; tokens 12000 of 10000 -> 22000)');
+
+    db.exec(`
+      INSERT INTO events (task_id, type, payload_json, ts) VALUES
+        ('task-1', 'task.state_changed', '{"from":"running","to":"paused","pausedFrom":"running","reason":"budget_exceeded: usd","metric":"usd","current":1.1,"limit":1.015}', 1460);
+    `);
+    const pending = evaluateG2(db, opts);
+    expect(pending.pass).toBe(true);
+    expect(pending.advisory.find((x) => x.id === 'budget_resumes')).toMatchObject({
+      ok: false,
+      detail: '3 budget pauses, 2 resumed (usd 0.02 of 0.015 -> 1.015; tokens 12000 of 10000 -> 22000)',
+    });
+  });
+
   it('--strict turns a missing review->fix loop into a failure', () => {
     const db = createMockDb();
     seedPassingG2Task(db, 'task-1', 'Antigravity IDE');

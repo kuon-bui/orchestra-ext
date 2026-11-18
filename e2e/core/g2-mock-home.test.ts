@@ -70,6 +70,22 @@ describe('writeMockHome (run-g2.mjs --mock)', () => {
     expect(retryS1.prompts[2].at(-1).result.status).toBe('finished');
   });
 
+  it('sets a tiny task budget only for g2-ide-budget, which reuses the g2-ide agents', () => {
+    const def = JSON.parse(readFileSync(path.join(writeMockHome(tmpDir).home, 'config.json'), 'utf8'));
+    expect(def.limits).toBeUndefined();
+
+    const budgetHome = path.join(tmpDir, 'budget');
+    writeMockHome(budgetHome, { scenario: 'g2-ide-budget' });
+    const cfg = JSON.parse(readFileSync(path.join(budgetHome, 'config.json'), 'utf8'));
+    expect(cfg.limits).toEqual({ taskBudgetUsd: 0.015 });
+    expect(g2ScenarioDir('g2-ide-budget')).toBe(G2_MOCK_SCENARIO_DIR);
+    expect(cfg.agents.claude.env).toEqual({ ORCHESTRA_MOCK_SCENARIO_DIR: G2_MOCK_SCENARIO_DIR });
+
+    const loaded = loadConfig(undefined, { homeDir: budgetHome });
+    expect(loaded.errors).toEqual([]);
+    expect(loaded.config.limits?.taskBudgetUsd).toBe(0.015);
+  });
+
   it('is a valid home layer for the core config loader', () => {
     const { home } = writeMockHome(tmpDir);
     const loaded = loadConfig(undefined, { homeDir: home });

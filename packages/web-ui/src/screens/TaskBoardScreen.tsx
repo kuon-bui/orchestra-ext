@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
-import type { SubtaskRecord, TaskRecord, TaskState } from '@orchestra/protocol';
+import type { SubtaskRecord, TaskBudget, TaskRecord, TaskState } from '@orchestra/protocol';
 import { Badge } from '../components/Badge.tsx';
 import type { BadgeVariant } from '../components/Badge.tsx';
 import { Button } from '../components/Button.tsx';
 import { Modal } from '../components/Modal.tsx';
+import { PAUSABLE_STATES, TaskControls } from '../components/TaskControls.tsx';
 import { TESTIDS } from '../testids.ts';
 import type { TranslationDict } from '../store/i18n.ts';
+import type { PauseInfo } from '../store/types.ts';
 
 function stateBadgeVariant(state: TaskState): BadgeVariant {
   switch (state) {
@@ -36,6 +38,9 @@ export function TaskBoardScreen({
   onRetrySubtask,
   onSkipSubtask,
   onReassignSubtask,
+  pauses = {},
+  onPauseTask,
+  onResumeTask,
   t,
 }: {
   tasks: TaskRecord[];
@@ -46,6 +51,10 @@ export function TaskBoardScreen({
   onRetrySubtask?: (subtaskId: string) => void;
   onSkipSubtask?: (subtaskId: string, reason?: string) => void;
   onReassignSubtask?: (subtaskId: string, agentId: string) => void;
+  /** Pause info by task id (store `pauses`). */
+  pauses?: Record<string, PauseInfo>;
+  onPauseTask?: (taskId: string) => void;
+  onResumeTask?: (taskId: string, budget?: TaskBudget) => void;
   t: TranslationDict;
 }): React.ReactElement {
   const [skipConfirmSubtask, setSkipConfirmSubtask] = useState<SubtaskRecord | null>(null);
@@ -106,6 +115,18 @@ export function TaskBoardScreen({
                 </div>
                 {task.description && (
                   <p className="mt-2 text-xs text-neutral-400 line-clamp-2">{task.description}</p>
+                )}
+                {onPauseTask && onResumeTask && (PAUSABLE_STATES.includes(task.state) || task.state === 'paused') && (
+                  <div className="mt-2">
+                    <TaskControls
+                      taskId={task.id}
+                      state={task.state}
+                      pause={pauses[task.id]}
+                      onPause={onPauseTask}
+                      onResume={onResumeTask}
+                      t={t}
+                    />
+                  </div>
                 )}
                 <div className="mt-3 flex items-center gap-4 text-xs text-neutral-400 pt-2 border-t border-neutral-800/60">
                   <span>{t.branch}: <span className="font-mono text-neutral-300">{task.integrationBranch ?? 'none'}</span></span>

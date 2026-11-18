@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  budgetResumeStep,
   cleanupInstructions,
+  MAX_BUDGET_RESUMES,
+  parsePause,
+  pendingPause,
+  pollResumeAccepted,
+  resumeAccepted,
   clickAnsweringPermissions,
   pollRetryAccepted,
   retryAccepted,
@@ -190,5 +196,122 @@ describe('pollRetryAccepted', () => {
     });
     expect(ok).toBe(false);
     expect(new Set(seen)).toEqual(new Set([20]));
+  });
+});
+
+describe('parsePause', () => {
+  it('reads a budget pause with its metric and amounts', () => {
+    const json = JSON.stringify({
+      from: 'running',
+      to: 'paused',
+      pausedFrom: 'running',
+      reason: 'budget_exceeded: usd',
+      metric: 'usd',
+      current: 5.88,
+      limit: 5,
+    });
+    expect(parsePause(json)).toEqual({ budget: true, reason: 'budget_exceeded: usd', metric: 'usd', current: 5.88, limit: 5 });
+  });
+
+  it('takes the metric from the reason when the payload has none', () => {
+    expect(parsePause(JSON.stringify({ to: 'paused', reason: 'budget_exceeded: tokens' }))).toEqual({
+      budget: true,
+      reason: 'budget_exceeded: tokens',
+      metric: 'tokens',
+    });
+  });
+
+  it('reads a user pause and an unreadable payload as non-budget pauses', () => {
+    expect(parsePause(JSON.stringify({ to: 'paused', reason: 'user pause' }))).toEqual({ budget: false, reason: 'user pause' });
+    expect(parsePause('{not json')).toEqual({ budget: false, reason: 'unknown' });
+  });
+});
+
+describe('pendingPause', () => {
+  const pause = ev(30, 'task.state_changed', { from: 'running', to: 'paused', reason: 'budget_exceeded: usd', metric: 'usd', current: 0.02, limit: 0.015 });
+
+  it('is the last task state change when it went to paused, with its seq', () => {
+    expect(pendingPause([ev(10, 'task.state_changed', { from: 'planning', to: 'running' }), pause])).toEqual({
+      seq: 30,
+      budget: true,
+      reason: 'budget_exceeded: usd',
+      metric: 'usd',
+      current: 0.02,
+      limit: 0.015,
+    });
+  });
+
+  it('is null when the task already left the pause (the board is behind) or never paused', () => {
+    expect(pendingPause([pause, ev(31, 'task.state_changed', { from: 'paused', to: 'running', reason: 'user resume' })])).toBeNull();
+    expect(pendingPause([])).toBeNull();
+  });
+});
+
+describe('budgetResumeStep', () => {
+  const budget = { budget: true, reason: 'budget_exceeded: usd', metric: 'usd', current: 5.88, limit: 5 };
+  const resumed = { metric: 'usd', current: 5.88, limit: 5, newLimit: 11 };
+
+  it('allows two budget resumes per run', () => {
+    expect(MAX_BUDGET_RESUMES).toBe(2);
+    expect(budgetResumeStep([], budget)).toEqual({ action: 'resume' });
+    expect(budgetResumeStep([resumed], budget)).toEqual({ action: 'resume' });
+  });
+
+  it('stops at a third budget pause', () => {
+    const step = budgetResumeStep([resumed, resumed], budget);
+    expect(step.action).toBe('stop');
+    expect(step.action === 'stop' && step.reason).toMatch(/budget pause 3 \(usd 5\.88 of 5\): the driver resumes at most 2/);
+  });
+
+  it('stops at any other pause', () => {
+    const step = budgetResumeStep([], { budget: false, reason: 'user pause' });
+    expect(step.action).toBe('stop');
+    expect(step.action === 'stop' && step.reason).toMatch(/paused \(user pause\).*only budget pauses/);
+  });
+});
+
+describe('resumeAccepted / pollResumeAccepted', () => {
+  const resumedRow = ev(41, 'task.state_changed', { from: 'paused', to: 'running', reason: 'user resume', budget: { maxUsd: 11 } });
+
+  it('is true once the task left paused for running, integrating or planning after the click', () => {
+    expect(resumeAccepted([resumedRow], 40)).toBe(true);
+    expect(resumeAccepted([ev(41, 'task.state_changed', { from: 'paused', to: 'integrating' })], 40)).toBe(true);
+    expect(resumeAccepted([resumedRow], 41)).toBe(false);
+    expect(resumeAccepted([ev(41, 'task.state_changed', { from: 'paused', to: 'cancelled' })], 40)).toBe(false);
+    expect(resumeAccepted([ev(41, 'task.state_changed', { from: 'running', to: 'paused' })], 40)).toBe(false);
+  });
+
+  it('polls the DB until the resume shows up, treating read errors as "not yet"', async () => {
+    let now = 0;
+    let reads = 0;
+    const logs: string[] = [];
+    const ok = await pollResumeAccepted({
+      read: (since) => {
+        expect(since).toBe(40);
+        reads++;
+        if (reads === 1) throw new Error('database is locked');
+        return reads < 3 ? [] : [resumedRow];
+      },
+      sinceSeq: 40,
+      timeoutMs: 15_000,
+      log: (m) => logs.push(m),
+      sleep: async (ms) => void (now += ms),
+      now: () => now,
+    });
+    expect(ok).toBe(true);
+    expect(logs).toHaveLength(1);
+  });
+
+  it('returns false at the timeout', async () => {
+    let now = 0;
+    const ok = await pollResumeAccepted({
+      read: () => [],
+      sinceSeq: 40,
+      timeoutMs: 1_000,
+      log: () => {},
+      sleep: async (ms) => void (now += ms),
+      now: () => now,
+    });
+    expect(ok).toBe(false);
   });
 });

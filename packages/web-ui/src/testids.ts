@@ -21,4 +21,8 @@ export const TESTIDS = {
   reviewKeepBranch: 'reviewKeepBranch',
   agentsCheck: 'agentsCheck',
   notice: 'notice',
+  taskPause: 'taskPause',
+  taskResume: 'taskResume',
+  taskPausedReason: 'taskPausedReason',
+  taskBudgetInput: 'taskBudgetInput',
 } as const;

@@ -106,6 +106,20 @@ export const translations = {
     budgetExceeded: 'Budget Exceeded',
     permissionRejected: 'Permission Rejected by Policy',
     dismiss: 'Dismiss',
+
+    // Pause / Resume ({current}, {limit}, {reason}, {n} are filled in by TaskControls)
+    pauseTask: 'Pause',
+    resumeTask: 'Resume',
+    pausedBudget: 'Budget exceeded: {current} of {limit}',
+    pausedByUser: 'Paused by user',
+    pausedOther: 'Paused: {reason}',
+    pausedUnknown: 'Paused',
+    budgetInputUsd: 'New budget (USD)',
+    budgetInputTokens: 'New budget (tokens)',
+    budgetInputDuration: 'New time limit (seconds)',
+    budgetInputHint: 'Must be more than {current}',
+    unitTokens: '{n} tokens',
+    unitSeconds: '{n} s',
   },
   vi: {
     // Navigation / Tabs
@@ -214,6 +228,20 @@ export const translations = {
     budgetExceeded: 'Vượt quá ngân sách',
     permissionRejected: 'Quyền bị từ chối bởi chính sách',
     dismiss: 'Đóng',
+
+    // Tạm dừng / Tiếp tục
+    pauseTask: 'Tạm dừng',
+    resumeTask: 'Tiếp tục',
+    pausedBudget: 'Vượt ngân sách: {current} trên {limit}',
+    pausedByUser: 'Người dùng đã tạm dừng',
+    pausedOther: 'Đã tạm dừng: {reason}',
+    pausedUnknown: 'Đã tạm dừng',
+    budgetInputUsd: 'Ngân sách mới (USD)',
+    budgetInputTokens: 'Ngân sách mới (token)',
+    budgetInputDuration: 'Giới hạn thời gian mới (giây)',
+    budgetInputHint: 'Phải lớn hơn {current}',
+    unitTokens: '{n} token',
+    unitSeconds: '{n} giây',
   },
 } as const;
 

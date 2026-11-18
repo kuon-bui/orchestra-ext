@@ -382,6 +382,165 @@ describe('useOrchestraStore', () => {
     });
   });
 
+  describe('pause and resume (P2.17)', () => {
+    const pausedEvent = (seq: number, payload: Record<string, unknown>): CoreEvent => ({
+      seq,
+      taskId: 't-123',
+      type: 'task.state_changed',
+      ts: 1000 + seq,
+      payload,
+    });
+    const budgetPause = {
+      from: 'running',
+      to: 'paused',
+      pausedFrom: 'running',
+      reason: 'budget_exceeded: usd',
+      metric: 'usd',
+      current: 5.88,
+      limit: 5,
+    };
+
+    it('keeps the latest budget pause info per task from task.state_changed', async () => {
+      store.setState({ tasks: [sampleTask], lastSeq: 0 });
+      await store.getState().handleEvent(pausedEvent(1, budgetPause));
+      expect(store.getState().tasks[0]?.state).toBe('paused');
+      expect(store.getState().pauses['t-123']).toEqual({
+        reason: 'budget_exceeded: usd',
+        metric: 'usd',
+        current: 5.88,
+        limit: 5,
+      });
+    });
+
+    it('takes the numbers from budget.exceeded when the pause event lacks them, and forgets the pause on resume', async () => {
+      store.setState({ tasks: [sampleTask], lastSeq: 0 });
+      await store.getState().handleEvent({
+        seq: 1,
+        taskId: 't-123',
+        type: 'budget.exceeded',
+        ts: 1001,
+        payload: { metric: 'tokens', current: 12000, limit: 10000 },
+      });
+      await store
+        .getState()
+        .handleEvent(pausedEvent(2, { from: 'running', to: 'paused', pausedFrom: 'running', reason: 'budget_exceeded: tokens' }));
+      expect(store.getState().pauses['t-123']).toEqual({
+        reason: 'budget_exceeded: tokens',
+        metric: 'tokens',
+        current: 12000,
+        limit: 10000,
+      });
+
+      await store.getState().handleEvent(pausedEvent(3, { from: 'paused', to: 'running', reason: 'user resume' }));
+      expect(store.getState().pauses['t-123']).toBeUndefined();
+    });
+
+    it('a user pause keeps only its reason, even after an earlier budget pause', async () => {
+      store.setState({ tasks: [sampleTask], lastSeq: 0 });
+      await store.getState().handleEvent(pausedEvent(1, budgetPause));
+      await store.getState().handleEvent(pausedEvent(2, { from: 'paused', to: 'running', reason: 'user resume' }));
+      await store
+        .getState()
+        .handleEvent(pausedEvent(3, { from: 'running', to: 'paused', pausedFrom: 'running', reason: 'user pause' }));
+      expect(store.getState().pauses['t-123']).toEqual({ reason: 'user pause' });
+    });
+
+    it('rebuilds the same pause info when the events are replayed after a gap', async () => {
+      store.setState({ tasks: [sampleTask], lastSeq: 0 });
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number };
+        if (msg.method === 'events.subscribe') {
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { subscriptionId: 's' } });
+        }
+        if (msg.method === 'task.list') {
+          bridge.simulateHostMessage({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { items: [{ ...sampleTask, state: 'paused' }] },
+          });
+        }
+      });
+      // The live event arrives first (seq gap), then the core replays the older events in order.
+      await store.getState().handleEvent(pausedEvent(9, budgetPause));
+      await store
+        .getState()
+        .handleEvent(pausedEvent(4, { from: 'running', to: 'paused', pausedFrom: 'running', reason: 'user pause' }));
+      await store.getState().handleEvent(pausedEvent(5, { from: 'paused', to: 'running', reason: 'user resume' }));
+      await store.getState().handleEvent(pausedEvent(9, budgetPause));
+      expect(store.getState().pauses['t-123']).toMatchObject({ metric: 'usd', current: 5.88, limit: 5 });
+      expect(store.getState().lastSeq).toBe(9);
+    });
+
+    it('asks the core to replay events once when a paused task shows up before any event', async () => {
+      const subscribes: unknown[] = [];
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number; params?: unknown };
+        if (msg.method === 'task.list') {
+          bridge.simulateHostMessage({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { items: [{ ...sampleTask, state: 'paused' }] },
+          });
+        }
+        if (msg.method === 'events.subscribe') {
+          subscribes.push(msg.params);
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: { subscriptionId: 's' } });
+        }
+      });
+      await store.getState().fetchTasks();
+      await store.getState().fetchTasks();
+      expect(subscribes).toEqual([{ sinceSeq: 0 }]);
+    });
+
+    it('does not ask for a replay when the paused task already has its pause info', async () => {
+      const subscribes: unknown[] = [];
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number; params?: unknown };
+        if (msg.method === 'task.list') {
+          bridge.simulateHostMessage({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { items: [{ ...sampleTask, state: 'paused' }] },
+          });
+        }
+        if (msg.method === 'events.subscribe') subscribes.push(msg.params);
+      });
+      store.setState({ pauses: { 't-123': { reason: 'user pause' } } });
+      await store.getState().fetchTasks();
+      expect(subscribes).toEqual([]);
+    });
+
+    const captureControl = () => {
+      const sent: Array<{ method?: string; params?: unknown }> = [];
+      bridge.onHostReceive((raw) => {
+        const msg = raw as { method?: string; id?: number; params?: unknown };
+        if (msg.method === 'task.pause' || msg.method === 'task.resume') {
+          sent.push({ method: msg.method, params: msg.params });
+          bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: null });
+        }
+        if (msg.method === 'task.get') bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: sampleDetail });
+        if (msg.method === 'diff.list') bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: [] });
+      });
+      return sent;
+    };
+
+    it('resume after a budget pause sends task.resume with the raised budget.maxUsd', async () => {
+      const sent = captureControl();
+      await store.getState().controlTask('t-123', 'resume', { maxUsd: 11 });
+      expect(sent).toEqual([{ method: 'task.resume', params: { taskId: 't-123', budget: { maxUsd: 11 } } }]);
+    });
+
+    it('resume after a user pause and pause send no budget', async () => {
+      const sent = captureControl();
+      await store.getState().controlTask('t-123', 'resume');
+      await store.getState().controlTask('t-123', 'pause');
+      expect(sent).toEqual([
+        { method: 'task.resume', params: { taskId: 't-123' } },
+        { method: 'task.pause', params: { taskId: 't-123' } },
+      ]);
+    });
+  });
+
   describe('budget and permission notices', () => {
     it('pushes a notice on budget.warning and budget.exceeded events', async () => {
       const warnEvent: CoreEvent = {

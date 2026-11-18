@@ -102,15 +102,119 @@ export async function clickAnsweringPermissions(deps, selector) {
  * @returns {Promise<boolean>}
  */
 export async function pollRetryAccepted(o) {
+  return pollDb(o, (rows) => retryAccepted(rows, o.key, o.sinceSeq));
+}
+
+/** Polls `o.read(o.sinceSeq)` until `test(rows)` holds or `o.timeoutMs` passes; a failed read counts as "not yet". */
+async function pollDb(o, test) {
   const now = o.now ?? Date.now;
   const until = now() + o.timeoutMs;
   for (;;) {
     try {
-      if (retryAccepted(o.read(o.sinceSeq), o.key, o.sinceSeq)) return true;
+      if (test(o.read(o.sinceSeq))) return true;
     } catch (err) {
       o.log(`Reading the core DB failed (will poll again): ${err instanceof Error ? err.message : String(err)}`);
     }
     if (now() >= until) return false;
     await o.sleep(o.intervalMs ?? 250);
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Paused tasks (P2.17, user decision 2026-11-18): the driver may click Resume after a budget pause, at most twice
+// per run, with the raised budget the board pre-fills. Any other pause, or a third budget pause, stops the run.
+// ---------------------------------------------------------------------------------------------------------------
+
+export const MAX_BUDGET_RESUMES = 2;
+
+const BUDGET_METRICS = new Set(['usd', 'tokens', 'duration']);
+const RESUMED_TO = new Set(['planning', 'running', 'integrating']);
+
+/**
+ * What a `task.state_changed` to `paused` says about the pause. A budget pause carries `metric`/`current`/`limit`
+ * and the reason `budget_exceeded: <metric>`; the metric is taken from the reason when the payload lacks it.
+ *
+ * @param {string | Record<string, unknown>} payload payload_json of the event, or the parsed payload
+ * @returns {{ budget: boolean; reason: string; metric?: string; current?: number; limit?: number }}
+ */
+export function parsePause(payload) {
+  const p = typeof payload === 'string' ? parse(payload) : payload;
+  if (!p || typeof p !== 'object') return { budget: false, reason: 'unknown' };
+  const reason = typeof p.reason === 'string' && p.reason ? p.reason : 'unknown';
+  const fromReason = /^budget_exceeded:\s*(\w+)/.exec(reason)?.[1];
+  const metric = BUDGET_METRICS.has(p.metric) ? p.metric : BUDGET_METRICS.has(fromReason) ? fromReason : undefined;
+  if (!metric) return { budget: false, reason };
+  const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  const current = num(p.current);
+  const limit = num(p.limit);
+  return {
+    budget: true,
+    reason,
+    metric,
+    ...(current !== undefined ? { current } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
+/**
+ * The pause the task is in according to the core DB: the last `task.state_changed` row when it went to `paused`
+ * (with its seq), or null when the task has left it since (the board is just behind) or never paused.
+ *
+ * @param {Array<{ seq: number; type: string; payload_json: string }>} rows task.state_changed rows, oldest first
+ */
+export function pendingPause(rows) {
+  const last = rows.filter((r) => r.type === 'task.state_changed').at(-1);
+  if (!last || parse(last.payload_json)?.to !== 'paused') return null;
+  return { seq: last.seq, ...parsePause(last.payload_json) };
+}
+
+/**
+ * What to do about a paused task: resume a budget pause while fewer than MAX_BUDGET_RESUMES were resumed in this run;
+ * stop on any other pause and on a third budget pause.
+ *
+ * @param {Array<{ metric: string; current?: number; limit?: number; newLimit: number }>} budgetResumes done so far
+ * @param {{ budget: boolean; reason: string; metric?: string; current?: number; limit?: number }} pause
+ * @returns {{ action: 'resume' } | { action: 'stop'; reason: string }}
+ */
+export function budgetResumeStep(budgetResumes, pause) {
+  if (!pause.budget) {
+    return { action: 'stop', reason: `the task paused (${pause.reason}); the driver resumes only budget pauses` };
+  }
+  if (budgetResumes.length >= MAX_BUDGET_RESUMES) {
+    const n = budgetResumes.length + 1;
+    return {
+      action: 'stop',
+      reason: `budget pause ${n} (${pause.metric} ${pause.current ?? '?'} of ${pause.limit ?? '?'}): the driver resumes at most ${MAX_BUDGET_RESUMES} budget pauses per run`,
+    };
+  }
+  return { action: 'resume' };
+}
+
+/**
+ * Did the core accept the Resume clicked after event `sinceSeq`? True once the task moved from `paused` to
+ * planning/running/integrating.
+ *
+ * @param {Array<{ seq: number; type: string; payload_json: string }>} rows
+ * @param {number} sinceSeq
+ */
+export function resumeAccepted(rows, sinceSeq) {
+  return rows.some((e) => {
+    if (e.seq <= sinceSeq || e.type !== 'task.state_changed') return false;
+    const p = parse(e.payload_json);
+    return p?.from === 'paused' && RESUMED_TO.has(p.to);
+  });
+}
+
+/**
+ * Polls the core DB until the Resume shows up as accepted (`resumeAccepted`), or `timeoutMs` passes.
+ *
+ * @param {{
+ *   read: (sinceSeq: number) => Array<{ seq: number; type: string; payload_json: string }>;
+ *   sinceSeq: number; timeoutMs: number;
+ *   log: (msg: string) => void; sleep: (ms: number) => Promise<void>; now?: () => number; intervalMs?: number;
+ * }} o
+ * @returns {Promise<boolean>}
+ */
+export async function pollResumeAccepted(o) {
+  return pollDb(o, (rows) => resumeAccepted(rows, o.sinceSeq));
 }

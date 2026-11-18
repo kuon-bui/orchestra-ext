@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { lastEventSeq, subtaskEventsSince } from '../../scripts/g2/core-db.mjs';
+import { lastEventSeq, subtaskEventsSince, taskStateEventsSince } from '../../scripts/g2/core-db.mjs';
 
 describe('G2 driver core DB queries', () => {
   let dir: string;
@@ -21,6 +21,8 @@ describe('G2 driver core DB queries', () => {
     insert.run(4, 't2', 'subtask.state_changed', JSON.stringify({ key: 'S1', to: 'ready' }));
     insert.run(5, 't1', 'subtask.state_changed', JSON.stringify({ key: 'S1', from: 'failed', to: 'ready' }));
     insert.run(6, 't1', 'run.started', '{}');
+    insert.run(7, 't1', 'task.state_changed', JSON.stringify({ from: 'running', to: 'paused', reason: 'budget_exceeded: usd' }));
+    insert.run(8, 't2', 'task.state_changed', JSON.stringify({ from: 'running', to: 'paused', reason: 'user pause' }));
     db.close();
   });
 
@@ -29,7 +31,7 @@ describe('G2 driver core DB queries', () => {
   });
 
   it('lastEventSeq is the highest seq of the task, 0 for an unknown task or a missing DB', () => {
-    expect(lastEventSeq(dbPath, 't1')).toBe(6);
+    expect(lastEventSeq(dbPath, 't1')).toBe(7);
     expect(lastEventSeq(dbPath, 'nope')).toBe(0);
     expect(lastEventSeq(path.join(dir, 'missing.db'), 't1')).toBe(0);
   });
@@ -39,5 +41,12 @@ describe('G2 driver core DB queries', () => {
     expect(subtaskEventsSince(dbPath, 't1', 3).map((e) => e.seq)).toEqual([5]);
     expect(subtaskEventsSince(dbPath, 't1', 5)).toEqual([]);
     expect(subtaskEventsSince(path.join(dir, 'missing.db'), 't1', 0)).toEqual([]);
+  });
+
+  it('taskStateEventsSince returns only task.state_changed rows of the task after the given seq', () => {
+    expect(taskStateEventsSince(dbPath, 't1', 0).map((e) => e.seq)).toEqual([7]);
+    expect(taskStateEventsSince(dbPath, 't1', 7)).toEqual([]);
+    expect(taskStateEventsSince(dbPath, 't2', 0).map((e) => e.seq)).toEqual([8]);
+    expect(taskStateEventsSince(path.join(dir, 'missing.db'), 't1', 0)).toEqual([]);
   });
 });

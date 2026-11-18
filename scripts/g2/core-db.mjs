@@ -45,3 +45,22 @@ export function subtaskEventsSince(dbPath, taskId, sinceSeq) {
       .all(taskId, sinceSeq),
   );
 }
+
+/**
+ * `task.state_changed` events of the task after `sinceSeq`, oldest first (`pendingPause` / `resumeAccepted` rows).
+ *
+ * @param {string} dbPath
+ * @param {string} taskId
+ * @param {number} sinceSeq
+ * @returns {Array<{ seq: number; type: string; payload_json: string }>}
+ */
+export function taskStateEventsSince(dbPath, taskId, sinceSeq) {
+  if (!existsSync(dbPath)) return [];
+  return withDb(dbPath, (db) =>
+    db
+      .prepare(
+        "SELECT seq, type, payload_json FROM events WHERE task_id = ? AND type = 'task.state_changed' AND seq > ? ORDER BY seq",
+      )
+      .all(taskId, sinceSeq),
+  );
+}

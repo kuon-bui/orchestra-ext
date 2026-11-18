@@ -5,6 +5,7 @@ import type {
   PlanV1,
   ReviewDecision,
   TaskDetail,
+  TaskBudget,
   TaskMode,
   TaskRecord,
 } from '@orchestra/protocol';
@@ -25,6 +26,20 @@ export type PendingPermission = {
   expiresAt?: number;
 };
 
+/** The budget metrics the core pauses a task on (budget-tracker.ts). */
+export type BudgetMetric = 'usd' | 'tokens' | 'duration';
+
+/**
+ * Why a task is paused, from the latest `task.state_changed` to `paused` (and the `budget.exceeded` before it).
+ * `metric`, `current` and `limit` are set only for a budget pause.
+ */
+export type PauseInfo = {
+  reason?: string;
+  metric?: BudgetMetric;
+  current?: number;
+  limit?: number;
+};
+
 export type Notice = {
   kind: 'budget_warning' | 'budget_exceeded' | 'permission_rejected';
   text: string;
@@ -40,6 +55,8 @@ export type OrchestraState = {
   agents: AgentInfo[];
   pendingPermissionRequest: PendingPermission | null;
   notices: Notice[];
+  /** Pause info of each paused task, by task id; dropped when the task leaves `paused`. */
+  pauses: Record<string, PauseInfo>;
   lastSeq: number;
   language: 'en' | 'vi';
   theme: 'light' | 'dark';
@@ -65,7 +82,8 @@ export type OrchestraState = {
   updatePlan: (taskId: string, baseVersion: number, body: PlanV1) => Promise<number>;
   approvePlan: (taskId: string, version: number) => Promise<void>;
   decideReview: (taskId: string, decision: ReviewDecision, feedback?: string) => Promise<void>;
-  controlTask: (taskId: string, action: 'pause' | 'resume' | 'cancel') => Promise<void>;
+  /** `budget` is sent only with `resume` (a raised limit after a budget pause). */
+  controlTask: (taskId: string, action: 'pause' | 'resume' | 'cancel', budget?: TaskBudget) => Promise<void>;
   retrySubtask: (subtaskId: string) => Promise<string>;
   skipSubtask: (subtaskId: string, reason?: string) => Promise<void>;
   reassignSubtask: (subtaskId: string, agentId: string) => Promise<void>;

@@ -366,6 +366,84 @@ describe('NotificationController: review and failures', () => {
   });
 });
 
+describe('NotificationController: budget pause (P2.17)', () => {
+  const budgetPaused = (taskId: string, metric: string, current: number, limit: number): CoreEvent =>
+    ev('task.state_changed', taskId, {
+      from: 'running',
+      to: 'paused',
+      pausedFrom: 'running',
+      reason: `budget_exceeded: ${metric}`,
+      metric,
+      current,
+      limit,
+    });
+
+  it('warns with the amounts and offers only Open Board on the board view', async () => {
+    const t = setup();
+    t.state.pick = () => 'Open Board';
+    t.emit(budgetPaused('t1', 'usd', 5.88, 5));
+    await flush();
+
+    expect(t.shown).toEqual([
+      { level: 'warn', message: 'Orchestra: "Add login" paused: budget exceeded ($5.88 of $5.00)', items: ['Open Board'] },
+    ]);
+    expect(t.reveals).toEqual([{ taskId: 't1', view: 'board' }]);
+    // The money decision stays on the board: no resume RPC from the notification.
+    expect(t.rpc('task.resume')).toEqual([]);
+  });
+
+  it('uses the metric units for token and duration budgets', async () => {
+    const t = setup();
+    t.emit(budgetPaused('t1', 'tokens', 12000, 10000));
+    t.emit(budgetPaused('t2', 'duration', 620, 600));
+    t.emit(budgetPaused('t3', 'usd', 0.02, 0.015));
+    await flush();
+
+    expect(t.shown.map((s) => s.message)).toEqual([
+      'Orchestra: "Add login" paused: budget exceeded (12000 tokens of 10000 tokens)',
+      'Orchestra: "Add login" paused: budget exceeded (620 s of 600 s)',
+      'Orchestra: "Add login" paused: budget exceeded ($0.02 of $0.015)',
+    ]);
+  });
+
+  it('says nothing for a user pause', async () => {
+    const t = setup();
+    t.emit(ev('task.state_changed', 't1', { from: 'running', to: 'paused', pausedFrom: 'running', reason: 'user pause' }));
+    await flush();
+    expect(t.shown).toHaveLength(0);
+  });
+
+  it('notifies once per pause, and again after the task resumed and paused again', async () => {
+    const t = setup();
+    t.emit(budgetPaused('t1', 'usd', 5.88, 5));
+    t.emit(budgetPaused('t1', 'usd', 5.88, 5));
+    await flush();
+    expect(t.shown).toHaveLength(1);
+
+    t.emit(taskState('t1', 'paused', 'running'));
+    t.emit(budgetPaused('t1', 'usd', 11.2, 11));
+    await flush();
+    expect(t.shown.map((s) => s.message)).toEqual([
+      'Orchestra: "Add login" paused: budget exceeded ($5.88 of $5.00)',
+      'Orchestra: "Add login" paused: budget exceeded ($11.20 of $11.00)',
+    ]);
+  });
+
+  it('follows the focus/board suppression and the setting', async () => {
+    const onBoard = setup({ boardVisible: true });
+    onBoard.vsc.window.state.focused = true;
+    onBoard.emit(budgetPaused('t1', 'usd', 5.88, 5));
+    await flush();
+    expect(onBoard.shown).toHaveLength(0);
+
+    const off = setup();
+    off.vsc.workspace.setSetting('orchestra.notifications', false);
+    off.emit(budgetPaused('t1', 'usd', 5.88, 5));
+    await flush();
+    expect(off.shown).toHaveLength(0);
+  });
+});
+
 describe('NotificationController: suppression and setting', () => {
   it('shows nothing when the window is focused and the board is visible', async () => {
     const t = setup({ boardVisible: true });
@@ -483,7 +561,7 @@ describe('orchestra.notifications setting', () => {
     expect(setting?.type).toBe('boolean');
     expect(setting?.default).toBe(true);
     expect(setting?.description).toBe(
-      'Show native notifications when Orchestra needs you (permissions, plan approval, review, failed subtasks).',
+      'Show native notifications when Orchestra needs you (permissions, plan approval, review, failed subtasks, budget pauses).',
     );
   });
 });

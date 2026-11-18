@@ -45,7 +45,7 @@
         "orchestra.notifications": {
           "type": "boolean",
           "default": true,
-          "description": "Show native notifications when Orchestra needs you (permissions, plan approval, review, failed subtasks)."
+          "description": "Show native notifications when Orchestra needs you (permissions, plan approval, review, failed subtasks, budget pauses)."
         }
       }
     },

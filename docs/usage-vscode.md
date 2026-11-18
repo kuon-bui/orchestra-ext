@@ -67,12 +67,20 @@ Khi Orchestra cần bạn mà bạn không nhìn vào board, extension hiện th
 | Kế hoạch chờ duyệt | `Approve Plan`, `Open Board` |
 | Task chờ review | `Open Board` |
 | Subtask `failed` hoặc `blocked` | `Open Board` |
+| Task dừng vì vượt ngân sách | `Open Board` |
 
 - Bấm `Allow once`/`Reject`/`Approve Plan` là trả lời ngay từ thông báo. Core ghi quyết định này là làm từ IDE, giống khi bấm trên board.
 - `Open Board` mở board và chọn đúng task và màn hình (board, kế hoạch hoặc diff).
 - Không có nút merge trên thông báo review: quyết định đó cần xem diff. Retry, Skip, Reassign của subtask lỗi nằm trên board.
 - Nếu yêu cầu quyền đã được trả lời (từ board, hoặc hết 120 giây) thì bấm nút chỉ báo `this request was already answered`, không gửi gì cho core.
 - Không hiện thông báo khi cửa sổ IDE đang focus và board đang hiển thị, vì board đã hiện sẵn việc đó. Tắt hẳn bằng `"orchestra.notifications": false`.
+
+### 2.2. Tạm dừng và tiếp tục task
+
+- Thẻ task trên board (và đầu màn Result Review) có nút `Pause` khi task đang `planning`/`running`/`integrating`, và `Resume` khi task `paused`, kèm lý do dừng.
+- Task vượt ngân sách thì core tự dừng nó và huỷ các run đang chạy. Board hiện `Budget exceeded: $5.88 of $5.00` và ô **New budget (USD)** điền sẵn `ceil(đã tiêu) + hạn mức` (ở đây $11). Sửa nếu muốn rồi bấm `Resume`: hạn mức mới phải lớn hơn số đã tiêu, nếu không nút bị khoá. Ngân sách token và thời gian làm giống vậy, theo đơn vị riêng.
+- Task bạn tự dừng thì `Resume` tiếp tục mà không đổi ngân sách.
+- Khi task dừng vì ngân sách, extension báo `Orchestra: "<title>" paused: budget exceeded (...)` với nút `Open Board`. Việc tăng ngân sách chỉ làm trên board.
 
 ---
 
@@ -86,7 +94,8 @@ node scripts/g2/run-g2.mjs --ide vscode|antigravity [--mock] [--ide-path <exe>] 
 
 - Bắt buộc một trong `--vsix <file>` (cài VSIX vào thư mục extension tạm) hoặc `--dev` (nạp thẳng `packages/vscode`).
 - `--ide-path`: đường dẫn file chạy của IDE, nếu không nằm ở chỗ cài mặc định.
-- `--mock`: dùng agent mock và một `ORCHESTRA_HOME` tạm, không tốn hạn mức. Chấm nghiêm: thêm song song và vòng review→sửa.
+- `--mock`: dùng agent mock và một `ORCHESTRA_HOME` tạm, không tốn hạn mức. Chấm nghiêm: thêm song song và vòng review→sửa. `--scenario g2-ide-budget` đặt ngân sách $0.015 để task dừng một lần và driver bấm `Resume`.
+- Task dừng vì ngân sách: driver bấm `Resume` với hạn mức board điền sẵn, tối đa 2 lần mỗi lần chạy, ghi vào `budgetResumes` trong `run.json`. Dừng vì lý do khác, hoặc lần thứ 3, thì driver dừng và giữ nguyên trạng thái.
 - Không có `--mock`: dùng agent thật (Claude, 9router) và `~/.orchestra` thật. **Tốn hạn mức, chỉ chạy khi người dùng cho phép.**
 - Ảnh chụp và kết quả nằm ở `dist/g2-results/<ide>-<timestamp>/`.
 - IDE chạy trên `--user-data-dir` và `--extensions-dir` tạm, không đụng profile của bạn.

@@ -9,6 +9,13 @@ import { PermissionScreen } from '../src/screens/PermissionScreen.tsx';
 import { ResultReviewScreen } from '../src/screens/ResultReviewScreen.tsx';
 import { TaskBoardScreen } from '../src/screens/TaskBoardScreen.tsx';
 import { TaskCreateScreen } from '../src/screens/TaskCreateScreen.tsx';
+import {
+  budgetPrefill,
+  canResume,
+  pausedReasonText,
+  resumeBudget,
+  TaskControlsView,
+} from '../src/components/TaskControls.tsx';
 import { TESTIDS } from '../src/testids.ts';
 import { translations } from '../src/store/i18n.ts';
 
@@ -424,6 +431,163 @@ describe('Web UI 7 Canonical Screens', () => {
         />,
       );
       expect(html).toContain(`data-testid="${TESTIDS.agentsCheck}"`);
+    });
+  });
+
+  describe('pause and resume (P2.17)', () => {
+    /** The opening tag of the element with this data-testid, or undefined. */
+    const tagOf = (html: string, testId: string): string | undefined =>
+      html.match(new RegExp(`<[^>]*data-testid="${testId}"[^>]*>`))?.[0];
+    const budgetPause = { reason: 'budget_exceeded: usd', metric: 'usd' as const, current: 5.88, limit: 5 };
+    const board = (state: TaskRecord['state'], pauses = {}) =>
+      renderToString(
+        <TaskBoardScreen
+          tasks={[{ ...sampleTask, state }]}
+          pauses={pauses}
+          onSelectTask={() => {}}
+          onNewTask={() => {}}
+          onPauseTask={() => {}}
+          onResumeTask={() => {}}
+          t={t}
+        />,
+      );
+
+    it.each(['planning', 'running', 'integrating'] as const)('a %s task card offers Pause and no Resume', (state) => {
+      const html = board(state);
+      expect(html).toContain(`data-testid="${TESTIDS.taskPause}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.taskResume}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.taskPausedReason}"`);
+    });
+
+    it('a paused task card offers Resume, no Pause, and shows the pause reason', () => {
+      const html = board('paused', { 't-123': { reason: 'user pause' } });
+      expect(html).toContain(`data-testid="${TESTIDS.taskResume}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.taskPause}"`);
+      expect(html).toContain('Paused by user');
+      // A user pause resumes without a budget: no budget input.
+      expect(html).not.toContain(`data-testid="${TESTIDS.taskBudgetInput}"`);
+      expect(tagOf(html, TESTIDS.taskResume)).not.toContain('disabled=""');
+    });
+
+    it.each(['completed', 'awaiting_user_review', 'awaiting_plan_approval', 'failed'] as const)(
+      'a %s task card offers neither Pause nor Resume',
+      (state) => {
+        const html = board(state);
+        expect(html).not.toContain(`data-testid="${TESTIDS.taskPause}"`);
+        expect(html).not.toContain(`data-testid="${TESTIDS.taskResume}"`);
+      },
+    );
+
+    it('a budget pause shows the amounts, and a budget input pre-filled with ceil(current) + limit', () => {
+      const html = board('paused', { 't-123': budgetPause });
+      expect(html).toContain(`data-testid="${TESTIDS.taskPausedReason}"`);
+      expect(html).toContain('Budget exceeded: $5.88 of $5.00');
+      expect(html).toContain('New budget (USD)');
+      const input = tagOf(html, TESTIDS.taskBudgetInput);
+      expect(input).toContain('type="number"');
+      expect(input).toContain('value="11"');
+      expect(tagOf(html, TESTIDS.taskResume)).not.toContain('disabled=""');
+    });
+
+    it('formats token and duration pauses in their own units', () => {
+      expect(pausedReasonText({ reason: 'budget_exceeded: tokens', metric: 'tokens', current: 12000, limit: 10000 }, t)).toBe(
+        'Budget exceeded: 12000 tokens of 10000 tokens',
+      );
+      expect(pausedReasonText({ reason: 'budget_exceeded: duration', metric: 'duration', current: 620, limit: 600 }, t)).toBe(
+        'Budget exceeded: 620 s of 600 s',
+      );
+      expect(pausedReasonText({ reason: 'user pause' }, t)).toBe('Paused by user');
+      expect(pausedReasonText({ reason: 'something else' }, t)).toBe('Paused: something else');
+      expect(pausedReasonText(undefined, t)).toBe('Paused');
+      expect(pausedReasonText(budgetPause, translations.vi)).toBe('Vượt ngân sách: $5.88 trên $5.00');
+      // Sub-cent limits keep their digits instead of rounding to a misleading $0.01.
+      expect(pausedReasonText({ metric: 'usd', current: 0.02, limit: 0.015 }, t)).toBe('Budget exceeded: $0.02 of $0.015');
+    });
+
+    it('pre-fills ceil(current) + limit for each metric', () => {
+      expect(budgetPrefill(budgetPause)).toBe(11);
+      expect(budgetPrefill({ metric: 'usd', current: 0.02, limit: 0.015 })).toBe(1.015);
+      expect(budgetPrefill({ metric: 'tokens', current: 12000, limit: 10000 })).toBe(22000);
+      expect(budgetPrefill({ metric: 'duration', current: 620, limit: 600 })).toBe(1220);
+    });
+
+    it('resumes a budget pause with the raised limit of its metric, a user pause without a budget', () => {
+      expect(resumeBudget(budgetPause, 11)).toEqual({ maxUsd: 11 });
+      expect(resumeBudget({ metric: 'tokens', current: 12000, limit: 10000 }, 22000)).toEqual({ maxTokens: 22000 });
+      expect(resumeBudget({ metric: 'duration', current: 620, limit: 600 }, 1220)).toEqual({ maxDurationSec: 1220 });
+      expect(resumeBudget({ reason: 'user pause' }, 11)).toBeUndefined();
+      expect(resumeBudget(undefined, 11)).toBeUndefined();
+    });
+
+    it('disables Resume with a hint when the new budget is not above the current spend', () => {
+      for (const value of ['5', '5.88', '', 'abc']) {
+        const html = renderToString(
+          <TaskControlsView
+            state="paused"
+            pause={budgetPause}
+            value={value}
+            onValueChange={() => {}}
+            onPause={() => {}}
+            onResume={() => {}}
+            t={t}
+          />,
+        );
+        expect(tagOf(html, TESTIDS.taskResume), value).toContain('disabled=""');
+        expect(html, value).toContain('Must be more than $5.88');
+      }
+      const ok = renderToString(
+        <TaskControlsView
+          state="paused"
+          pause={budgetPause}
+          value="5.89"
+          onValueChange={() => {}}
+          onPause={() => {}}
+          onResume={() => {}}
+          t={t}
+        />,
+      );
+      expect(tagOf(ok, TESTIDS.taskResume)).not.toContain('disabled=""');
+      expect(ok).not.toContain('Must be more than');
+      expect(canResume(budgetPause, 5.88)).toBe(false);
+      expect(canResume(budgetPause, 5.89)).toBe(true);
+      expect(canResume({ reason: 'user pause' }, Number.NaN)).toBe(true);
+    });
+
+    it('the result screen header has the same controls', () => {
+      const running = renderToString(
+        <ResultReviewScreen
+          detail={sampleDetail}
+          diffs={[]}
+          onDecide={() => Promise.resolve()}
+          onOpenDiff={() => {}}
+          onOpenFile={() => {}}
+          onPauseTask={() => {}}
+          onResumeTask={() => {}}
+          t={t}
+        />,
+      );
+      expect(running).toContain(`data-testid="${TESTIDS.taskPause}"`);
+
+      const paused = renderToString(
+        <ResultReviewScreen
+          detail={{ ...sampleDetail, task: { ...sampleTask, state: 'paused' } }}
+          pause={budgetPause}
+          diffs={[]}
+          onDecide={() => Promise.resolve()}
+          onOpenDiff={() => {}}
+          onOpenFile={() => {}}
+          onPauseTask={() => {}}
+          onResumeTask={() => {}}
+          t={t}
+        />,
+      );
+      expect(paused).toContain(`data-testid="${TESTIDS.taskResume}"`);
+      expect(paused).toContain('Budget exceeded: $5.88 of $5.00');
+      expect(tagOf(paused, TESTIDS.taskBudgetInput)).toContain('value="11"');
+    });
+
+    it('has every string in Vietnamese too', () => {
+      expect(Object.keys(translations.vi).sort()).toEqual(Object.keys(translations.en).sort());
     });
   });
 });

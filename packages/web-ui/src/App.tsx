@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { useStore } from 'zustand';
+import type { TaskBudget } from '@orchestra/protocol';
 import type { ScreenType } from './store/types.ts';
 import type { OrchestraStoreInstance } from './store/orchestra-store.ts';
 import { translations } from './store/i18n.ts';
@@ -21,6 +22,11 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
     void store.getState().fetchTasks();
     void store.getState().fetchAgents();
   }, [store]);
+
+  // controlTask records a failure in the store's `error`; the rejection itself is not needed here.
+  const pauseTask = (taskId: string) => void store.getState().controlTask(taskId, 'pause').catch(() => {});
+  const resumeTask = (taskId: string, budget?: TaskBudget) =>
+    void store.getState().controlTask(taskId, 'resume', budget).catch(() => {});
 
   const navItems: Array<{ id: ScreenType; label: string }> = [
     { id: 'board', label: t.board },
@@ -145,6 +151,9 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
             onRetrySubtask={(id) => void store.getState().retrySubtask(id)}
             onSkipSubtask={(id, reason) => void store.getState().skipSubtask(id, reason)}
             onReassignSubtask={(id, agent) => void store.getState().reassignSubtask(id, agent)}
+            pauses={state.pauses}
+            onPauseTask={pauseTask}
+            onResumeTask={resumeTask}
             t={t}
           />
         )}
@@ -206,6 +215,9 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
             onRetrySubtask={(id) => void store.getState().retrySubtask(id)}
             onSkipSubtask={(id, reason) => void store.getState().skipSubtask(id, reason)}
             onReassignSubtask={(id, agent) => void store.getState().reassignSubtask(id, agent)}
+            pause={state.pauses[state.activeTask.task.id]}
+            onPauseTask={pauseTask}
+            onResumeTask={resumeTask}
             t={t}
           />
         )}

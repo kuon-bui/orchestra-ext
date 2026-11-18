@@ -18,11 +18,15 @@ const SCENARIOS_ROOT = path.join(root, 'e2e', 'fixtures', 'scenarios');
  *   anything from 3 on is the good list.
  * - g2-ide-fail-twice: S1 never produces a valid report, so it fails again after the one Retry: checks the
  *   driver's failure path (stop, keep the IDE and core running). Not a passing G2 run.
+ * - g2-ide-budget: the g2-ide agents (`dir`), with a $0.015 task budget in the mock home's `limits`. The mock
+ *   reports $0.01 per implement/fix run, so the second cost report pauses the task (`budget_exceeded: usd`, $0.02 of
+ *   $0.015); the driver resumes it once from the board with the pre-filled $1.015 and the task completes.
  */
 export const G2_SCENARIOS = {
   'g2-ide': { statefulAgents: [] },
   'g2-ide-retry': { statefulAgents: ['claude'] },
   'g2-ide-fail-twice': { statefulAgents: [] },
+  'g2-ide-budget': { statefulAgents: [], dir: 'g2-ide', limits: { taskBudgetUsd: 0.015 } },
 };
 export const G2_DEFAULT_SCENARIO = 'g2-ide';
 
@@ -31,7 +35,7 @@ export function g2ScenarioDir(scenario = G2_DEFAULT_SCENARIO) {
   if (!Object.hasOwn(G2_SCENARIOS, scenario)) {
     throw new Error(`unknown G2 mock scenario "${scenario}" (known: ${Object.keys(G2_SCENARIOS).join(', ')})`);
   }
-  return path.join(SCENARIOS_ROOT, scenario);
+  return path.join(SCENARIOS_ROOT, G2_SCENARIOS[scenario].dir ?? scenario);
 }
 
 /** Scenario folder of the default G2 mock run. */
@@ -71,8 +75,9 @@ export function g2MockAgents(scenario, stateDir) {
 /**
  * Writes a throwaway ORCHESTRA_HOME for `run-g2.mjs --mock`: its config.json declares the agents `claude` and
  * `9router` as the mock agent (the SEA core does not bundle @orchestra/mock-agent, so they are external
- * `node <main.ts>` commands). Nothing else goes in it: roles, verify and the narrowed allowlist come from the
- * sample repo config, exactly as in a real G2 run.
+ * `node <main.ts>` commands). Nothing else goes in it, except the `limits` of a scenario that sets them
+ * (g2-ide-budget): roles, verify and the narrowed allowlist come from the sample repo config, exactly as in a real
+ * G2 run.
  *
  * @param {string} dir
  * @param {{ scenario?: string }} [options]
@@ -80,7 +85,9 @@ export function g2MockAgents(scenario, stateDir) {
  */
 export function writeMockHome(dir, options = {}) {
   mkdirSync(dir, { recursive: true });
-  const config = { version: 1, agents: g2MockAgents(options.scenario ?? G2_DEFAULT_SCENARIO, dir) };
+  const scenario = options.scenario ?? G2_DEFAULT_SCENARIO;
+  const limits = G2_SCENARIOS[scenario]?.limits;
+  const config = { version: 1, agents: g2MockAgents(scenario, dir), ...(limits ? { limits } : {}) };
   writeFileSync(path.join(dir, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
   return { home: dir };
 }
