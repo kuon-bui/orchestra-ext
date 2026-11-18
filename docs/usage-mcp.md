@@ -63,11 +63,12 @@ Thêm đoạn hướng dẫn sau vào `CLAUDE.md`, `AGENTS.md` hoặc `.github/c
 ```markdown
 <!-- orchestra:begin -->
 ## Orchestra
-Repo này dùng Orchestra để điều phối nhiều agent.
-- Việc lớn, nhiều bước hoặc cần review chéo: gọi orchestra_create_task thay vì tự làm.
-- Hỏi tiến độ: gọi orchestra_get_status, không đoán.
-- Không tự duyệt kế hoạch hay quyết định kết quả khi người dùng chưa nói rõ.
-- Muốn xem chi tiết: gọi orchestra_open_in_board.
+This repo uses Orchestra (MCP server `orchestra`) to coordinate several coding agents.
+- Delegate large, multi-step, or review-worthy work: call `orchestra_create_task` with a short title and a self-contained description (goal, constraints, acceptance criteria) instead of doing it yourself. Make small, local edits directly.
+- Report progress from Orchestra, never from memory: `orchestra_get_status` for state and cost, `orchestra_get_plan`, `orchestra_get_review`, `orchestra_get_result`. Use `orchestra_list_tasks` if you don't know the task ID.
+- Do not approve a plan (`orchestra_approve_plan`), decide a result (`orchestra_decide`), or pause/cancel a task (`orchestra_control`) unless the user explicitly asked for that action. Show what you found and ask.
+- Merging is not possible over MCP. When work is ready, tell the user to merge from the Orchestra board or CLI.
+- When the user wants details, call `orchestra_open_in_board` with the task ID and the right `view` (`board`, `plan`, `timeline`, `diff`).
 <!-- orchestra:end -->
 ```
 
