@@ -8,15 +8,19 @@ Trạng thái: chưa có bản phát hành nào. Hiện chỉ cài được từ
 
 ## 1. Build và cài VSIX từ file
 
-VSIX build cho đúng nền tảng của máy đang chạy lệnh, vì file core (SEA) không cross-compile được. Các nền tảng: `win32-x64`, `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`.
+VSIX build cho đúng nền tảng của máy đang chạy lệnh, vì file core (SEA) là bản sao của chính Node đang chạy lệnh, không cross-compile được. Các nền tảng: `win32-x64`, `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`.
+
+Build SEA cần **Node 25.9** (`node --build-sea`; Node 24 không có cờ này). `scripts/build-sea.mjs` dừng ngay với thông báo rõ nếu Node đang chạy không có `--build-sea`. Lint, typecheck và test vẫn chạy trên Node 24.
 
 ```bash
 pnpm install
 pnpm run package:vsix                       # nền tảng hiện tại
-pnpm run package:vsix --target <target>     # chọn target tường minh (CI dùng cách này)
+pnpm run package:vsix --target <target>     # target tường minh (CI dùng cách này); phải trùng máy đang chạy
 ```
 
-Kết quả: `dist/vsix/orchestra-<version>-<target>.vsix` (khoảng 95 MB vì chứa core). Script chạy lần lượt: build web-ui, build SEA, build extension, chép core vào `packages/vscode/bin/`, rồi `vsce package`.
+`--target` khác nền tảng của máy thì script từ chối, vì core trong VSIX sẽ sai nền tảng. Có cờ `--allow-cross` để cố tình bỏ qua, nhưng CI không cần: mỗi target build trên runner riêng của nó.
+
+Kết quả: `dist/vsix/orchestra-<version>-<target>.vsix`, khoảng 37 MB trên win32-x64 (core bên trong khoảng 96 MB khi chưa nén). Script chạy lần lượt: build web-ui (rồi kiểm bundle không có `new Function(` hay `eval(`, vì CSP của webview cấm), build SEA, build extension, chép core vào `packages/vscode/bin/`, rồi `vsce package`.
 
 ### Cài vào VS Code
 
@@ -49,11 +53,15 @@ Khi gửi `hello`, extension báo `clientName` là tên IDE (`Visual Studio Code
 
 | Setting | Mặc định | Ý nghĩa |
 |---|---|---|
-| `orchestra.corePath` | `""` | Đường dẫn tới file core tự chọn. Để trống thì dùng file đóng kèm VSIX (`<extension>/bin/orchestra-core(.exe)`). Dùng khi phát triển extension. |
-| `orchestra.coreEnv` | `{}` | Biến môi trường thêm cho tiến trình core. Ví dụ `{ "ORCHESTRA_HOME": "D:/orchestra-data" }` để tách thư mục dữ liệu. |
+| `orchestra.corePath` | `""` | Đường dẫn tới file core tự chọn. Để trống thì dùng file đóng kèm VSIX (`<extension>/bin/orchestra-core(.exe)`). Dùng khi phát triển extension. **Chỉ đọc từ User settings.** |
+| `orchestra.coreEnv` | `{}` | Biến môi trường thêm cho tiến trình core. Ví dụ `{ "ORCHESTRA_HOME": "D:/orchestra-data" }` để tách thư mục dữ liệu. **Chỉ đọc từ User settings.** |
 | `orchestra.notifications` | `true` | Hiện thông báo native khi Orchestra cần bạn (quyền, duyệt kế hoạch, review, subtask lỗi). Xem phần 2.1. |
 
-Không tìm thấy core thì status bar hiện lỗi `Orchestra` (tooltip liệt kê các đường dẫn đã thử). Bấm vào đó để mở Settings.
+- `orchestra.corePath` và `orchestra.coreEnv` có `scope: machine`, và extension chỉ đọc giá trị trong User settings (`inspect(...).globalValue`). Giá trị trong `.vscode/settings.json` của repo bị bỏ qua, kèm một dòng cảnh báo trong log của extension host. Lý do: một repo clone về không được chọn file chạy, hay đặt `PATH`, `NODE_OPTIONS`, `CLAUDE_CODE_EXECUTABLE`, `ORCHESTRA_HOME` cho core. Trong Restricted Mode, hai setting này nằm trong `restrictedConfigurations`.
+- `orchestra.corePath` trỏ tới file không tồn tại thì extension cảnh báo một lần rồi dùng core đóng kèm.
+- Không tìm thấy core, hoặc không khởi chạy được (ví dụ `EACCES: permission denied, spawn …`), thì status bar hiện lỗi `Orchestra`, tooltip ghi đúng lỗi đó (hoặc các đường dẫn đã thử). Bấm vào đó để mở Settings ở mục `orchestra.corePath`.
+- Lần đầu mở board, các lệnh đầu tiên của board chờ core khởi động xong rồi mới gửi, không còn lỗi "Not connected".
+- Core chết giữa chừng thì status bar chuyển sang `Reconnecting...`, board hiện dải "Connecting to Orchestra core..." và extension khởi chạy lại core với thời gian chờ tăng dần (1 s, 2 s, 5 s, 10 s, 30 s). Kết nối lại được thì board tải lại task và agent. Hết 5 lần thì status bar báo lỗi; nút Retry trên board thử lại.
 
 Agent (Claude, 9router) và model lấy từ `~/.orchestra/config.json` như khi dùng CLI. Extension không sửa file này.
 
@@ -74,13 +82,36 @@ Khi Orchestra cần bạn mà bạn không nhìn vào board, extension hiện th
 - Không có nút merge trên thông báo review: quyết định đó cần xem diff. Retry, Skip, Reassign của subtask lỗi nằm trên board.
 - Nếu yêu cầu quyền đã được trả lời (từ board, hoặc hết 120 giây) thì bấm nút chỉ báo `this request was already answered`, không gửi gì cho core.
 - Không hiện thông báo khi cửa sổ IDE đang focus và board đang hiển thị, vì board đã hiện sẵn việc đó. Tắt hẳn bằng `"orchestra.notifications": false`.
+- Sự kiện phát lại (board xin core phát lại lịch sử, hoặc lệch seq) không sinh thông báo: extension bỏ sự kiện có `seq` đã thấy và sự kiện có `ts` trước lúc extension khởi động.
+- Thông báo quyền ghi lệnh (`command`, hoặc `rawInput.command`) hay đường dẫn (`path`, hoặc `locations[0].path`) giống board và core; chỉ khi không có cả hai mới dùng tên công cụ. Mọi chuỗi do agent đặt (tiêu đề task, key subtask, công cụ, lệnh, đường dẫn) bị đổi `[`/`]` thành `(`/`)` để không tạo được link markdown, và cắt ở 200 ký tự.
 
 ### 2.2. Tạm dừng và tiếp tục task
 
 - Thẻ task trên board (và đầu màn Result Review) có nút `Pause` khi task đang `planning`/`running`/`integrating`, và `Resume` khi task `paused`, kèm lý do dừng.
 - Task vượt ngân sách thì core tự dừng nó và huỷ các run đang chạy. Board hiện `Budget exceeded: $5.88 of $5.00` và ô **New budget (USD)** điền sẵn `ceil(đã tiêu) + hạn mức` (ở đây $11). Sửa nếu muốn rồi bấm `Resume`: hạn mức mới phải lớn hơn số đã tiêu, nếu không nút bị khoá. Ngân sách token và thời gian làm giống vậy, theo đơn vị riêng.
+- Ngân sách thời gian đếm từ lúc tạo task, và đồng hồ vẫn chạy khi task dừng. Vì vậy ô ngân sách thời gian điền sẵn và kiểm theo `max(current, số giây từ lúc tạo task tới bây giờ)`.
 - Task bạn tự dừng thì `Resume` tiếp tục mà không đổi ngân sách.
+- Board mở sau khi task đã dừng thì chưa biết lý do: `Resume` bị khoá, kèm dòng "Loading why the task paused…", trong lúc board xin core phát lại lịch sử (thử lại tối đa 3 lần). Phát lại xong mà vẫn không có thông tin thì `Resume` mở, không gửi ngân sách.
 - Khi task dừng vì ngân sách, extension báo `Orchestra: "<title>" paused: budget exceeded (...)` với nút `Open Board`. Việc tăng ngân sách chỉ làm trên board.
+
+### 2.3. Claude Code
+
+Agent `claude` dựng sẵn chạy Claude Code qua adapter `claude-agent-acp` nằm trong core. Adapter cần file chạy Claude Code. Core tìm theo thứ tự:
+
+1. `CLAUDE_CODE_EXECUTABLE` nếu bạn đã đặt (env của agent trong config, env của máy, hoặc `orchestra.coreEnv`).
+2. `claude` trên `PATH` (Windows chỉ nhận `claude.exe`).
+3. Bản mới nhất trong extension Claude Code đã cài: `~/.vscode/extensions`, `~/.antigravity-ide/extensions`, `~/.antigravity/extensions` (`anthropic.claude-code-*/resources/native-binary/`).
+4. Bản đã tải trước đó: `<ORCHESTRA_HOME>/adapters/claude-agent-sdk-<platform>-<version>/` (mặc định `~/.orchestra/adapters`).
+
+Core ghi vào log file đã chọn và nguồn của nó (`env`, `PATH`, `vscode-ext`, `cache`, `download`).
+
+Không tìm thấy gì thì core tải bản Claude Code ghim theo lockfile **một lần** (khoảng 100 MB, kiểm hash sha512 của lockfile) vào `~/.orchestra/adapters`:
+
+- Health check (`agents.list`, màn Agent lúc mở, scheduler) **không bao giờ** bắt đầu tải. Agent báo `ready: false`, `Claude Code will be downloaded on first use (~100 MB)`, nhưng vẫn được chọn cho run.
+- Việc tải bắt đầu khi một run thật sự khởi chạy agent `claude` (run đó chờ tải xong nên bắt đầu trễ), hoặc khi bạn kiểm agent đó (nút Kiểm tra ở màn Agent, lệnh `Orchestra: Check Agents Health`).
+- Tải chạy nền. Màn Agent thấy `Downloading Claude Code… NN%` (tối đa mỗi 5 % một lần), rồi kết quả kiểm thật khi xong, hoặc lỗi. 60 giây không nhận được byte nào thì huỷ.
+
+Claude Code phải được đăng nhập. Nếu không có lệnh `claude`, đăng nhập bằng extension Claude Code cho VS Code, hoặc đặt `CLAUDE_CODE_EXECUTABLE` tới một bản Claude Code đã đăng nhập.
 
 ---
 
@@ -108,12 +139,15 @@ G2 chỉ do người dùng xác nhận. Lần chạy `--mock` chỉ chứng minh
 
 Quy trình phát hành do GitHub Actions và Release Please lo. Các workflow nằm ở `.github/workflows/`:
 
-- `ci.yml`: typecheck, lint, test trên 3 hệ điều hành, cộng một job đóng gói VSIX `win32-x64`.
+- `ci.yml`: typecheck, lint, test trên 3 hệ điều hành (Node 24), cộng một job đóng gói VSIX `win32-x64` (Node 25.9.0, vì cần `node --build-sea`).
 - `release-please.yml`: khi push lên `main`, Release Please mở hoặc cập nhật PR phát hành (cấu hình ở `release-please-config.json` và `.release-please-manifest.json`, một version chung cho cả repo). Khi PR được merge: tạo tag và GitHub Release, build 5 VSIX, upload VSIX, file core và `SHA256SUMS` lên Release, rồi publish lên Marketplace và Open VSX.
 - Commit phải theo Conventional Commits (`feat(P2.5): ...`) để Release Please đọc được.
+- Mọi action được ghim bằng commit SHA đầy đủ, tag version ghi ở comment cuối dòng. Job build 5 VSIX dùng Node 25.9.0.
+- Job publish checkout đúng tag, `pnpm install --frozen-lockfile`, rồi chạy bản đã khoá trong lockfile: `pnpm --filter orchestra-vscode exec vsce publish` và `pnpm exec ovsx publish` (cả hai `--skip-duplicate`, nên chạy lại không lỗi). Token chỉ nằm trong `env` của đúng bước dùng nó.
 - Thiếu secret nào thì bước publish tương ứng bị bỏ qua kèm cảnh báo, không làm hỏng cả release.
+- Version của core (`CORE_VERSION` trong `packages/core/src/index.ts`) và của extension (`CLIENT_VERSION` trong `packages/vscode/src/core-manager.ts`) có chú thích `x-release-please-version`, nên Release Please nâng chúng cùng `package.json`.
 
-Các workflow chưa từng chạy trên GitHub. Repo chưa có remote và chưa push gì.
+Repo đã push lên `kuon-bui/orchestra-ext`. Lần chạy CI đầu tiên (run 44232311048, HEAD `13374d5`) lộ hai lỗi, đã sửa ở P2.18: job đóng gói chạy Node 24 không có `--build-sea`, và một test đường dẫn chỉ đúng trên Windows. Release Please chưa chạy tới bước phát hành.
 
 ### 4.1. Việc cần làm trước lần publish đầu tiên
 
@@ -129,6 +163,9 @@ Các workflow chưa từng chạy trên GitHub. Repo chưa có remote và chưa 
    2. Vào trang **Settings**, **Access Tokens**, **Generate New Token**.
    3. Tạo namespace trùng với `publisher`: `npx ovsx create-namespace <publisher> -p <OVSX_PAT>`.
 4. **Thêm secret vào repo GitHub:** Settings, Secrets and variables, Actions, **New repository secret**, tạo `VSCE_PAT` và `OVSX_PAT`.
-5. **Merge PR phát hành** do Release Please mở. Merge là hành động duy nhất kích hoạt publish.
+5. **Cho phép Release Please mở PR:** Settings, Actions, General, bật **Allow GitHub Actions to create and approve pull requests**. Không bật thì Release Please không mở được PR phát hành.
+6. **Merge PR phát hành** do Release Please mở. Merge là hành động duy nhất kích hoạt publish.
+
+Các bước tạo PAT ở trên có thể đã đổi: kiểm lại tài liệu hiện hành của `vsce` (https://code.visualstudio.com/api/working-with-extensions/publishing-extension) và `ovsx` (https://github.com/eclipse/openvsx/wiki/Publishing-Extensions) trước khi làm.
 
 Không lưu token vào repo, file `.env` hay tài liệu.

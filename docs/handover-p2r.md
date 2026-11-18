@@ -1,6 +1,6 @@
 # Bàn giao: P2 tới cổng G2
 
-Viết ngày 2026-11-17, cập nhật sau P2.13. Đây là **điểm bắt đầu cho người làm P2**, thay cho `docs/handover-p2.md`. File cũ có nhiều câu đã sai, ví dụ "G1 đã hoàn tất" từ ngày 3/11. Chỉ dùng file cũ để tra lịch sử commit P2.1/P2.2.
+Viết ngày 2026-11-17, cập nhật ngày 2026-11-18 sau đợt sửa P2.18 (G2 đã đạt). Đây là **điểm bắt đầu cho người làm P2**, thay cho `docs/handover-p2.md`. File cũ có nhiều câu đã sai, ví dụ "G1 đã hoàn tất" từ ngày 3/11. Chỉ dùng file cũ để tra lịch sử commit P2.1/P2.2.
 
 Người làm tiếp có thể là một phiên Claude, Copilot hay người. Đọc §1–§3, rồi làm theo §4.
 
@@ -11,8 +11,21 @@ Spec: `docs/superpowers/specs/2026-11-17-p2-g2-design.md`. Plan: `docs/superpowe
 ## 1. Trạng thái
 
 - **G1 đạt** (người dùng xác nhận 2026-11-17). Bằng chứng ở `docs/handover-g1-d.md` §7. Agent dùng là Claude và 9router, không dùng Codex.
-- **G2 chưa đạt.** Chỉ người dùng được xác nhận G2. Không tự tuyên bố.
-- **Nhánh:** `main`, HEAD `cc753e0`. Repo chưa có remote, chưa push gì.
+- **G2 đạt.** Người dùng xác nhận ngày 2026-11-18, dựa trên ba lần chạy thật (Claude và 9router, chấm bằng `scripts/g2/evidence.mjs`):
+
+| IDE | Task | Repo hash | Thư mục kết quả |
+|---|---|---|---|
+| VS Code | `01M7P5AH1E190YHPFGPCBB0K3M` | `beca77e5fad74235` | `dist/g2-results/vscode-1794966363731` |
+| VS Code | `01M7P7229WF829ASWFZ63REC58` | `f50ac37e692d2859` | `dist/g2-results/vscode-1794968183924` |
+| Antigravity | `01M7P5T0704XRX45AVCWMDYKM7` | `00abac8c630e379d` | `dist/g2-results/antigravity-1794966863949` |
+
+- **Các lần chạy thật hỏng hoặc dở dang, và nguyên nhân:**
+  - Lần 1: SEA không chứa adapter ACP của Claude (`command_not_found: claude-agent-acp`). Sửa ở P2.15.
+  - Lần 4: task tự dừng vì vượt ngân sách $5 mà board không có cách tiếp tục. Sửa ở P2.17 (nút Pause/Resume, nhập ngân sách mới).
+  - Lần 5: hết hạn mức 5 giờ của Claude. Không phải lỗi sản phẩm.
+- **Đổi config theo yêu cầu người dùng:** `agents.9router.modelByKind.review = gcli/grok-4.6`. Trước đó có lúc là `ag/gemini-3.8-flash-high`, model này trả `model_unavailable`.
+- **Nhánh:** `main`. HEAD trước đợt sửa: `13374d5` (đã push lên `origin`). Đợt P2.18 gồm vài commit trên `main` (xem `git log`), **chưa push**: push là việc của controller sau khi người dùng duyệt.
+- **HEAD sau P2.18 chỉ mới chạy G2 `--mock`** (VS Code mặc định, VS Code `--scenario g2-ide-budget`, Antigravity mặc định; thư mục ở báo cáo `.superpowers/sdd/2026-11-17-p2-g2/final-fix-wave-report.md`). Nên chạy một lần thật ngắn (smoke) trước khi publish, vì P2.18 đổi cách kết nối, cách tải Claude Code và cách board xử lý sự kiện phát lại.
 - **Task P2 đã xong:**
 
 | Task | Nội dung | Commit |
@@ -24,20 +37,16 @@ Spec: `docs/superpowers/specs/2026-11-17-p2-g2-design.md`. Plan: `docs/superpowe
 | P2.9 | Nút retry/skip/reassign/stop trong web-ui, `data-testid` ổn định | `a7c6cfb` |
 | P2.10 | VSIX theo nền tảng, chứa core SEA | `aa8f940` |
 | P2.11 | Checklist G2 và script bằng chứng `scripts/g2/evidence.mjs` | `1af7ced` |
-| P2.12 | Driver Playwright G2 cho VS Code và Antigravity, có `--mock` | `753f4bf` |
+| P2.12 | Driver Playwright G2 cho VS Code và Antigravity, có `--mock`; đường Thử lại, giữ nguyên trạng thái khi hỏng | `753f4bf`, `e669d1c`, `5d180b9` |
 | P2.13 | CI, Release Please, build 5 VSIX, publish | `cc753e0` |
+| P2.14 | Hướng dẫn dùng VS Code, cài đặt phát hành, bàn giao | `5206214` |
+| P2.15 | Core đóng kèm chạy adapter ACP của Claude, không cần `node_modules`; tìm hoặc tải binary Claude Code | `91a253d` |
+| P2.16 | Thông báo native của IDE: duyệt ngay trên thông báo hoặc mở board | `ed6c157` |
+| P2.17 | Pause/Resume trên board, tăng ngân sách sau khi dừng vì ngân sách | `13374d5` |
+| P2.18 | Sửa sau review toàn nhánh (bảo mật setting, kết nối lại, phát lại sự kiện, thời điểm tải Claude Code, CI ghim SHA, Node 25.9 cho SEA, README, giấy phép MIT) | xem `git log` |
 
   P2.1–P2.4 là phần P2 cũ (web-ui, extension, tới `8831738`), xem §2.
-- **G2 `--mock` (agent giả, không tốn hạn mức) in `G2 PASS` trên cả hai IDE ngày 2026-11-17:**
-  - VS Code: `dist/g2-results/vscode-1794906236698`.
-  - Antigravity: `dist/g2-results/antigravity-1794906217484`.
-  - Chấm nghiêm: 8 mục bắt buộc, cộng song song hai implement và vòng review→sửa.
-- **P2.12 còn sửa ba lỗi sản phẩm** mà lần chạy mock lộ ra:
-  - web-ui import barrel `@orchestra/protocol`. Ajv trong barrel làm hỏng CSP của webview nên board trắng. Nay import `@orchestra/protocol/errors`.
-  - `CoreManager` không bao giờ đăng ký nhận sự kiện của core. Nay gọi `events.subscribe` sau `hello`.
-  - Store của web-ui đọc task id sai chỗ trong sự kiện state-change.
-- **G2 thật (Task 9: Claude và 9router, trên VS Code rồi Antigravity) chưa chạy.** Chờ người dùng cho phép, vì tốn hạn mức.
-- **Kiểm chứng (2026-11-17):** `pnpm typecheck && pnpm lint && pnpm test` thoát `0` trước commit docs (số liệu chi tiết ở báo cáo task). Integration test trên VS Code thật (`test:integration`) không nằm trong lệnh này.
+- **Kiểm chứng P2.18:** `pnpm typecheck && pnpm lint && pnpm test` trước mỗi commit; số liệu ở báo cáo đợt sửa. Integration test trên VS Code thật (`test:integration`) không nằm trong lệnh này.
 
 ## 2. P2 đã có gì
 
@@ -54,11 +63,14 @@ Commit P2 ban đầu (2026-11-02..04) kết thúc ở `8831738`. Plan cũ: `docs
 
 ## 3. Khoảng trống còn lại
 
-### 3.1. Trước khi chạy G2 thật
+### 3.1. Trước khi publish
 
-- Đường "Thử lại một lần" của driver chưa từng được chạy (run mock không có subtask hỏng).
-- Khi G2 thất bại, driver đóng IDE và kill core. Spec §5.5 yêu cầu dừng và giữ nguyên mọi thứ. Cần sửa hoặc chấp nhận rồi ghi lại.
-- Console của IDE ghi `Expected 'label' to be a non-empty string.` từ một contribution của extension. Lỗi này có từ trước, chưa tìm ra nguồn.
+- Chạy một lần G2 thật ngắn trên HEAD sau P2.18 (xem §1). Phải báo trước vì tốn hạn mức.
+- Đặt `publisher` thật trong `packages/vscode/package.json` (đang là `orchestra`, tên tạm).
+- Bật **Allow GitHub Actions to create and approve pull requests** (Settings, Actions, General) để Release Please mở được PR.
+- Thêm secret `VSCE_PAT` và `OVSX_PAT`. Chi tiết ở `docs/usage-vscode.md` §4.1.
+- CI sau P2.18 chưa chạy lại trên GitHub (chưa push). Kiểm cả 3 hệ điều hành xanh sau khi push.
+- `packages/vscode/package.json` có `"private": true` và category `Collaboration` (không có trong danh sách của Marketplace). Chưa đổi; nên kiểm lại trước lần publish đầu.
 
 ### 3.2. Để sang P4 (người dùng quyết 2026-11-17)
 
@@ -68,20 +80,20 @@ Commit P2 ban đầu (2026-11-02..04) kết thúc ở `8831738`. Plan cũ: `docs
 
 ### 3.3. Phát hành
 
-- Workflow chưa từng chạy trên GitHub. Push và publish đều cần người dùng cho phép.
-- Lần publish đầu cần người dùng: đặt `publisher` thật trong `packages/vscode/package.json` (đang là `orchestra`, tên tạm), thêm secret `VSCE_PAT` và `OVSX_PAT`, rồi merge PR do Release Please mở. Chi tiết ở `docs/usage-vscode.md` §4.1.
+- Push và publish đều cần người dùng cho phép.
+- Publish chỉ xảy ra khi người dùng merge PR do Release Please mở.
 - G2 thật chỉ kiểm được trên Windows. macOS và Linux chỉ có CI build và test mock.
 
 ## 4. Việc tiếp theo
 
-1. **Người dùng quyết** có chạy G2 thật không (Task 9). Mỗi lần chạy phải báo trước, vì tốn hạn mức. Cân nhắc xử lý §3.1 trước.
-2. Chạy G2 thật bằng Claude và 9router: `node scripts/g2/run-g2.mjs --ide vscode --vsix <file>`, rồi `--ide antigravity`. Chỉ bấm Thử lại tối đa 1 lần cho mỗi subtask hỏng, ghi vào bằng chứng. Không bấm Bỏ qua hay Giao agent khác.
-3. Báo bằng chứng (hash, task ID, thư mục kết quả) rồi chờ người dùng xác nhận G2. Sau đó mới sang P3.
-4. Push lên `kuon-bui/orchestra-ext` (repo public) và kiểm CI xanh trên 3 hệ điều hành: chỉ khi người dùng đồng ý.
+1. Controller trình đợt P2.18 cho người dùng duyệt, rồi mới push.
+2. Sau khi push: kiểm CI xanh trên 3 hệ điều hành và job `package-win`.
+3. Chạy smoke G2 thật trên HEAD mới (khi người dùng cho phép), rồi làm các việc ở §3.1 trước lần publish đầu.
+4. **Phase tiếp theo là P3. P3 cần người dùng:** người dùng quyết phạm vi và thứ tự trước khi bắt đầu.
 
 ## 5. Bài học từ G1 nên mang sang P2
 
-- **Task có thể kẹt.** `orchestra run --yes` không xử lý subtask `failed`, và task đứng ở `running` mãi. UI phải cho thấy trạng thái này rõ và có lối ra (§3.1).
+- **Task có thể kẹt.** `orchestra run --yes` không xử lý subtask `failed`, và task đứng ở `running` mãi. UI phải cho thấy trạng thái này rõ và có lối ra (đã có từ P2.9).
 - **Model của 9router:**
   - Các model `deepseek-web/*` kết thúc lượt mà không gọi công cụ nào, nên không dùng được làm agent.
   - `ag/gemini-3.8-flash-high` hay báo `model_unavailable`. Selector tự chuyển sang model khác.
@@ -113,7 +125,7 @@ pnpm typecheck && pnpm lint && pnpm test           # toàn bộ, gồm mock web-
 pnpm run build:web                                 # web-ui tĩnh
 pnpm run build:vscode                              # extension → packages/vscode/dist/
 pnpm --filter orchestra-vscode test:integration    # VS Code thật (cần GUI)
-pnpm run build:sea                                 # SEA cho nền tảng hiện tại → dist/sea/
+pnpm run build:sea                                 # SEA cho nền tảng hiện tại → dist/sea/ (cần Node 25.9)
 pnpm run package:vsix                              # VSIX cho nền tảng hiện tại → dist/vsix/
 node scripts/g2/run-g2.mjs --ide vscode --mock --dev   # G2 với agent giả (cần GUI)
 node packages/core/src/cli/main.ts agents          # sức khoẻ agent và danh sách model

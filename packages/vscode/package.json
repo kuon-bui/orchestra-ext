@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "publisher": "orchestra",
   "private": true,
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/kuon-bui/orchestra-ext.git"
