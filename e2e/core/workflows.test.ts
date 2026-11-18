@@ -85,6 +85,24 @@ describe('GitHub workflows', () => {
     expect(String(nodeOf(jobOf(ci.wf, 'check')))).toBe('24');
   });
 
+  it('ci runs only for pull requests, not for pushes to main', () => {
+    expect(Object.keys(ci.wf.on ?? {})).toEqual(['pull_request']);
+  });
+
+  it('release-please runs only when the pushed commit came from a merged PR into main', () => {
+    expect(Object.keys(release.wf.on ?? {})).toEqual(['push']);
+    const gate = jobOf(release.wf, 'from-pr');
+    expect(gate.permissions).toEqual({ contents: 'read', 'pull-requests': 'read' });
+    expect(gate.outputs?.merged_pr).toBe('${{ steps.check.outputs.merged_pr }}');
+    const run = gate.steps?.[0]?.run ?? '';
+    expect(run).toContain('commits/$SHA/pulls');
+    expect(run).toContain('.merged_at != null and .base.ref == "main"');
+    expect(gate.steps?.[0]?.env?.SHA).toBe('${{ github.sha }}');
+    const job = jobOf(release.wf, 'release-please');
+    expect(job.needs).toBe('from-pr');
+    expect(job.if).toBe("needs.from-pr.outputs.merged_pr == 'true'");
+  });
+
   it('release-please job uses the pinned action with the config and manifest and exposes outputs', () => {
     const job = jobOf(release.wf, 'release-please');
     const step = job.steps?.find((s) => s.uses?.startsWith('googleapis/release-please-action@'));

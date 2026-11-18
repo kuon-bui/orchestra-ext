@@ -1,8 +1,7 @@
 name: ci
 
+# Only pull requests are checked: a push to main (a merged PR or a direct commit) does not run CI again.
 on:
-  push:
-    branches: [main]
   pull_request:
 
 permissions:

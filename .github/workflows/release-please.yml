@@ -6,7 +6,35 @@ on:
 
 # Every action is pinned by full commit SHA (the version tag is in the trailing comment).
 jobs:
+  # Release Please runs only when the pushed commit came from a merged pull request into main; a commit pushed
+  # straight to main runs nothing (it is still picked up by the next release, since Release Please reads every
+  # commit since the last tag). GitHub links the merge, squash or rebase commit to its PR, so the head commit of
+  # the push is checked.
+  from-pr:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      merged_pr: ${{ steps.check.outputs.merged_pr }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          prs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null and .base.ref == "main") | .number] | join(",")')
+          if [ -n "$prs" ]; then
+            echo "Commit $SHA came from merged PR #$prs"
+            echo "merged_pr=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Commit $SHA was pushed to main without a merged PR; skipping Release Please"
+            echo "merged_pr=false" >> "$GITHUB_OUTPUT"
+          fi
+
   release-please:
+    needs: from-pr
+    if: needs.from-pr.outputs.merged_pr == 'true'
     runs-on: ubuntu-latest
     # One release-please run at a time; a newer push waits instead of cancelling a release in progress.
     concurrency:
