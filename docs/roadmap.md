@@ -156,20 +156,23 @@ Thứ tự dưới đây là thứ tự làm. Mỗi việc kèm unit test; P1.13
 - Test bằng `@vscode/test-electron`.
 - **G2:** task trọn vòng từ VS Code và từ Antigravity IDE, duyệt quyền và diff trong IDE.
 
-### P3 · IntelliJ + agy · ~3–4 tuần
-- **intellij/:** `ToolWindowFactory` + `JBCefBrowser` nạp web-ui qua scheme handler riêng; cầu nối `JBCefJSQuery`; khởi chạy core bằng `GeneralCommandLine`; `DiffManager`/`OpenFileDescriptor`/`NotificationGroupManager`; tải binary core ở lần chạy đầu và kiểm SHA-256; coroutine ngoài EDT; action New Task (from Selection).
-- **HeadlessAdapter:** parser `stream-json` tách module riêng, snapshot test từ output agy thật; timeout idle/hard; dự phòng bằng `node-pty`; agy chỉ làm reviewer `read_only`.
-- **Copilot trên JetBrains:** `.github/mcp.json` qua action "Kết nối với trợ lý chat".
-- **G3:** VS Code và IntelliJ mở cùng repo thấy cùng một bảng task; agy review thành công một subtask.
+### P3 · IntelliJ + agy · xong 2026-11-19 (G3 đã xác nhận)
+Kế hoạch chi tiết: `docs/superpowers/plans/2026-11-18-p3-g3.md`, thiết kế: `docs/superpowers/specs/2026-11-18-p3-g3-design.md`, bàn giao: `docs/handover-p3.md`.
+- **agy qua ACP** (thay cho HeadlessAdapter): agent `agy` dựng sẵn chạy `agy acp`, mode `plan` cho run chỉ đọc và `default` cho run sửa code, không bao giờ `auto`.
+- **intellij/:** tool window `JBCefBrowser` nạp web-ui từ host giả `http://orchestra.localhost/`; cầu nối `JBCefJSQuery`; dùng chung core với VS Code qua `core.lock`; `DiffManager`, thông báo, status bar, action (New Task, from Selection, Check Agents, kết nối trợ lý chat); tải core ở lần chạy đầu và kiểm theo bảng SHA-256 nhúng trong plugin; CI chạy test Kotlin, build và Plugin Verifier; release đính kèm zip vào GitHub Release.
+- **Core:** ghi lại client nào duyệt kế hoạch; ghi file trợ lý chat và shim chuyển vào core (`chatHosts.*`), VS Code và IntelliJ dùng chung; review chỉ đọc không có kết quả thì nhắc reviewer một lần trong cùng session.
+- **Copilot trên JetBrains:** `.mcp.json` ở gốc repo qua "Connect Chat Assistants".
+- **G3 (định nghĩa mới):** task tạo trong IntelliJ, kế hoạch duyệt trong VS Code, board VS Code cập nhật trực tiếp, mọi quyền trả lời trong IntelliJ, agy implement một subtask và review subtask kia (đối tác: 9router), verify xanh, `keep_branch` và diff trong IntelliJ. Driver: `scripts/g3/run-g3.mjs`.
 
 ### P4 · Bản 1.0 · ~3–4 tuần
+- Chuyển từ P3: `HeadlessAdapter` (và `agy -p`) cùng FR-13; JetBrains Marketplace (ký plugin); UI chọn model; kết nối trợ lý chat ở phạm vi người dùng và tự phát hiện trợ lý đã cài; nhận ra khi agy trả về thông báo dịch vụ (ví dụ tài khoản bị khoá) thay vì kết quả, và báo trong health check.
 - FR-10 hoàn thiện pause/resume/khôi phục; FR-11 UI ngân sách và chi phí; FR-12 lịch sử và xuất Markdown; FR-13 thêm agent tùy chỉnh bằng cấu hình; bảng thống kê theo agent; dọn dữ liệu theo `retentionDays`; lệnh "Xuất gói chẩn đoán"; log JSON xoay vòng.
 - Ký số/notarize macOS; pipeline phát hành chung một số semver lên GitHub Releases (kèm checksum), VS Code Marketplace, Open VSX, JetBrains Marketplace.
 - Kiểm tra khói hằng đêm với agent thật, có trần chi phí; rà soát điều khoản sử dụng của từng CLI.
 - FR-14 ("hỏi cả nhóm", P2) để sau 1.0, trừ khi còn dư thời gian.
 - **G4:** CI xanh trên 3 hệ điều hành, kiểm tra khói ổn định trong một tuần.
 
-**Tổng ước lượng cho 1 người + Claude Code:** khoảng 16–22 tuần. Sai số lớn nhất nằm ở P1 (độ ổn định của agent thật) và P3 (agy headless).
+**Tổng ước lượng cho 1 người + Claude Code:** khoảng 16–22 tuần. Sai số lớn nhất nằm ở P1 (độ ổn định của agent thật) và P3 (agy và IntelliJ).
 
 ---
 

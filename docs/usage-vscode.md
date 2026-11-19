@@ -113,6 +113,28 @@ Không tìm thấy gì thì core tải bản Claude Code ghim theo lockfile **m�
 
 Claude Code phải được đăng nhập. Nếu không có lệnh `claude`, đăng nhập bằng extension Claude Code cho VS Code, hoặc đặt `CLAUDE_CODE_EXECUTABLE` tới một bản Claude Code đã đăng nhập.
 
+### 2.4. Kết nối trợ lý chat
+
+Lệnh **Orchestra: Connect with Chat Assistants** (`orchestra.connectChatHosts`) cho trợ lý chat dùng Orchestra trong repo này qua MCP server `orchestra`. Từ P3, việc ghi file do core làm (RPC `chatHosts.preview`/`chatHosts.apply`), nên plugin IntelliJ ghi ra đúng cùng nội dung (§4 của `usage-intellij.md`).
+
+1. Chọn trợ lý trong danh sách: Claude Code, Codex và GitHub Copilot trong VS Code được chọn sẵn; GitHub Copilot trong JetBrains IDEs thì tự chọn nếu nhóm bạn có người dùng IntelliJ.
+2. Extension mở một diff cho mỗi file sẽ đổi (file chưa có thì so với trang trống).
+3. Hộp xác nhận liệt kê các file. Bạn xác nhận thì core mới ghi.
+
+| Trợ lý | File (phạm vi project) |
+|---|---|
+| Claude Code | `.mcp.json` (mục `orchestra` trong `mcpServers`), `CLAUDE.md` |
+| Codex | `AGENTS.md` (chỉ đoạn hướng dẫn) |
+| GitHub Copilot trong VS Code | `.github/copilot-instructions.md`; MCP server do extension tự đăng ký |
+| GitHub Copilot trong JetBrains | `.mcp.json`, `.github/copilot-instructions.md` |
+
+- Mục MCP luôn là lệnh trần `{"command": "orchestra", "args": ["mcp"]}`, để commit được cho cả nhóm. Đoạn hướng dẫn nằm giữa `<!-- orchestra:begin -->` và `<!-- orchestra:end -->`. Phần còn lại của file giữ nguyên.
+- Nếu một file bị sửa giữa lúc xem diff và lúc xác nhận, hoặc `.mcp.json` hỏng, core từ chối và không ghi file nào.
+- Core cài shim `orchestra` (bản sao của file core, kèm `orchestra.version`) vào `%LOCALAPPDATA%\Orchestra\bin` trên Windows, `~/.orchestra/bin` nơi khác. Thư mục này chưa có trong `PATH` thì hộp xác nhận nhắc bạn thêm vào.
+- **Orchestra: Disconnect Chat Assistants** (`orchestra.disconnectChatHosts`) xoá đúng đoạn `orchestra:begin/end` và mục `orchestra` trong `.mcp.json`, cũng qua bước xem diff.
+- Copilot trong VS Code dùng MCP server mà extension đăng ký. Server đó chạy thẳng file core (cùng file `orchestra.corePath` hay core đóng kèm, cùng `orchestra.coreEnv`), không qua shim.
+- Nếu repo đang dùng một core cũ hơn extension (ví dụ IDE khác đã khởi chạy core bản cũ), lệnh báo `Orchestra core vX is older than this extension…` thay vì lỗi `-32601`. Đóng các IDE khác trên repo đó, hoặc chờ core cũ tự tắt, rồi mở lại board để khởi chạy core mới.
+
 ---
 
 ## 3. Chạy G2 tự động
