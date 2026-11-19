@@ -9,6 +9,7 @@ fun statusText(state: CoreState, runningAgents: Int): String = when (state) {
         1 -> "Orchestra: 1 agent"
         else -> "Orchestra: $runningAgents agents"
     }
+    CoreState.Idle -> "Orchestra"
     CoreState.Starting -> "Orchestra: Starting..."
     is CoreState.Reconnecting -> "Orchestra: Reconnecting..."
     is CoreState.Crashing -> "Orchestra: core keeps crashing"

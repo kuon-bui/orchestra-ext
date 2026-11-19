@@ -117,6 +117,7 @@ Core có sẵn agent `agy`, chạy `agy acp` qua ACP. Không cần khai báo tro
 - agy không có trong `roles.implementers`/`roles.reviewers` mặc định. Thêm nó vào `roles` của config, hoặc ghi `preferredAgent: "agy"` cho subtask trong mô tả task.
 - **Chi phí:** agy không báo token hay chi phí USD về core. Ngân sách task (`taskBudgetUsd`…) vì vậy không tính phần agy tiêu, và thống kê chi phí của agy luôn trống.
 - Khi agy review mà một lệnh bị policy chỉ đọc từ chối, agy hay kết thúc lượt mà không ghi verdict. Core khi đó nhắc agy một lần trong cùng session, để nó ghi review từ những gì đã đọc.
+- Health check của agy (màn Agent, `orchestra agents check`) chạy `agy acp` và mở một session thật, nên có thể để lại một cuộc hội thoại trong tài khoản Antigravity của bạn.
 - Nếu tài khoản Antigravity bị hạn chế, mọi lượt của agy kết thúc ngay với thông báo của dịch vụ và không có kết quả. Board thấy subtask `failed` (`invalid_report`); health check của agy vẫn báo sẵn sàng.
 
 ## 6. Chạy G3 tự động

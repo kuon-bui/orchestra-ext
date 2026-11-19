@@ -116,6 +116,7 @@ val sandboxJvmArgs = listOf(
     "-Dide.experimental.ui.onboarding=false",
     "-Dide.newUsersOnboarding=false",
     "-Dorchestra.openBoardOnStartup=true",
+    "-Dorchestra.devtools=true",
 )
 
 tasks.runIde {

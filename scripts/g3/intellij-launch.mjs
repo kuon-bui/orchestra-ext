@@ -85,7 +85,8 @@ export async function launchIntelliJ(o) {
   const paths = sandboxPaths(o.sandboxDir);
   mkdirSync(paths.options, { recursive: true });
   writeFileSync(path.join(paths.options, 'orchestra.xml'), orchestraSettingsXml(o));
-  writeFileSync(path.join(paths.options, 'advancedSettings.xml'), advancedSettingsXml());  const gradleLog = path.join(o.sandboxDir, 'gradle.log');
+  writeFileSync(path.join(paths.options, 'advancedSettings.xml'), advancedSettingsXml());
+  const gradleLog = path.join(o.sandboxDir, 'gradle.log');
   const out = openSync(gradleLog, 'a');
   const args = [
     G3_RUN_TASK,

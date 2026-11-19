@@ -20,6 +20,14 @@ const val BOARD_HOST = "orchestra.localhost"
 /** `?host=intellij` makes the web-ui pick the IntelliJ bridge before `cefQuery` exists (decisions P3.5). */
 const val BOARD_URL = "http://$BOARD_HOST/index.html?host=intellij"
 
+/** Whether [url] is a page of the bundled board: only those get `cefQuery` and core frames. */
+fun isBoardUrl(url: String?): Boolean = try {
+    val uri = URI(url ?: return false)
+    uri.scheme == "http" && uri.host == BOARD_HOST
+} catch (_: Exception) {
+    false
+}
+
 /** Same rules as the VS Code webview: no eval, only the bundle's own scripts and styles, no network. */
 const val BOARD_CSP =
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
@@ -66,6 +74,15 @@ private fun classpathResource(path: String): ByteArray? =
 
 /** Answers every request of the board browser to [BOARD_HOST] from the plugin's resources (404 otherwise). */
 class BoardRequestHandler : CefRequestHandlerAdapter() {
+    /** The board browser stays on the board: any navigation elsewhere is cancelled. */
+    override fun onBeforeBrowse(
+        browser: CefBrowser?,
+        frame: CefFrame?,
+        request: CefRequest?,
+        userGesture: Boolean,
+        isRedirect: Boolean,
+    ): Boolean = request?.url.let { it != "about:blank" && !isBoardUrl(it) }
+
     override fun getResourceRequestHandler(
         browser: CefBrowser?,
         frame: CefFrame?,

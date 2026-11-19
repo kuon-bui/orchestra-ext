@@ -10,6 +10,7 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.LocalFileSystem
 import io.github.kuonbui.orchestra.ui.isDarkTheme
 import kotlinx.serialization.json.JsonElement
@@ -60,7 +61,7 @@ class IdeHandlers(
                 else -> NotificationType.INFORMATION
             }
             NotificationGroupManager.getInstance().getNotificationGroup(NOTIFICATION_GROUP)
-                .createNotification(params.string("message").orEmpty(), type)
+                .createNotification(StringUtil.escapeXmlEntities(params.string("message").orEmpty()), type)
                 .notify(project)
             JsonNull
         }
@@ -72,7 +73,8 @@ class IdeHandlers(
     private fun openFile(path: String, line: Int?) {
         val base = project.basePath?.let(Path::of)
         val file = Path.of(path).let { if (it.isAbsolute || base == null) it else base.resolve(it) }
-        onEdt {
+        // Not ModalityState.any(): the VFS refresh and navigation change the model, so they wait for a write-safe context.
+        onEdt(ModalityState.nonModal()) {
             val vf = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file) ?: error("no such file: $path")
             OpenFileDescriptor(project, vf, ((line ?: 1) - 1).coerceAtLeast(0), 0).navigate(true)
         }
@@ -88,11 +90,11 @@ class IdeHandlers(
         }
     }
 
-    private fun <T> onEdt(block: () -> T): T {
+    private fun <T> onEdt(modality: ModalityState = ModalityState.any(), block: () -> T): T {
         val app = ApplicationManager.getApplication()
         if (app.isDispatchThread) return block()
         var result: Result<T>? = null
-        app.invokeAndWait({ result = runCatching(block) }, ModalityState.any())
+        app.invokeAndWait({ result = runCatching(block) }, modality)
         return result!!.getOrThrow()
     }
 }

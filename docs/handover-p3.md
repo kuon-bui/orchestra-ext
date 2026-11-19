@@ -17,7 +17,7 @@ Tài liệu này nối tiếp `docs/handover-p2r.md`. Nó ghi trạng thái sau 
 - **Kiểm chứng lần cuối:**
   - `pnpm run typecheck`, `pnpm run lint` sạch.
   - `pnpm test`: 1824 pass, 3 skip.
-  - `cd intellij && ./gradlew test`: 104 test.
+  - `cd intellij && ./gradlew test`: 110 test.
   - G3 `--mock` PASS, hồi quy G2 `--mock --dev` PASS.
 - **Chưa push.** Các job CI mới (`intellij` trong `ci.yml` và `release-please.yml`) chưa chạy lần nào. Lần chạy đầu sẽ là khi mở PR.
 
@@ -37,7 +37,7 @@ Tài liệu này nối tiếp `docs/handover-p2r.md`. Nó ghi trạng thái sau 
 | P3.10 | `f2e7ac8` | Tải core với bảng checksum nhúng, job CI và release |
 | P3.11 | `b2742dc` | Task G3, bảng chấm, `scripts/g3/evidence.mjs` |
 | P3.12 | `1b4297d`, `3b2176e`, `54b1486`, `a34bf9b` | Diff file mới thêm trong IntelliJ; driver G3; nhắc reviewer trong cùng session; đối tác 9router |
-| P3.13 | (commit tài liệu này) | Tài liệu, review toàn nhánh |
+| P3.13 | `6c4d300`, (commit sửa sau review) | Tài liệu; sửa theo review toàn nhánh |
 
 ---
 
@@ -106,6 +106,7 @@ node scripts/g3/run-g3.mjs --mock                      # G3 PASS
   - README tự mở là một Advanced Setting, nên phải ghi vào `advancedSettings.xml`. Trang Markdown preview của nó làm Playwright không thấy board.
 - **Playwright với JCEF:** chỉ nên có một trang JCEF, là board. `connectBoard` chờ tối đa 2 phút, rồi báo các trang CDP đang thấy.
 - **Đường dẫn sandbox** trong dòng lệnh JVM viết bằng `/`. Tìm pid IDE theo `-Didea.config.path=`.
+- **Kết nối của plugin** (sửa sau review toàn nhánh, decisions P3.13): mọi lời gọi `CoreSupervisor.connection()` đồng thời dùng chung một lần thử. Board chỉ dùng `currentOrPending()`, không bao giờ tự mở lần thử mới. Tải core bị huỷ thì dừng ở `Failed` cho tới khi người dùng bấm Retry hoặc mở board.
 - **Plugin Verifier** ở máy dev: "Compatible" với IntelliJ IDEA 2026.1.5. Bản `recommended()` (2026.3) chưa tải được ở máy dev; CI sẽ là lần chạy đầu.
 
 ---
@@ -119,4 +120,5 @@ node scripts/g3/run-g3.mjs --mock                      # G3 PASS
 - UI chọn model.
 - Kết nối trợ lý chat ở phạm vi người dùng, và tự phát hiện trợ lý đã cài.
 - Nhận ra thông báo dịch vụ của agy (ví dụ tài khoản bị khoá) và báo trong health check.
+- Xem lại mode `plan` cho run chỉ đọc của agy, và health check của agy (mỗi lần kiểm mở một session thật).
 - Kiểm tay trên DataGrip 2026.2 (spec P3 §5.7, chỉ ghi lại): cài zip, mở board, tạo task, mở diff. Việc này chưa làm.

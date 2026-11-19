@@ -1,5 +1,7 @@
 package io.github.kuonbui.orchestra.core
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -18,6 +20,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.nio.file.Path
 
 sealed interface CoreState {
+    /** Nothing has asked for the core yet (a project that does not use Orchestra). */
+    data object Idle : CoreState
+
     data object Starting : CoreState
 
     data class Connected(val coreVersion: String) : CoreState
@@ -30,8 +35,11 @@ sealed interface CoreState {
     data class Failed(val message: String) : CoreState
 }
 
-/** The core could not be reached or started. */
-class CoreUnavailableException(message: String) : Exception(message)
+/**
+ * The core could not be reached or started. [retryable] false (the user cancelled the download) stops the reconnect
+ * loop until the user's Retry or Open Board.
+ */
+class CoreUnavailableException(message: String, val retryable: Boolean = true) : Exception(message)
 
 /**
  * Connects to the repo's core, starting it when no live core answers, and keeps the connection up: the IntelliJ
@@ -56,7 +64,7 @@ class CoreSupervisor(
     private val pollMs: Long = 100,
     private val spawn: (command: List<String>, env: Map<String, String>, repo: Path) -> Unit = ::spawnDetached,
 ) {
-    private val stateFlow = MutableStateFlow<CoreState>(CoreState.Starting)
+    private val stateFlow = MutableStateFlow<CoreState>(CoreState.Idle)
     val state: StateFlow<CoreState> = stateFlow.asStateFlow()
 
     private val notificationsFlow = MutableSharedFlow<JsonObject>(extraBufferCapacity = 1024)
@@ -72,8 +80,17 @@ class CoreSupervisor(
 
     @Volatile
     private var disposed = false
+    /** The connection attempt in flight, shared by every caller of [connection] (set under [mutex]). */
+    @Volatile
+    private var inFlight: CompletableDeferred<CoreConnection>? = null
+
+    @Volatile
     private var reconnectJob: Job? = null
+
+    @Volatile
     private var lastError: String = ""
+
+    @Volatile
     private var failedInARow = 0
 
     /** Set while connected to a core older than this client (shown once per connection by the caller). */
@@ -81,20 +98,51 @@ class CoreSupervisor(
     var olderCoreNotice: String? = null
         private set
 
-    /** The live connection, connecting (or starting the core) first when needed. */
+    /**
+     * The live connection, connecting (or starting the core) first when needed. Concurrent callers share one attempt
+     * (as VS Code's `ensureConnected` does), so a failing download or spawn runs once, not once per caller.
+     */
     suspend fun connection(): CoreConnection {
         current?.takeIf { it.isOpen }?.let { return it }
         (stateFlow.value as? CoreState.Crashing)?.let { throw CoreUnavailableException(it.lastError) }
-        return mutex.withLock {
-            current?.takeIf { it.isOpen }?.let { return@withLock it }
+        val (attempt, owner) = mutex.withLock {
+            current?.takeIf { it.isOpen }?.let { return it }
             if (disposed) throw CoreUnavailableException("disposed")
-            try {
-                connectOrSpawn().also { onConnected(it) }
-            } catch (e: Exception) {
-                lastError = e.message ?: e.toString()
-                if (reconnectJob?.isActive != true) stateFlow.value = CoreState.Failed(lastError)
-                throw e
-            }
+            inFlight?.let { it to false } ?: (CompletableDeferred<CoreConnection>().also { inFlight = it } to true)
+        }
+        if (owner) runAttempt(attempt)
+        return attempt.await()
+    }
+
+    /** The live connection, or the outcome of an attempt already in flight; never starts one. */
+    suspend fun currentOrPending(): CoreConnection? {
+        current?.takeIf { it.isOpen }?.let { return it }
+        val attempt = inFlight ?: return null
+        return try {
+            attempt.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun runAttempt(attempt: CompletableDeferred<CoreConnection>) {
+        stateFlow.compareAndSet(CoreState.Idle, CoreState.Starting)
+        if (stateFlow.value is CoreState.Failed) stateFlow.value = CoreState.Starting
+        try {
+            val connection = connectOrSpawn()
+            onConnected(connection)
+            attempt.complete(connection)
+        } catch (e: CancellationException) {
+            attempt.completeExceptionally(CoreUnavailableException("The connection attempt was cancelled"))
+            throw e
+        } catch (e: Exception) {
+            lastError = e.message ?: e.toString()
+            if (reconnectJob?.isActive != true) stateFlow.value = CoreState.Failed(lastError)
+            attempt.completeExceptionally(e)
+        } finally {
+            inFlight = null
         }
     }
 
@@ -128,11 +176,13 @@ class CoreSupervisor(
         policy.onConnected()
         olderCoreNotice = olderCoreNotice(connection.coreVersion, clientVersion)
         stateFlow.value = CoreState.Connected(connection.coreVersion)
-        scope.launch {
+        val forward = scope.launch {
             connection.notifications.collect { frame -> if (current === connection) notificationsFlow.emit(frame) }
         }
         scope.launch {
             connection.closed.first()
+            // A SharedFlow never completes: stop forwarding this connection's frames once it is closed.
+            forward.cancel()
             if (!disposed && current === connection) {
                 current = null
                 lastError = "the Orchestra core closed the connection"
@@ -158,6 +208,11 @@ class CoreSupervisor(
                     if (disposed || current?.isOpen == true) return@launch
                     try {
                         connection()
+                    } catch (e: CoreUnavailableException) {
+                        // A cancelled download stays stopped until the user's Retry or Open Board.
+                        if (e.retryable) scheduleReconnect() else stateFlow.value = CoreState.Failed(e.message ?: "")
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         scheduleReconnect()
                     }

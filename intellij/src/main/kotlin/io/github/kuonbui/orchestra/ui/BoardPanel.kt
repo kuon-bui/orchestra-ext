@@ -39,7 +39,10 @@ class BoardPanel(private val project: Project, parent: Disposable) : Disposable 
     private val core = CoreService.getInstance(project)
     private val host = BoardHost.getInstance(project)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val browser = JBCefBrowser.createBuilder().setEnableOpenDevToolsMenuItem(true).build()
+    // DevTools only on request (`-Dorchestra.devtools=true`, set for sandbox runs).
+    private val browser = JBCefBrowser.createBuilder()
+        .setEnableOpenDevToolsMenuItem(java.lang.Boolean.getBoolean("orchestra.devtools"))
+        .build()
     private val query = JBCefJSQuery.create(browser as JBCefBrowserBase)
 
     @Volatile
@@ -86,7 +89,7 @@ class BoardPanel(private val project: Project, parent: Disposable) : Disposable 
                 }
 
                 override fun onLoadEnd(cefBrowser: CefBrowser, frame: CefFrame, httpStatusCode: Int) {
-                    if (frame.isMain) onPageLoaded()
+                    if (frame.isMain && isBoardUrl(frame.url)) onPageLoaded()
                 }
             },
             browser.cefBrowser,
@@ -100,7 +103,7 @@ class BoardPanel(private val project: Project, parent: Disposable) : Disposable 
         scope.launch { core.state.collect(::onCoreState) }
         scope.launch { core.notifications.collect { bridge.pushFrame(it) } }
         // Start (or join) the core right away; the state collector tells the board.
-        scope.launch { core.connectionOrNull() }
+        core.start()
         browser.loadURL(BOARD_URL)
     }
 
@@ -146,7 +149,10 @@ class BoardPanel(private val project: Project, parent: Disposable) : Disposable 
     }
 
     private fun execute(js: String) {
-        browser.cefBrowser.executeJavaScript(js, browser.cefBrowser.url ?: BOARD_URL, 0)
+        val url = browser.cefBrowser.url
+        // Never run host code (cefQuery, core frames) in a page that is not the board.
+        if (url != null && !isBoardUrl(url)) return
+        browser.cefBrowser.executeJavaScript(js, url ?: BOARD_URL, 0)
     }
 
     override fun dispose() {

@@ -14,6 +14,18 @@ class BoardResourcesTest {
     private val load: (String) -> ByteArray? = { files[it] }
 
     @Test
+    fun `only the board host counts as the board page`() {
+        assertTrue(isBoardUrl("http://orchestra.localhost/index.html?host=intellij"))
+        assertTrue(isBoardUrl("http://orchestra.localhost/"))
+        assertTrue(!isBoardUrl("https://orchestra.localhost/"))
+        assertTrue(!isBoardUrl("http://orchestra.localhost.evil.example/"))
+        assertTrue(!isBoardUrl("https://example.com/?u=http://orchestra.localhost/"))
+        assertTrue(!isBoardUrl("devtools://devtools/bundled/inspector.html"))
+        assertTrue(!isBoardUrl("not a url"))
+        assertTrue(!isBoardUrl(null))
+    }
+
+    @Test
     fun `serves the board page with the CSP header`() {
         val r = boardResource("http://orchestra.localhost/index.html?host=intellij", load)!!
         assertEquals("text/html", r.mimeType)

@@ -52,12 +52,11 @@ class CoreService(private val project: Project, private val scope: CoroutineScop
     /** Core notification frames (`{"method":"event","params":<CoreEvent>}`), across reconnects. */
     val notifications: SharedFlow<JsonObject> get() = supervisor.notifications
 
-    /** The connection if one is up, without connecting. */
-    suspend fun connectionOrNull(): CoreConnection? = try {
-        connection()
-    } catch (_: Exception) {
-        null
-    }
+    /**
+     * The connection if one is up (or the outcome of an attempt in flight), without connecting: board frames use
+     * this, so a failing core is not retried once per frame. [start], the actions and Retry connect.
+     */
+    suspend fun connectionOrNull(): CoreConnection? = withContext(Dispatchers.IO) { supervisor.currentOrPending() }
 
     /** One RPC over this plugin's connection (so the core records the action as coming from the IDE). */
     suspend fun call(method: String, params: JsonObject = JsonObject(emptyMap())): JsonElement = connection().call(method, params)
@@ -75,7 +74,13 @@ class CoreService(private val project: Project, private val scope: CoroutineScop
 
     /** Connects (starting the core if needed) in the background; the state flow reports the outcome. */
     fun start() {
-        launch { connectionOrNull() }
+        launch {
+            try {
+                connection()
+            } catch (_: Exception) {
+                // the state flow says why
+            }
+        }
     }
 
     /** Runs [block] off the EDT for as long as the project is open. */

@@ -54,6 +54,7 @@ export type StartRunInput = {
   /**
    * Called with the final text when the turn ends normally (`end_turn`). A returned prompt is sent once more in the
    * same session, so the agent keeps what it has read; the run's outcome is that second turn. At most one follow-up.
+   * The hard timeout applies per prompt, so a run with a follow-up can take up to twice `hardTimeoutMs`.
    */
   followUp?: (finalText: string) => string | undefined;
 };

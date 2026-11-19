@@ -86,10 +86,14 @@ class CoreConnection private constructor(private val socket: WebSocketHolder) : 
     }
 
     suspend fun call(method: String, params: JsonObject = JsonObject(emptyMap())): JsonElement {
-        if (!isOpen) throw CoreRpcException(-32603, "core not connected")
         val id = "p${nextId.getAndIncrement()}"
         val answer = CompletableDeferred<JsonObject>()
+        // Registered before the open check, so a close in between still answers it (with the close's error).
         pending[id] = { answer.complete(it) }
+        if (!isOpen) {
+            pending.remove(id)
+            throw CoreRpcException(-32603, "core not connected")
+        }
         val frame = buildJsonObject {
             put("jsonrpc", "2.0")
             put("id", id)
