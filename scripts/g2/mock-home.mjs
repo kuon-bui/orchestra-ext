@@ -99,3 +99,32 @@ export function writeMockHome(dir, options = {}) {
   writeFileSync(path.join(dir, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
   return { home: dir };
 }
+
+/**
+ * Scenario folder of `run-g3.mjs --mock` (e2e/fixtures/scenarios/g3-ide, shared by both mock agents): the planner
+ * (claude) puts S1 on agy and S2 on claude; agy asks for `npm test` while implementing S1, which IntelliJ answers;
+ * claude reviews S1 and agy reviews S2, both approve. Every file offers the session modes `default` and `plan`,
+ * because the mock `agy` keeps the built-in agy's `sessionModes` and the core switches to one of them.
+ */
+export const G3_MOCK_SCENARIO_DIR = path.join(SCENARIOS_ROOT, 'g3-ide');
+
+/**
+ * Writes a throwaway ORCHESTRA_HOME for `run-g3.mjs --mock`: its config.json declares exactly the two G3 agents,
+ * `claude` and `agy`, as the mock agent. `agy` replaces the built-in Antigravity CLI command, so a mock run never
+ * launches the real one. Roles, verify and the narrowed allowlist come from the sample repo config (g3-task.ts).
+ *
+ * @param {string} dir
+ * @returns {{ home: string }}
+ */
+export function writeG3MockHome(dir) {
+  mkdirSync(dir, { recursive: true });
+  const config = {
+    version: 1,
+    agents: {
+      claude: mockAgent(G3_MOCK_SCENARIO_DIR, ['planner', 'implementer', 'reviewer']),
+      agy: mockAgent(G3_MOCK_SCENARIO_DIR, ['implementer', 'reviewer']),
+    },
+  };
+  writeFileSync(path.join(dir, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+  return { home: dir };
+}

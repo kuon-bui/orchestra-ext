@@ -105,18 +105,45 @@ tasks.test {
     }
 }
 
+// Sandbox runs (manual checks, the G3 driver): trust projects, skip first-run consent dialogs, open the board.
+val sandboxJvmArgs = listOf(
+    "-Didea.trust.all.projects=true",
+    "-Djb.consents.confirmation.enabled=false",
+    "-Djb.privacy.policy.text=<!--999.999-->",
+    "-Dide.show.tips.on.startup.default.value=false",
+    // First-run tours open modal dialogs ("Meet the Islands Theme" for the UI 2026.1 switches to, the new users'
+    // tour): while one is open the plugin's diff, scheduled for a non-modal state, waits behind it.
+    "-Dide.experimental.ui.onboarding=false",
+    "-Dide.newUsersOnboarding=false",
+    "-Dorchestra.openBoardOnStartup=true",
+)
+
 tasks.runIde {
-    // Sandbox runs (manual checks, the G3 driver): trust projects and skip first-run consent dialogs.
-    jvmArgs(
-        "-Didea.trust.all.projects=true",
-        "-Djb.consents.confirmation.enabled=false",
-        "-Djb.privacy.policy.text=<!--999.999-->",
-        "-Dide.show.tips.on.startup.default.value=false",
-        "-Dorchestra.openBoardOnStartup=true",
-    )
+    jvmArgs(sandboxJvmArgs)
     // `-PjcefDebugPort=9222` exposes the board's JCEF page over the Chrome DevTools Protocol.
     val debugPort = providers.gradleProperty("jcefDebugPort")
     jvmArgumentProviders.add(CommandLineArgumentProvider {
         debugPort.orNull?.let { listOf("-Dide.browser.jcef.debug.port=$it") } ?: emptyList()
     })
+}
+
+// The G3 driver (scripts/g3/intellij-launch.mjs): `runIdeForG3 -Pg3Sandbox=<dir> -Pg3Repo=<repo> -Pg3JcefPort=<port>`
+// runs the same IDE with the plugin in a sandbox of its own (fresh config and idea.log for each run), opens the repo
+// and exposes the board over CDP.
+val g3Sandbox = providers.gradleProperty("g3Sandbox")
+val g3Repo = providers.gradleProperty("g3Repo")
+val g3JcefPort = providers.gradleProperty("g3JcefPort")
+intellijPlatformTesting {
+    runIde {
+        register("runIdeForG3") {
+            g3Sandbox.orNull?.let { sandboxDirectory = file(it) }
+            task {
+                jvmArgs(sandboxJvmArgs)
+                jvmArgumentProviders.add(CommandLineArgumentProvider {
+                    g3JcefPort.orNull?.let { listOf("-Dide.browser.jcef.debug.port=$it") } ?: emptyList()
+                })
+                argumentProviders.add(CommandLineArgumentProvider { listOfNotNull(g3Repo.orNull) })
+            }
+        }
+    }
 }
