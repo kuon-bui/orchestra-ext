@@ -17,11 +17,11 @@ export const G1_AGENTS = ['claude', '9router'] as const;
 
 export const TASK_TITLE = 'Add compareVersions and allocate with strict validation and unit tests';
 
-export const TASK_DESCRIPTION = `Plan must split the work into exactly 2 independent subtasks (dependsOn: [] for both) with non-overlapping file paths:
-- Subtask S1 (preferredAgent: "claude"): implement compareVersions(a, b) in src/compare-versions.js and tests in test/compare-versions.test.js.
-- Subtask S2 (preferredAgent: "9router", preferredModel: "gcli/grok-4.5"): implement allocate(totalCents, ratios) in src/allocate.js and tests in test/allocate.test.js.
-
-Run the tests with the plain command \`npm test\` only; other commands may be refused.
+/**
+ * Everything in the task text after the subtask list: the test command, the conventions file, the no-example rule
+ * and the behaviour rules. G3 (e2e/helpers/g3-task.ts) uses the same rules with other agents.
+ */
+export const TASK_RULES = `Run the tests with the plain command \`npm test\` only; other commands may be refused.
 
 Code and tests must follow every rule in docs/CONVENTIONS.md. In the plan, reference that file in each subtask's acceptance criteria; do not copy or restate its rules.
 
@@ -38,6 +38,12 @@ Behaviour of allocate(totalCents, ratios):
 - Throws a TypeError if totalCents is not a safe integer or ratios is not an array of finite numbers, and a RangeError if ratios is empty, contains a negative number, or sums to 0.
 
 Reviewers must check every behaviour rule above with edge cases of their own choosing, and every rule in docs/CONVENTIONS.md, and must return request_changes (met: false) for any criterion that is not met.`;
+
+export const TASK_DESCRIPTION = `Plan must split the work into exactly 2 independent subtasks (dependsOn: [] for both) with non-overlapping file paths:
+- Subtask S1 (preferredAgent: "claude"): implement compareVersions(a, b) in src/compare-versions.js and tests in test/compare-versions.test.js.
+- Subtask S2 (preferredAgent: "9router", preferredModel: "gcli/grok-4.5"): implement allocate(totalCents, ratios) in src/allocate.js and tests in test/allocate.test.js.
+
+${TASK_RULES}`;
 
 /**
  * Content of docs/CONVENTIONS.md in the G1 sample repo (written by scripts/g1/task.mjs#prepareSampleRepo).
