@@ -89,18 +89,12 @@ describe('GitHub workflows', () => {
     expect(Object.keys(ci.wf.on ?? {})).toEqual(['pull_request']);
   });
 
-  it('release-please runs only when the pushed commit came from a merged PR into main', () => {
-    expect(Object.keys(release.wf.on ?? {})).toEqual(['push']);
-    const gate = jobOf(release.wf, 'from-pr');
-    expect(gate.permissions).toEqual({ contents: 'read', 'pull-requests': 'read' });
-    expect(gate.outputs?.merged_pr).toBe('${{ steps.check.outputs.merged_pr }}');
-    const run = gate.steps?.[0]?.run ?? '';
-    expect(run).toContain('commits/$SHA/pulls');
-    expect(run).toContain('.merged_at != null and .base.ref == "main"');
-    expect(gate.steps?.[0]?.env?.SHA).toBe('${{ github.sha }}');
+  it('release-please runs on every push to main, direct commits included', () => {
+    expect(release.wf.on).toEqual({ push: { branches: ['main'] } });
+    expect(release.wf.jobs['from-pr']).toBeUndefined();
     const job = jobOf(release.wf, 'release-please');
-    expect(job.needs).toBe('from-pr');
-    expect(job.if).toBe("needs.from-pr.outputs.merged_pr == 'true'");
+    expect(job.needs).toBeUndefined();
+    expect(job.if).toBeUndefined();
   });
 
   it('release-please job uses the pinned action with the config and manifest and exposes outputs', () => {
