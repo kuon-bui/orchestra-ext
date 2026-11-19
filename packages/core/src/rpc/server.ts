@@ -1,10 +1,12 @@
 import { timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
+import os from 'node:os';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { ErrorCodes, OrchestraError, PROTOCOL_VERSION, RPC_METHODS } from '@orchestra/protocol';
 import type {
+  ChatHostId,
   ClientRef,
   ConfigV1,
   CoreEvent,
@@ -18,6 +20,8 @@ import type {
   UiView,
 } from '@orchestra/protocol';
 import type { AgentRegistry } from '../agents/registry.ts';
+import { CHAT_HOST_IDS, applyChatHosts, installShim, isDirOnPath, previewChatHosts, shimDir, shimPath } from '../chat-hosts/index.ts';
+import { isSeaBinary } from '../util/sea.ts';
 import type { ConfigService } from '../config/watch.ts';
 import type { Engine } from '../orchestrator/engine.ts';
 import type { RawPins } from '../orchestrator/model-pins.ts';
@@ -59,6 +63,14 @@ export type RpcServerOptions = {
   idleTimeoutMs?: number;
   authTimeoutMs?: number;
   onIdleShutdown?: () => void;
+  /** Where and how `chatHosts.apply` installs the `orchestra` shim; defaults to the real per-user location. */
+  shim?: {
+    dir?: string;
+    isSea?: () => boolean;
+    execPath?: string;
+    mainPath?: string;
+    env?: NodeJS.ProcessEnv;
+  };
 };
 
 export type RpcServer = {
@@ -110,6 +122,28 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
     authTimeoutMs = 5000,
     onIdleShutdown,
   } = options;
+
+  const shimEnv = options.shim?.env ?? process.env;
+  const shimOptions = () => {
+    const isSea = (options.shim?.isSea ?? isSeaBinary)();
+    return {
+      dir: options.shim?.dir ?? shimDir(shimEnv, process.platform, os.homedir()),
+      isSea,
+      execPath: options.shim?.execPath ?? process.execPath,
+      version: CORE_VERSION,
+      ...(options.shim?.mainPath ? { mainPath: options.shim.mainPath } : {}),
+    };
+  };
+  const chatHostParams = (params: Record<string, unknown>) => {
+    if (params['scope'] !== 'project') {
+      throw new OrchestraError(ErrorCodes.InvalidParams, `chatHosts: only scope "project" is supported`);
+    }
+    const hosts = params['hosts'];
+    if (!Array.isArray(hosts) || hosts.length === 0 || !hosts.every((h) => CHAT_HOST_IDS.includes(h))) {
+      throw new OrchestraError(ErrorCodes.InvalidParams, `chatHosts: hosts must be a non-empty subset of ${CHAT_HOST_IDS.join(', ')}`);
+    }
+    return { hosts: hosts as ChatHostId[], disconnect: params['disconnect'] === true };
+  };
 
   const fallbackSelector = new ModelSelector({ clock: systemClock, cooldownMs: () => 600_000 });
   const connections = new Set<ClientConnection>();
@@ -672,6 +706,32 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
         const loaded =
           typeof configService.reload === 'function' ? configService.reload() : configService.get();
         return { config: loaded.config, errors: loaded.errors };
+      }
+
+      case 'chatHosts.preview': {
+        const { hosts, disconnect } = chatHostParams(params);
+        const files = previewChatHosts(repoPath, hosts, disconnect);
+        const shim = shimOptions();
+        return { files, shim: { path: shimPath(shim), onPath: isDirOnPath(shim.dir, shimEnv, process.platform) } };
+      }
+
+      case 'chatHosts.apply': {
+        const { hosts, disconnect } = chatHostParams(params);
+        const rawExpected = params['expected'];
+        if (!Array.isArray(rawExpected)) {
+          throw new OrchestraError(ErrorCodes.InvalidParams, 'chatHosts.apply requires expected [{path, beforeHash}]');
+        }
+        const expected = rawExpected.map((e: { path?: unknown; beforeHash?: unknown }) => ({
+          path: String(e?.path),
+          beforeHash: String(e?.beforeHash ?? ''),
+        }));
+        const written = applyChatHosts(repoPath, hosts, disconnect, expected);
+        logger.info('chatHosts.apply', { hosts, disconnect, written, client: clientRefOf(conn) });
+        if (disconnect) return { written };
+        const options = shimOptions();
+        const shim = installShim(options);
+        if (shim.status === 'locked') logger.warn('chatHosts.apply: shim is in use, kept the old one', { path: shim.path });
+        return { written, shim: { ...shim, onPath: isDirOnPath(options.dir, shimEnv, process.platform) } };
       }
 
       case 'ui.reveal': {

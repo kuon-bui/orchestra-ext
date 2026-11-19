@@ -182,6 +182,28 @@ export type DiffEntry = {
 
 export type UiView = 'board' | 'plan' | 'timeline' | 'diff';
 
+/** Chat assistants whose project-scope files `chatHosts.*` can write (P3.4). */
+export type ChatHostId = 'claude-code' | 'codex' | 'copilot-vscode' | 'copilot-jetbrains';
+
+export type ChatHostFileChange = {
+  /** Repo-relative, forward slashes. */
+  path: string;
+  /** Selected hosts that use this file. */
+  hosts: ChatHostId[];
+  /** `null` when the file does not exist (before) or will not exist (after). */
+  before: string | null;
+  after: string | null;
+  changed: boolean;
+  /** sha256 hex of `before`, `''` when absent; sent back in `chatHosts.apply` `expected`. */
+  beforeHash: string;
+};
+
+/**
+ * Result of installing the `orchestra` shim (a copy of the core binary): `newer-kept` when a newer core already
+ * owns it, `locked` when it is in use (Windows), `script` when running from source (dev only).
+ */
+export type ShimStatus = 'written' | 'up-to-date' | 'newer-kept' | 'locked' | 'script';
+
 export type RpcMethods = {
   hello: {
     params: {
@@ -256,6 +278,20 @@ export type RpcMethods = {
   'config.get': { params: Record<string, never>; result: { config: ConfigV1; errors: string[] } };
   'config.reload': { params: Record<string, never>; result: { config: ConfigV1; errors: string[] } };
   'ui.reveal': { params: { taskId: string; view?: UiView }; result: null };
+  'chatHosts.preview': {
+    params: { scope: 'project'; hosts: ChatHostId[]; disconnect?: boolean };
+    result: { files: ChatHostFileChange[]; shim: { path: string; onPath: boolean } };
+  };
+  'chatHosts.apply': {
+    params: {
+      scope: 'project';
+      hosts: ChatHostId[];
+      disconnect?: boolean;
+      expected: { path: string; beforeHash: string }[];
+    };
+    /** `shim` is absent on disconnect: the shim is only installed when connecting. */
+    result: { written: string[]; shim?: { path: string; status: ShimStatus; onPath: boolean } };
+  };
 };
 
 export type RpcMethodName = keyof RpcMethods;
@@ -289,5 +325,7 @@ const methodNames: Record<RpcMethodName, true> = {
   'config.get': true,
   'config.reload': true,
   'ui.reveal': true,
+  'chatHosts.preview': true,
+  'chatHosts.apply': true,
 };
 export const RPC_METHODS = Object.keys(methodNames) as RpcMethodName[];

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,8 @@ import { runCli } from '../cli/cli.ts';
 import type { CliIo } from '../cli/io.ts';
 import { coreLockPath, readCoreLock, releaseCoreLock } from './lock.ts';
 import { connectOrSpawn } from './client.ts';
+import { runServe } from './serve.ts';
+import { CORE_VERSION } from '../index.ts';
 
 let repo: TempRepo;
 let home: string;
@@ -147,4 +149,38 @@ describe('orchestra serve CLI', () => {
     const code = await servePromise;
     expect(code).toBe(0);
   });
+});
+
+describe('orchestra serve shim refresh (P3.4)', () => {
+  async function serveOnce(shim: { dir: string; isSea: () => boolean; execPath: string }): Promise<void> {
+    const { io } = capture();
+    const done = runServe(['--repo', repo.path, '--idle-timeout-sec', '0.2'], io, { shim });
+    for (let i = 0; i < 60; i++) {
+      const lock = readCoreLock(repo.path);
+      if (lock && lock.port > 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    // The core only idles out after a client has connected once.
+    const client = await connectOrSpawn(repo.path, { spawnAllowed: false });
+    await client.close();
+    expect(await done).toBe(0);
+  }
+
+  it('serve refreshes an existing stale shim at start and never creates one', async () => {
+    const exe = path.join(home, 'orchestra-core.exe');
+    writeFileSync(exe, 'NEW-CORE');
+    const name = process.platform === 'win32' ? 'orchestra.exe' : 'orchestra';
+
+    const empty = path.join(home, 'empty-bin');
+    await serveOnce({ dir: empty, isSea: () => true, execPath: exe });
+    expect(existsSync(empty)).toBe(false);
+
+    const dir = path.join(home, 'bin');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, name), 'OLD');
+    writeFileSync(path.join(dir, 'orchestra.version'), '0.0.1');
+    await serveOnce({ dir, isSea: () => true, execPath: exe });
+    expect(readFileSync(path.join(dir, name), 'utf8')).toBe('NEW-CORE');
+    expect(readFileSync(path.join(dir, 'orchestra.version'), 'utf8').trim()).toBe(CORE_VERSION);
+   }, 20_000);
 });

@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { WebSocket } from 'ws';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentInfo, ConfigV1, CoreEvent, PlanForecast } from '@orchestra/protocol';
@@ -614,6 +617,64 @@ describe('RpcServer', () => {
     const approved = events.find((e) => e.type === 'plan.approved');
     expect(approved?.payload).toMatchObject({ clientKind: 'ide', clientName: 'Visual Studio Code' });
     ws.close();
+  });
+
+  it('chatHosts.preview and apply round-trip over RPC (P3.4)', async () => {
+    const shimRoot = mkdtempSync(path.join(os.tmpdir(), 'orchestra-rpc-shim-'));
+    try {
+      const dir = path.join(shimRoot, 'bin');
+      writeFileSync(path.join(repo.path, 'CLAUDE.md'), '# Claude\n');
+      server = await createRpcServer({
+        repoPath: repo.path,
+        token: TEST_TOKEN,
+        port: 0,
+        store: fx.store,
+        bus: createEventBus(),
+        logger: createTestLogger(),
+        shim: { dir, isSea: () => false, mainPath: path.join(shimRoot, 'main.ts'), env: { PATH: dir } },
+      });
+      const ws = await connectWs(server.port);
+      await callRpc(ws, 1, 'hello', {
+        token: TEST_TOKEN,
+        clientName: 'Visual Studio Code',
+        clientKind: 'ide',
+        clientVersion: '1.0',
+        protocolVersion: PROTOCOL_VERSION,
+        workspaceRoot: repo.path,
+      });
+
+      const preview = await callRpc<{
+        files: { path: string; beforeHash: string; changed: boolean }[];
+        shim: { path: string; onPath: boolean };
+      }>(ws, 2, 'chatHosts.preview', { scope: 'project', hosts: ['claude-code', 'codex'] });
+      expect(preview.files.map((f) => f.path).sort()).toEqual(['.mcp.json', 'CLAUDE.md']);
+      expect(preview.shim).toEqual({ path: path.join(dir, process.platform === 'win32' ? 'orchestra.cmd' : 'orchestra'), onPath: true });
+      expect(existsSync(path.join(repo.path, '.mcp.json'))).toBe(false);
+
+      const applied = await callRpc<{ written: string[]; shim: { status: string } }>(ws, 3, 'chatHosts.apply', {
+        scope: 'project',
+        hosts: ['claude-code', 'codex'],
+        expected: preview.files.map((f) => ({ path: f.path, beforeHash: f.beforeHash })),
+      });
+      expect(applied.written.sort()).toEqual(['.mcp.json', 'CLAUDE.md']);
+      expect(applied.shim.status).toBe('script');
+      expect(JSON.parse(readFileSync(path.join(repo.path, '.mcp.json'), 'utf8')).mcpServers.orchestra).toEqual({
+        command: 'orchestra',
+        args: ['mcp'],
+      });
+
+      // Stale expectations are refused with VersionConflict.
+      await expect(
+        callRpc(ws, 4, 'chatHosts.apply', { scope: 'project', hosts: ['claude-code'], disconnect: true, expected: preview.files }),
+      ).rejects.toMatchObject({ code: ErrorCodes.VersionConflict });
+      // Bad scope or host is InvalidParams.
+      await expect(
+        callRpc(ws, 5, 'chatHosts.preview', { scope: 'user', hosts: ['claude-code'] }),
+      ).rejects.toMatchObject({ code: ErrorCodes.InvalidParams });
+      ws.close();
+    } finally {
+      rmSync(shimRoot, { recursive: true, force: true });
+    }
   });
 
   it('validates clientKind and ignores invalid strings', async () => {

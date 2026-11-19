@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { PROTOCOL_VERSION } from '@orchestra/protocol';
+import { refreshExistingShim, shimDir } from '../chat-hosts/index.ts';
 import type { CliIo } from '../cli/io.ts';
 import { ConfigService } from '../config/watch.ts';
 import { CORE_VERSION } from '../index.ts';
@@ -12,6 +14,7 @@ import { openStore } from '../store/index.ts';
 import { systemClock } from '../util/clock.ts';
 import { createEventBus } from '../util/event-bus.ts';
 import { createLogger } from '../util/log.ts';
+import { isSeaBinary } from '../util/sea.ts';
 import { repoDataDir } from '../util/paths.ts';
 import { WorkspaceManager } from '../workspace/workspace-manager.ts';
 import { CoreAlreadyRunningError, acquireCoreLock, releaseCoreLock, updateCoreLock } from './lock.ts';
@@ -35,7 +38,12 @@ Exit codes:
   3 if another core is already running for the repository
 `;
 
-export async function runServe(argv: string[], io: CliIo): Promise<number> {
+export type ServeDeps = {
+  /** The shim refreshed at start; defaults to the real per-user location and this process. */
+  shim?: { dir?: string; isSea?: () => boolean; execPath?: string };
+};
+
+export async function runServe(argv: string[], io: CliIo, deps: ServeDeps = {}): Promise<number> {
   let values: {
     repo?: string;
     port?: string;
@@ -95,6 +103,21 @@ export async function runServe(argv: string[], io: CliIo): Promise<number> {
 
   const dataDir = repoDataDir(repoPath);
   const logger = createLogger({ dir: path.join(dataDir, 'logs') });
+
+  // Keep an existing `orchestra` shim on the newest core; creating one is left to chatHosts.apply.
+  try {
+    const shim = refreshExistingShim({
+      dir: deps.shim?.dir ?? shimDir(process.env, process.platform, os.homedir()),
+      isSea: (deps.shim?.isSea ?? isSeaBinary)(),
+      execPath: deps.shim?.execPath ?? process.execPath,
+      version: CORE_VERSION,
+    });
+    if (shim?.status === 'written') logger.info('serve: refreshed the orchestra shim', { path: shim.path });
+    if (shim?.status === 'locked')
+      logger.warn('serve: orchestra shim is in use, kept the old one', { path: shim.path });
+  } catch (err) {
+    logger.warn('serve: could not refresh the orchestra shim', { error: (err as Error).message });
+  }
   const store = openStore(repoPath);
   const bus = createEventBus();
   const publisher = createEventPublisher(store, bus);
