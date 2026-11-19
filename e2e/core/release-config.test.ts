@@ -37,6 +37,20 @@ describe('release config and conventions', () => {
     }
   });
 
+  it('release-please bumps intellij/gradle.properties (P3.7)', () => {
+    const cfg = readJson('release-please-config.json');
+    const manifest = readJson('.release-please-manifest.json');
+    const extra = cfg.packages['.']['extra-files'] as Array<{ type: string; path: string }>;
+    expect(extra).toContainEqual({ type: 'generic', path: 'intellij/gradle.properties' });
+    // A trailing `# comment` would be part of a .properties value, so the version sits between block markers.
+    const lines = readFileSync(path.join(rootDir, 'intellij/gradle.properties'), 'utf8').split(/\r?\n/);
+    const start = lines.indexOf('# x-release-please-start-version');
+    const end = lines.indexOf('# x-release-please-end');
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    expect(lines.slice(start + 1, end)).toEqual([`pluginVersion=${manifest['.']}`]);
+  });
+
   it('every workspace package.json says MIT, e2e included (P2.19 M5)', () => {
     for (const rel of [
       'package.json',

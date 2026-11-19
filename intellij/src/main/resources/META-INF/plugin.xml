@@ -1,0 +1,19 @@
+<idea-plugin>
+    <id>io.github.kuonbui.orchestra</id>
+    <name>Orchestra</name>
+    <vendor url="https://github.com/kuon-bui/orchestra-ext">Kuon</vendor>
+    <description><![CDATA[
+    Coordinates several coding agents (Claude Code, Codex, Antigravity CLI and others) on one repository:
+    plan a task, run subtasks in parallel worktrees, review and merge. Shares one task board with VS Code.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationConfigurable
+                parentId="tools"
+                instance="io.github.kuonbui.orchestra.settings.OrchestraConfigurable"
+                id="io.github.kuonbui.orchestra.settings"
+                displayName="Orchestra"/>
+    </extensions>
+</idea-plugin>
