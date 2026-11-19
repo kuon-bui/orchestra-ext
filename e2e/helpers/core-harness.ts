@@ -169,7 +169,8 @@ export async function startCoreHarness(opts: HarnessOptions): Promise<CoreHarnes
 
   const client = await connectOrSpawn(repo.path, {
     clientName: 'e2e-core',
-    timeoutMs: 30_000,
+    // 30 s was not always enough on a busy Windows runner (P3.13); the test timeout is 120 s.
+    timeoutMs: 60_000,
     spawnCommand: {
       command: process.execPath,
       args: [

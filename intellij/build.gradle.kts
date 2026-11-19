@@ -50,8 +50,14 @@ intellijPlatform {
     }
     pluginVerification {
         ides {
-            // The build platform (since-build 261), already downloaded to compile.
-            create(IntelliJPlatformType.IntellijIdea, providers.gradleProperty("platformVersion"))
+            // The build platform (since-build 261), already downloaded to compile; `-PverifyIdes=<v1>,<v2>` checks
+            // those IntelliJ IDEA versions instead.
+            val only = providers.gradleProperty("verifyIdes").orNull?.split(',')?.map(String::trim)?.filter(String::isNotEmpty)
+            if (only.isNullOrEmpty()) {
+                create(IntelliJPlatformType.IntellijIdea, providers.gradleProperty("platformVersion"))
+            } else {
+                only.forEach { create(IntelliJPlatformType.IntellijIdea, it) }
+            }
             // `-PverifyRecommended=true` adds the newest IDE releases and EAPs (4 IDEs on 2026-11-19, too big for a
             // CI runner's disk): run it by hand before claiming a newer IDE works.
             if (providers.gradleProperty("verifyRecommended").orNull == "true") recommended()

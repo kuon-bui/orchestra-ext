@@ -11,6 +11,7 @@ interface Step {
   uses?: string;
   run?: string;
   if?: string;
+  'continue-on-error'?: boolean;
   env?: Record<string, string>;
   with?: Record<string, unknown>;
 }
@@ -334,6 +335,26 @@ describe('GitHub workflows', () => {
     expect(jobOf(release.wf, 'intellij').permissions).toEqual({ contents: 'read' });
     const checkouts = (jobOf(release.wf, 'intellij').steps ?? []).filter((s) => s.uses?.startsWith('actions/checkout@'));
     for (const c of checkouts) expect(c.with?.['persist-credentials']).toBe(false);
+  });
+
+  it('windows check turns off Defender real-time scanning before the tests (P3.13)', () => {
+    const steps = jobOf(ci.wf, 'check').steps ?? [];
+    const defender = steps.findIndex((s) => (s.run ?? '').includes('Set-MpPreference -DisableRealtimeMonitoring $true'));
+    const test = steps.findIndex((s) => s.run === 'pnpm test');
+    expect(defender).toBeGreaterThanOrEqual(0);
+    expect(defender).toBeLessThan(test);
+    expect(steps[defender]?.if).toMatch(/runner\.os == 'Windows'/);
+  });
+
+  it('ci verifies the plugin against IntelliJ 2026.2 for a report, without failing the job (P3.13)', () => {
+    const steps = jobOf(ci.wf, 'intellij').steps ?? [];
+    const newer = steps.find((s) => /verifyPlugin .*-PverifyIdes=262\./.test(s.run ?? ''));
+    expect(newer?.['continue-on-error']).toBe(true);
+    const report = steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
+    expect(report?.if).toBe('always()');
+    expect(String(report?.with?.path)).toContain('intellij/build/reports/pluginVerifier');
+    const gradle = readFileSync(path.join(rootDir, 'intellij/build.gradle.kts'), 'utf8');
+    expect(gradle).toContain('gradleProperty("verifyIdes")');
   });
 
   it('intellij jobs free runner disk before the IDE downloads (P3.13)', () => {

@@ -16,6 +16,12 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
+      # Defender scans every file and process the tests create (git repos, worktrees, spawned cores and agents): the
+      # Windows tests ran 3x slower than Ubuntu overall and 10-15x on git-heavy files, and a core start timed out.
+      - name: Turn off Defender real-time scanning
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -46,7 +52,7 @@ jobs:
           if-no-files-found: error
 
   # The IntelliJ plugin (spec §5.6): Kotlin tests (the integration test starts the core from source with Node), the
-  # dev zip (no core checksum table) and the Plugin Verifier against IntelliJ IDEA 2026.1 and the newest IDE releases.
+  # dev zip (no core checksum table) and the Plugin Verifier against IntelliJ IDEA 2026.1 (the build platform).
   intellij:
     runs-on: ubuntu-latest
     steps:
@@ -71,3 +77,15 @@ jobs:
       - name: Test, build and verify the plugin
         working-directory: intellij
         run: ./gradlew test buildPlugin verifyPlugin --console=plain
+      # Report only: IntelliJ IDEA 2026.2 found 3 compatibility problems (decisions P3.13). The verifier's report is
+      # uploaded below; make this step blocking once they are fixed.
+      - name: Verify against IntelliJ IDEA 2026.2 (report only)
+        working-directory: intellij
+        continue-on-error: true
+        run: ./gradlew verifyPlugin -PverifyIdes=262.12573.28 --console=plain
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: intellij-plugin-verifier
+          path: intellij/build/reports/pluginVerifier
+          if-no-files-found: ignore

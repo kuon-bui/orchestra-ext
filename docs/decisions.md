@@ -351,3 +351,10 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
     - Plugin khai báo `sinceBuild` 261 và không có `untilBuild`, nên hiện đang nhận là chạy được trên 2026.2.
     - Việc này cần làm trước khi phát hành plugin cho 2026.2.
     - Lần chạy Windows đó hỏng ở `e2e/core/models.test.ts` #6: hết 30 s chờ core khởi động. Lần chạy trước của PR, cùng code, đạt 117/117 file test, nên đây là lỗi chập chờn của runner.
+  - Kiểm 2026.2 trên GitHub Actions (người dùng yêu cầu). Ở máy dev, Gradle không tải được IDE: trong sandbox bị chặn mạng, và `idea-2026.2.5-win.zip` trả 404.
+    - Job `intellij` có thêm bước "Verify against IntelliJ IDEA 2026.2 (report only)": `verifyPlugin -PverifyIdes=262.12573.28`, `continue-on-error`. Báo cáo của verifier được tải lên thành artifact `intellij-plugin-verifier`.
+    - Thuộc tính Gradle `verifyIdes` (danh sách cách nhau bằng dấu phẩy) thay cho IDE build khi chạy `verifyPlugin`.
+    - Sửa xong 3 lỗi thì chuyển bước này thành chặn.
+  - Windows chậm không phải do P3: job `check` trên Windows mất 11–18 phút từ trước nhánh này. So từng file với Ubuntu trong cùng lần chạy: chậm 3 lần nói chung, 10–15 lần ở các test dùng nhiều `git` và spawn tiến trình (workspace-manager, scheduler, task-service, permission-broker).
+    - Job `check` trên Windows giờ tắt quét thời gian thực của Defender trước khi cài và chạy test.
+    - Harness e2e chờ core khởi động tối đa 60 s (trước là 30 s; test được 120 s).
