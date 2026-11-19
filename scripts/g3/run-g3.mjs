@@ -7,9 +7,10 @@
 //   node scripts/g3/run-g3.mjs [--mock] [--ide-path <Code.exe>] [--vsix <file>]
 //
 // Needs `pnpm run build:web`, `pnpm run build:sea` and (without --vsix) `pnpm run build:vscode`. Both IDEs use the
-// SEA core of this branch and the same ORCHESTRA_HOME: a temp one with the mock agents `claude` and `agy`
-// (e2e/fixtures/scenarios/g3-ide) with --mock, the user's real ~/.orchestra otherwise (real Claude and agy: ask the
-// user first). IntelliJ runs from `gradlew runIdeForG3` in a temp sandbox. Not part of `pnpm test`.
+// SEA core of this branch and the same ORCHESTRA_HOME: a temp one with the mock agents `9router` and `agy`
+// (e2e/fixtures/scenarios/g3-ide) with --mock, the user's real ~/.orchestra otherwise (real 9router and agy, the
+// G3_PARTNER of e2e/helpers/g3-task.ts: ask the user first). IntelliJ runs from `gradlew runIdeForG3` in a temp
+// sandbox. Not part of `pnpm test`.
 //
 // Recovery rules as in G2: Retry at most once per failed subtask, Resume at most twice on a budget pause, both in
 // run.json; never Skip or Reassign. On a driver failure everything (IDEs, core, files) is left as it is and the
@@ -37,7 +38,7 @@ import {
 import { writeG3MockHome } from '../g2/mock-home.mjs';
 import { IDES, killTree, launchVsCode, SEA_CORE, vscodeWindow } from '../g2/vscode-launch.mjs';
 import { openBoard, tid } from '../g2/webview.mjs';
-import { liveUpdateSeen } from './driver-logic.mjs';
+import { clickPermission, liveUpdateSeen } from './driver-logic.mjs';
 import { captureWindow, ideProductName, intellijPids, launchIntelliJ, readIdeaLog } from './intellij-launch.mjs';
 import { connectBoard, freePort } from './jcef.mjs';
 
@@ -138,6 +139,8 @@ let intellijName;
 let taskId;
 let shot = 0;
 const permissions = [];
+/** Questions that went away before the driver clicked them: answered in another client (or timed out). */
+const answeredElsewhere = [];
 /** @type {Array<{ key: string; clickedAt: string; accepted: boolean }>} */
 const retried = [];
 /** @type {Array<{ metric: string; current?: number; limit?: number; newLimit: number }>} */
@@ -201,7 +204,15 @@ try {
       .replace(/\s+/g, ' ')
       .trim();
     await screenshot('jb', `permission-${permissions.length + 1}`);
-    await rawClick(tid(TESTIDS.permissionAllowOnce));
+    const outcome = await clickPermission({
+      click: () => rawClick(tid(TESTIDS.permissionAllowOnce), 5_000),
+      stillShown: () => visible(tid(TESTIDS.permissionAllowOnce)),
+    });
+    if (outcome === 'gone') {
+      answeredElsewhere.push(text);
+      log(`IntelliJ: permission question was answered elsewhere before the driver clicked (not by the driver): ${text.slice(0, 160)}`);
+      return false;
+    }
     permissions.push(text);
     log(`IntelliJ: permission answered with Allow once: ${text.slice(0, 160)}`);
     await sleep(500);
@@ -464,6 +475,7 @@ writeFileSync(
       vscodeStates: watch.states,
       vscodeTimeOrigin: { start: watch.timeOriginAtStart ?? null, end: watch.timeOriginAtEnd ?? null },
       permissionsAnswered: permissions,
+      permissionsAnsweredElsewhere: answeredElsewhere,
       retried,
       budgetResumes,
       diff: diff ?? null,

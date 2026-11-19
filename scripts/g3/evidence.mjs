@@ -2,7 +2,7 @@
 // Grades a G3 run (spec 2026-11-18-p3-g3-design.md §5.7), read-only:
 //
 //   node scripts/g3/evidence.mjs <repo> --intellij-name <name> --vscode-name <name> --idea-log <path>
-//                                [--run-json <path>] [--task <id>]
+//                                [--run-json <path>] [--task <id>] [--partner <agent>]
 //
 // The DB is the core's <ORCHESTRA_HOME or ~/.orchestra>/repos/<repoHash>/orchestra.db. The task is --task, else the
 // taskId of run.json, else the latest task. Exit 0 only when all 8 required criteria pass, 1 when one fails, 2 on
@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util';
 import { orchestraHome, repoHash } from '../../packages/core/src/util/paths.ts';
 import { evaluateG3 } from '../../e2e/helpers/g3-checklist.ts';
 
-const USAGE = `Usage: node scripts/g3/evidence.mjs <repo> --intellij-name <name> --vscode-name <name> --idea-log <path> [--run-json <path>] [--task <id>]`;
+const USAGE = `Usage: node scripts/g3/evidence.mjs <repo> --intellij-name <name> --vscode-name <name> --idea-log <path> [--run-json <path>] [--task <id>] [--partner <agent>]`;
 
 function fail(message) {
   console.error(`${message}\n${USAGE}`);
@@ -30,6 +30,7 @@ try {
       'idea-log': { type: 'string' },
       'run-json': { type: 'string' },
       task: { type: 'string' },
+      partner: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -66,6 +67,7 @@ const result = evaluateG3(dbPath, {
   vscodeName: values['vscode-name'],
   ideaLog: path.resolve(values['idea-log']),
   run,
+  ...(values.partner ? { partner: values.partner } : {}),
 });
 
 console.log('--- Orchestra G3 Evidence ---');

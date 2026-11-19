@@ -20,6 +20,7 @@ import {
   gitIn,
   loadTaskRows,
 } from './g2-checklist.ts';
+import { G3_PARTNER } from './g3-task.ts';
 
 export type G3Criterion = G2Criterion;
 
@@ -40,6 +41,8 @@ export type EvaluateG3Options = {
   intellijName: string;
   /** `client_name` of VS Code (`vscode.env.appName`). */
   vscodeName: string;
+  /** The agent next to agy: implements S2 and reviews S1 (default `G3_PARTNER`, 9router). */
+  partner?: string;
   /** The IntelliJ sandbox's idea.log. */
   ideaLog: string;
   git?: GitRunner;
@@ -79,6 +82,7 @@ export function evaluateG3(dbPath: string, options: EvaluateG3Options): G3Result
 
 function evaluate(db: DatabaseSync, options: EvaluateG3Options): G3Result {
   const { intellijName, vscodeName, run } = options;
+  const partner = options.partner ?? G3_PARTNER;
   const columns = 'id, state, created_by_kind, created_by_name';
   const task = (
     options.taskId
@@ -133,7 +137,7 @@ function evaluate(db: DatabaseSync, options: EvaluateG3Options): G3Result {
     });
   }
 
-  // 3. agy-work: S1 agy implements and claude approves; S2 claude implements and agy reviews.
+  // 3. agy-work: S1 agy implements and the partner approves; S2 the partner implements and agy reviews.
   {
     const reviews = (
       taskId
@@ -162,26 +166,26 @@ function evaluate(db: DatabaseSync, options: EvaluateG3Options): G3Result {
       if (!DONE_STATES.has(s1.state)) problems.push(`S1 is ${s1.state}`);
       const last = reviews.filter((r) => r.subtask_id === s1.id).at(-1);
       if (!last) problems.push('S1 has no review');
-      else if (last.agent_id !== 'claude' || last.verdict !== 'approve') {
+      else if (last.agent_id !== partner || last.verdict !== 'approve') {
         problems.push(`S1 last review (round ${last.round}) is ${last.verdict} by ${last.agent_id}`);
-      } else facts.push(`S1: agy implemented, claude approved in round ${last.round}`);
+      } else facts.push(`S1: agy implemented, ${partner} approved in round ${last.round}`);
     }
 
     const s2 = byKey('S2');
     if (!s2) problems.push('no subtask S2');
     else {
-      const others = agentsOf(work(s2.id).filter((r) => r.agent_id !== 'claude'));
+      const others = agentsOf(work(s2.id).filter((r) => r.agent_id !== partner));
       if (others) problems.push(`S2 implemented by ${others}`);
-      if (!work(s2.id).some((r) => r.kind === 'implement' && r.agent_id === 'claude')) {
-        problems.push('S2 has no implement run by claude');
+      if (!work(s2.id).some((r) => r.kind === 'implement' && r.agent_id === partner)) {
+        problems.push(`S2 has no implement run by ${partner}`);
       }
       const byAgy = reviews.filter((r) => r.subtask_id === s2.id && r.agent_id === 'agy' && VERDICTS.has(r.verdict));
       if (byAgy.length === 0) problems.push('S2 has no review by agy');
-      else facts.push(`S2: claude implemented, agy reviewed (${byAgy.map((r) => r.verdict).join(', ')})`);
+      else facts.push(`S2: ${partner} implemented, agy reviewed (${byAgy.map((r) => r.verdict).join(', ')})`);
     }
     required.push({
       id: 'agy-work',
-      label: 'agy implemented S1 (approved by claude) and reviewed S2 (implemented by claude)',
+      label: `agy implemented S1 (approved by ${partner}) and reviewed S2 (implemented by ${partner})`,
       ok: problems.length === 0,
       detail: problems.length === 0 ? facts.join('; ') : problems.join('; '),
     });
@@ -282,7 +286,7 @@ function agentsOf(runs: RunRow[]): string {
   return Array.from(new Set(runs.map((r) => r.agent_id))).join(', ');
 }
 
-/** `agy: m1, m2; claude: m3` over the runs that recorded a model. agy's model is only recorded, never graded. */
+/** `agy: m1, m2; 9router: m3` over the runs that recorded a model. agy's model is only recorded, never graded. */
 function modelsByAgent(runs: RunRow[]): { ok: boolean; detail: string } {
   const models = new Map<string, Set<string>>();
   for (const r of runs) {

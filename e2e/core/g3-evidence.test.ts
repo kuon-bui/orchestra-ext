@@ -44,18 +44,18 @@ function makeDb(tweak = '', file = path.join(dir, `orchestra-${++files}.db`)): s
                        created_by_kind, created_by_name)
       VALUES ('${TASK}', 't', 'd', 'completed', 'step', 'base', 'orchestra/${TASK}', 1000, 9000, 'ide', '${INTELLIJ}');
     INSERT INTO plans (id, task_id, version, author_agent, body_json, status, created_at, approved_by_kind, approved_by_name)
-      VALUES ('p1', '${TASK}', 1, 'claude', '{}', 'approved', 1100, 'ide', '${VSCODE}');
+      VALUES ('p1', '${TASK}', 1, '9router', '{}', 'approved', 1100, 'ide', '${VSCODE}');
     INSERT INTO subtasks (id, task_id, plan_id, key, title, spec_json, state, assigned_agent, review_round) VALUES
       ('s1', '${TASK}', 'p1', 'S1', 'compareVersions', '{}', 'merged', 'agy', 1),
-      ('s2', '${TASK}', 'p1', 'S2', 'allocate', '{}', 'merged', 'claude', 0);
+      ('s2', '${TASK}', 'p1', 'S2', 'allocate', '{}', 'merged', '9router', 0);
     INSERT INTO runs (id, task_id, subtask_id, kind, agent_id, state, started_at, ended_at, model) VALUES
-      ('r-plan', '${TASK}', NULL, 'plan', 'claude', 'succeeded', 1050, 1090, 'claude-opus-4-7'),
+      ('r-plan', '${TASK}', NULL, 'plan', '9router', 'succeeded', 1050, 1090, 'ag/gemini-3.8-flash-high'),
       ('r-impl-s1', '${TASK}', 's1', 'implement', 'agy', 'succeeded', 1200, 1600, 'gemini-3-pro'),
-      ('r-impl-s2', '${TASK}', 's2', 'implement', 'claude', 'succeeded', 1250, 1500, 'claude-sonnet-4-6'),
+      ('r-impl-s2', '${TASK}', 's2', 'implement', '9router', 'succeeded', 1250, 1500, 'gcli/grok-4.6'),
       ('r-rev-s2', '${TASK}', 's2', 'review', 'agy', 'succeeded', 1550, 1650, 'gemini-3-pro'),
-      ('r-rev-s1', '${TASK}', 's1', 'review', 'claude', 'succeeded', 1700, 1750, 'claude-sonnet-4-6'),
+      ('r-rev-s1', '${TASK}', 's1', 'review', '9router', 'succeeded', 1700, 1750, 'gcli/grok-4.6'),
       ('r-fix-s1', '${TASK}', 's1', 'fix', 'agy', 'succeeded', 1760, 1800, 'gemini-3-pro'),
-      ('r-rev2-s1', '${TASK}', 's1', 'review', 'claude', 'succeeded', 1810, 1850, 'claude-sonnet-4-6');
+      ('r-rev2-s1', '${TASK}', 's1', 'review', '9router', 'succeeded', 1810, 1850, 'gcli/grok-4.6');
     INSERT INTO reviews (id, subtask_id, run_id, round, verdict, body_json) VALUES
       ('v-s2', 's2', 'r-rev-s2', 0, 'approve', '{}'),
       ('v-s1', 's1', 'r-rev-s1', 0, 'request_changes', '{}'),
@@ -159,10 +159,10 @@ describe('evaluateG3', () => {
     failsOnly(evaluate(`UPDATE permission_requests SET decided_by_name = '${VSCODE}'`), 'intellij-permissions');
   });
 
-  it('fails agy-work when S1 was implemented by claude', () => {
+  it('fails agy-work when S1 was implemented by 9router', () => {
     // agy still answered a question in IntelliJ, during its review of S2.
     failsOnly(
-      evaluate(`UPDATE runs SET agent_id = 'claude' WHERE id IN ('r-impl-s1', 'r-fix-s1');
+      evaluate(`UPDATE runs SET agent_id = '9router' WHERE id IN ('r-impl-s1', 'r-fix-s1');
                 UPDATE permission_requests SET run_id = 'r-rev-s2' WHERE id = 'q1'`),
       'agy-work',
     );
@@ -171,7 +171,7 @@ describe('evaluateG3', () => {
   it('fails agy-work when another agent took S1 over after a retry', () => {
     failsOnly(
       evaluate(`INSERT INTO runs (id, task_id, subtask_id, kind, agent_id, state, started_at, ended_at)
-                VALUES ('r-impl-s1-b', '${TASK}', 's1', 'implement', 'claude', 'succeeded', 1610, 1690)`),
+                VALUES ('r-impl-s1-b', '${TASK}', 's1', 'implement', '9router', 'succeeded', 1610, 1690)`),
       'agy-work',
     );
   });
@@ -187,11 +187,11 @@ describe('evaluateG3', () => {
     failsOnly(evaluate(`UPDATE subtasks SET state = 'failed' WHERE id = 's1'`), 'agy-work');
   });
 
-  it("fails agy-work when claude's last review of S1 is not approve", () => {
+  it("fails agy-work when 9router's last review of S1 is not approve", () => {
     failsOnly(evaluate(`UPDATE reviews SET verdict = 'request_changes' WHERE id = 'v2-s1'`), 'agy-work');
   });
 
-  it('fails agy-work when S1 was reviewed by agy instead of claude', () => {
+  it('fails agy-work when S1 was reviewed by agy instead of 9router', () => {
     failsOnly(evaluate(`UPDATE runs SET agent_id = 'agy' WHERE id IN ('r-rev-s1', 'r-rev2-s1')`), 'agy-work');
   });
 
@@ -200,7 +200,7 @@ describe('evaluateG3', () => {
   });
 
   it('fails agy-work without an agy review run on S2', () => {
-    failsOnly(evaluate(`UPDATE runs SET agent_id = 'claude' WHERE id = 'r-rev-s2'`), 'agy-work');
+    failsOnly(evaluate(`UPDATE runs SET agent_id = '9router' WHERE id = 'r-rev-s2'`), 'agy-work');
   });
 
   it('accepts any valid verdict from the agy review of S2', () => {
@@ -278,6 +278,11 @@ describe('evaluateG3', () => {
     expect(line('parallel')).toContain('overlapped');
     expect(line('retries')).toContain('driver: 1 retry (S1)');
     expect(line('budget-resumes')).toContain('driver: 1 resume');
+  });
+
+  it('grades the partner agent named in the options (9router by default)', () => {
+    expect(evaluate().required.find((c) => c.id === 'agy-work')?.detail).toContain('S2: 9router implemented');
+    failsOnly(evaluate('', { partner: 'claude' }), 'agy-work');
   });
 
   it('reads the task named in the options, not only the latest one', () => {

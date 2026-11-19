@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { liveUpdateSeen } from '../../scripts/g3/driver-logic.mjs';
+import { clickPermission, liveUpdateSeen } from '../../scripts/g3/driver-logic.mjs';
 import {
   advancedSettingsXml,
   ideaConfigArgs,
@@ -81,5 +81,25 @@ describe('G3 driver: VS Code live update', () => {
   it('is false when the board was reloaded (its time origin changed) or could not be read', () => {
     expect(liveUpdateSeen({ timeOriginAtStart: 1, timeOriginAtEnd: 2, states: ['planning', 'running'] })).toBe(false);
     expect(liveUpdateSeen({ timeOriginAtStart: 1, timeOriginAtEnd: undefined, states: ['planning', 'running'] })).toBe(false);
+  });
+});
+
+describe('G3 driver: answering a permission question in IntelliJ', () => {
+  it('reports answered when the click goes through', async () => {
+    expect(await clickPermission({ click: async () => {}, stillShown: async () => true })).toBe('answered');
+  });
+
+  it('reports gone when the click fails because the question was answered elsewhere', async () => {
+    const click = async () => {
+      throw new Error('locator.click: Timeout 5000ms exceeded.');
+    };
+    expect(await clickPermission({ click, stillShown: async () => false })).toBe('gone');
+  });
+
+  it('rethrows a failed click while the question is still shown', async () => {
+    const click = async () => {
+      throw new Error('locator.click: Timeout 5000ms exceeded.');
+    };
+    await expect(clickPermission({ click, stillShown: async () => true })).rejects.toThrow(/Timeout/);
   });
 });

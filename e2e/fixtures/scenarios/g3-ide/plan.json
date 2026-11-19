@@ -7,7 +7,7 @@
     [
       {
         "result": {
-          "summary": "Two independent notes: S1 on agy, S2 on claude.",
+          "summary": "Two independent notes: S1 on agy, S2 on 9router.",
           "subtasks": [
             {
               "key": "S1",
@@ -33,7 +33,7 @@
               "acceptance": [
                 "src/other.txt exists"
               ],
-              "preferredAgent": "claude",
+              "preferredAgent": "9router",
               "dependsOn": [],
               "size": "S"
             }

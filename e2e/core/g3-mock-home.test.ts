@@ -20,15 +20,15 @@ describe('writeG3MockHome (run-g3.mjs --mock)', () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('g3 mock home declares claude and agy only', () => {
+  it('g3 mock home declares 9router and agy only', () => {
     const { home } = writeG3MockHome(tmpDir);
     expect(home).toBe(tmpDir);
     expect(G3_MOCK_SCENARIO_DIR).toBe(path.join(SCENARIOS_ROOT, 'g3-ide'));
 
     const cfg = JSON.parse(readFileSync(path.join(home, 'config.json'), 'utf8'));
-    expect(Object.keys(cfg.agents).sort()).toEqual(['agy', 'claude']);
+    expect(Object.keys(cfg.agents).sort()).toEqual(['9router', 'agy']);
     expect(cfg.limits).toBeUndefined();
-    for (const id of ['claude', 'agy']) {
+    for (const id of ['9router', 'agy']) {
       expect(cfg.agents[id]).toMatchObject({
         transport: 'acp',
         command: process.execPath,
@@ -36,11 +36,11 @@ describe('writeG3MockHome (run-g3.mjs --mock)', () => {
         env: { ORCHESTRA_MOCK_SCENARIO_DIR: G3_MOCK_SCENARIO_DIR },
       });
     }
-    expect(cfg.agents.claude.roles).toEqual(['planner', 'implementer', 'reviewer']);
+    expect(cfg.agents['9router'].roles).toEqual(['planner', 'implementer', 'reviewer']);
     expect(cfg.agents.agy.roles).toEqual(['implementer', 'reviewer']);
 
-    // The core keeps every other agent it has built in (codex, 9router...) but a mock run's repo config only names
-    // claude and agy, and agy is the mock: the user's real Antigravity CLI is never launched.
+    // The core keeps every other agent it has built in (claude, codex...) but a mock run's repo config only names
+    // 9router and agy, and agy is the mock: the user's real Antigravity CLI is never launched.
     const loaded = loadConfig(undefined, { homeDir: home });
     expect(loaded.errors).toEqual([]);
     expect(loaded.config.agents?.agy?.command).toBe(process.execPath);
@@ -57,14 +57,14 @@ describe('writeG3MockHome (run-g3.mjs --mock)', () => {
     }
   });
 
-  it('plans S1 for agy and S2 for claude, independent', () => {
+  it('plans S1 for agy and S2 for 9router, independent', () => {
     for (const file of ['plan', 'implement-S1', 'implement-S2', 'review-S1', 'review-S2']) {
       expect(existsSync(path.join(G3_MOCK_SCENARIO_DIR, `${file}.json`)), file).toBe(true);
     }
     const plan = read('plan').prompts[0][0].result;
     expect(plan.subtasks.map((s: { key: string; preferredAgent: string; dependsOn: string[] }) => [s.key, s.preferredAgent, s.dependsOn])).toEqual([
       ['S1', 'agy', []],
-      ['S2', 'claude', []],
+      ['S2', '9router', []],
     ]);
     expect(plan.verify).toEqual(['node --test']);
   });
