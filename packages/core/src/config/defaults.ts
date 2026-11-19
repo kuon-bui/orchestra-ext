@@ -2,7 +2,6 @@ import type { ConfigV1 } from '@orchestra/protocol';
 
 /**
  * Core default configuration based on spec §12 and §5 table.
- * Note: agy is omitted until P3 per plan.md.
  */
 export const DEFAULT_CONFIG: ConfigV1 = {
   version: 1,
@@ -23,6 +22,14 @@ export const DEFAULT_CONFIG: ConfigV1 = {
         ask: 'workspace-write',
         allow_listed: 'workspace-write',
       },
+    },
+    // P3: no `args` here; the built-in launch adds `acp` (a user command keeps only its own args).
+    agy: {
+      transport: 'acp',
+      command: 'agy',
+      roles: ['implementer', 'reviewer'],
+      maxConcurrent: 2,
+      sessionModes: { read_only: 'plan', ask: 'default', allow_listed: 'default' },
     },
   },
   roles: {

@@ -237,7 +237,8 @@ export function buildRegistryAgentConfigs(loaded: LoadedConfig): AgentConfig[] {
     // The default config names the adapter bare; the pinned copy shipped with core wins (spec §5).
     const isDefaultCommand = agent.command === DEFAULT_CONFIG.agents?.[id]?.command;
     // Inside the single executable the built-in launch carries args (`adapter <name>`) before any user args.
-    const launch = builtin && isDefaultCommand ? builtin : undefined;
+    // A headless `agy` (spec §12 example) shares the default command but is not the built-in ACP launch.
+    const launch = builtin && isDefaultCommand && agent.transport === builtin.transport ? builtin : undefined;
     result.push({
       id,
       transport: agent.transport,

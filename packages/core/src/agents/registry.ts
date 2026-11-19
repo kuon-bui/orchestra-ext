@@ -8,6 +8,7 @@ import type { Clock } from '../util/clock.ts';
 import { isSeaBinary } from '../util/sea.ts';
 import { which } from '../util/which.ts';
 import { AcpAdapter } from './acp/acp-adapter.ts';
+import { AGY_HINT, AGY_SESSION_MODES, resolveAgyCommand } from './agy-executable.ts';
 import { defaultClaudeDeps, prepareClaudeEnv } from './claude-executable.ts';
 import { EMBEDDED_ADAPTERS } from './embedded-adapters.ts';
 import { providerOf, tierOf } from './model-catalog.ts';
@@ -98,6 +99,17 @@ export function builtinAgents(
       maxConcurrent: 2,
       sessionModes: { read_only: 'read-only', ask: 'workspace-write', allow_listed: 'workspace-write' },
       hint: 'Install Codex CLI and run `codex login`',
+    },
+    {
+      // Not bundled: the user's Antigravity CLI. Never `auto` mode, never --dangerously-skip-permissions.
+      id: 'agy',
+      transport: 'acp',
+      command: resolveAgyCommand(),
+      args: ['acp'],
+      roles: ['implementer', 'reviewer'],
+      maxConcurrent: 2,
+      sessionModes: { ...AGY_SESSION_MODES },
+      hint: AGY_HINT,
     },
   ];
 }
