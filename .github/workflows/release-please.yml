@@ -6,7 +6,35 @@ on:
 
 # Every action is pinned by full commit SHA (the version tag is in the trailing comment).
 jobs:
+  # Release Please runs only when the pushed commit came from a merged pull request into main; a commit pushed
+  # straight to main runs nothing (it is still picked up by the next release, since Release Please reads every
+  # commit since the last tag). GitHub links the merge, squash or rebase commit to its PR, so the head commit of
+  # the push is checked.
+  from-pr:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      merged_pr: ${{ steps.check.outputs.merged_pr }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          prs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null and .base.ref == "main") | .number] | join(",")')
+          if [ -n "$prs" ]; then
+            echo "Commit $SHA came from merged PR #$prs"
+            echo "merged_pr=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Commit $SHA was pushed to main without a merged PR; skipping Release Please"
+            echo "merged_pr=false" >> "$GITHUB_OUTPUT"
+          fi
+
   release-please:
+    needs: from-pr
+    if: needs.from-pr.outputs.merged_pr == 'true'
     runs-on: ubuntu-latest
     # One release-please run at a time; a newer push waits instead of cancelling a release in progress.
     concurrency:
@@ -100,56 +128,20 @@ jobs:
           cat SHA256SUMS
           gh release upload "$TAG" ./* --clobber --repo "${{ github.repository }}"
 
-  # Publishes with the tools locked in pnpm-lock.yaml (@vscode/vsce in packages/vscode, ovsx at the root), from
-  # the released tag. The Marketplace uses OIDC trusted publishing (`vsce publish --oidc`, no stored token), so only
-  # this job gets `id-token: write`; it is opt-in through the repository variable VSCE_OIDC because the exchange
-  # fails until trusted publishing is configured for the publisher. Open VSX has no OIDC: its token is visible only
-  # to its own step, and a missing token skips that step with a warning. --skip-duplicate makes a re-run safe.
+  # Publishing lives in publish.yml so it can also be run by hand for an existing release. It is started with
+  # `workflow_dispatch` (a GITHUB_TOKEN may trigger that event) rather than `workflow_call`, so the Marketplace OIDC
+  # token always names publish.yml. It runs after `upload` because it publishes the VSIX files attached to the release.
   publish:
-    needs: [release-please, build]
+    needs: [release-please, upload]
     if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      id-token: write
-    defaults:
-      run:
-        shell: bash
+      actions: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
-          # No later step pushes: the token is not left in .git/config.
-          persist-credentials: false
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: release-*
-          path: stage
-          merge-multiple: true
-      - name: Publish to the VS Code Marketplace (OIDC trusted publishing)
-        if: ${{ vars.VSCE_OIDC == 'true' }}
-        run: |
-          for f in "$GITHUB_WORKSPACE"/stage/*.vsix; do
-            pnpm --filter orchestra-vscode exec vsce publish --oidc --packagePath "$f" --skip-duplicate
-          done
-      - name: Marketplace publish skipped
-        if: ${{ vars.VSCE_OIDC != 'true' }}
-        run: |
-          echo "::warning::Marketplace publish skipped: set the repository variable VSCE_OIDC=true after configuring trusted publishing for the publisher"
-      - name: Publish to Open VSX
+      - name: Dispatch the publish workflow
         env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
-          if [ -z "$OVSX_PAT" ]; then
-            echo "::warning::OVSX_PAT is not set; skipping Open VSX publish"
-            exit 0
-          fi
-          for f in "$GITHUB_WORKSPACE"/stage/*.vsix; do
-            pnpm exec ovsx publish --packagePath "$f" --skip-duplicate
-          done
+          gh workflow run publish.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" -f tag="$TAG"
+          echo "Dispatched publish.yml for $TAG"

@@ -59,7 +59,7 @@ Spec: `docs/superpowers/specs/2026-11-17-p2-g2-design.md`. Plan: `docs/superpowe
 | Core | Ghi lại client (`client_kind`, `client_name`) cho `task.create`, `permission.respond`, `review.decide`. |
 | Đóng gói | `pnpm run package:vsix` tạo `dist/vsix/orchestra-<version>-<target>.vsix` cho nền tảng hiện tại. CI build đủ 5 nền tảng. |
 | G2 | `scripts/g2/run-g2.mjs` (driver), `scripts/g2/evidence.mjs` (chấm). |
-| Phát hành | `.github/workflows/ci.yml`, `.github/workflows/release-please.yml`, `release-please-config.json`, `.release-please-manifest.json`. Chưa chạy lần nào trên GitHub. |
+| Phát hành | `.github/workflows/ci.yml`, `.github/workflows/release-please.yml`, `.github/workflows/publish.yml`, `release-please-config.json`, `.release-please-manifest.json`. Chưa chạy lần nào trên GitHub. |
 
 Commit P2 ban đầu (2026-11-02..04) kết thúc ở `8831738`. Plan cũ: `docs/superpowers/plans/2026-11-02-p2-web-ui.md`, `docs/superpowers/plans/2026-11-02-p2-vscode-extension.md`.
 
@@ -70,7 +70,7 @@ Commit P2 ban đầu (2026-11-02..04) kết thúc ở `8831738`. Plan cũ: `docs
 - Chạy một lần G2 thật ngắn trên HEAD sau P2.19 (xem §1). Phải báo trước vì tốn hạn mức. P2.19 lại đổi cách kết nối lại và cách board xử lý lần phát lại, và chỉ mới chạy `--mock`.
 - Đặt `publisher` thật trong `packages/vscode/package.json` (đang là `orchestra`, tên tạm).
 - Bật **Allow GitHub Actions to create and approve pull requests** (Settings, Actions, General) để Release Please mở được PR.
-- Cấu hình OIDC trusted publishing cho publisher trên https://marketplace.visualstudio.com/manage (repo `kuon-bui/orchestra-ext`, workflow `.github/workflows/release-please.yml`), rồi đặt biến repo `VSCE_OIDC=true`. Chưa đặt thì release bỏ qua bước Marketplace kèm cảnh báo.
+- Cấu hình OIDC trusted publishing cho publisher trên https://marketplace.visualstudio.com/manage (repo `kuon-bui/orchestra-ext`, workflow `.github/workflows/publish.yml`), rồi đặt biến repo `VSCE_OIDC=true`. Chưa đặt thì release bỏ qua bước Marketplace kèm cảnh báo.
 - Thêm secret `OVSX_PAT` (Open VSX chưa có OIDC). Chi tiết ở `docs/usage-vscode.md` §4.1.
 - CI sau P2.19 chưa chạy trên GitHub (chưa push). Kiểm cả 3 hệ điều hành xanh sau khi push.
 - Đã xong ở P2.19: category hợp lệ (`AI`, `Chat`, `Other`), bỏ `"private": true`, icon PNG 128×128 trong VSIX. Nên xem icon trên trang Marketplace sau lần publish đầu (nét xanh trên nền trong suốt).

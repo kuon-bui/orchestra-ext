@@ -26,6 +26,11 @@ interface Job {
   steps?: Step[];
 }
 interface Workflow {
+  on?: Record<
+    string,
+    { inputs?: Record<string, { required?: boolean; type?: string; default?: unknown }> } | null
+  >;
+  permissions?: Record<string, string>;
   jobs: Record<string, Job>;
 }
 
@@ -44,6 +49,7 @@ const TARGETS: Record<string, string> = {
 
 const release = load('.github/workflows/release-please.yml');
 const ci = load('.github/workflows/ci.yml');
+const publish = load('.github/workflows/publish.yml');
 
 function jobOf(wf: Workflow, name: string): Job {
   const job = wf.jobs[name];
@@ -57,7 +63,7 @@ function allSteps(wf: Workflow): Step[] {
 
 describe('GitHub workflows', () => {
   it('every uses: is pinned by a full 40-hex commit SHA with its version tag in a trailing comment (P2.18 B7)', () => {
-    for (const { text, wf } of [release, ci]) {
+    for (const { text, wf } of [release, ci, publish]) {
       const uses = allSteps(wf)
         .map((s) => s.uses)
         .filter((u): u is string => typeof u === 'string');
@@ -77,6 +83,24 @@ describe('GitHub workflows', () => {
     expect(String(nodeOf(jobOf(ci.wf, 'package-win')))).toBe('25.9.0');
     expect(String(nodeOf(jobOf(release.wf, 'build')))).toBe('25.9.0');
     expect(String(nodeOf(jobOf(ci.wf, 'check')))).toBe('24');
+  });
+
+  it('ci runs only for pull requests, not for pushes to main', () => {
+    expect(Object.keys(ci.wf.on ?? {})).toEqual(['pull_request']);
+  });
+
+  it('release-please runs only when the pushed commit came from a merged PR into main', () => {
+    expect(Object.keys(release.wf.on ?? {})).toEqual(['push']);
+    const gate = jobOf(release.wf, 'from-pr');
+    expect(gate.permissions).toEqual({ contents: 'read', 'pull-requests': 'read' });
+    expect(gate.outputs?.merged_pr).toBe('${{ steps.check.outputs.merged_pr }}');
+    const run = gate.steps?.[0]?.run ?? '';
+    expect(run).toContain('commits/$SHA/pulls');
+    expect(run).toContain('.merged_at != null and .base.ref == "main"');
+    expect(gate.steps?.[0]?.env?.SHA).toBe('${{ github.sha }}');
+    const job = jobOf(release.wf, 'release-please');
+    expect(job.needs).toBe('from-pr');
+    expect(job.if).toBe("needs.from-pr.outputs.merged_pr == 'true'");
   });
 
   it('release-please job uses the pinned action with the config and manifest and exposes outputs', () => {
@@ -114,7 +138,45 @@ describe('GitHub workflows', () => {
     }
     expect(jobOf(release.wf, 'build').needs).toContain('release-please');
     expect(jobOf(release.wf, 'upload').needs).toContain('build');
-    expect(jobOf(release.wf, 'publish').needs).toContain('build');
+    // publish.yml downloads the VSIX files from the release, so it is started only after they are uploaded.
+    expect(jobOf(release.wf, 'publish').needs).toContain('upload');
+  });
+
+  it('release-please dispatches publish.yml with the release tag instead of publishing itself', () => {
+    const job = jobOf(release.wf, 'publish');
+    expect(job.permissions).toEqual({ actions: 'write' });
+    const steps = job.steps ?? [];
+    expect(steps).toHaveLength(1);
+    expect(steps[0]?.run).toContain('gh workflow run publish.yml');
+    expect(steps[0]?.run).toContain('-f tag="$TAG"');
+    expect(steps[0]?.env?.TAG).toBe('${{ needs.release-please.outputs.tag_name }}');
+    expect(release.text).not.toContain('vsce publish');
+    expect(release.text).not.toContain('ovsx publish');
+    expect(release.text).not.toContain('secrets.');
+  });
+
+  it('publish.yml runs only by workflow_dispatch with a required tag and per-registry switches', () => {
+    expect(Object.keys(publish.wf.on ?? {})).toEqual(['workflow_dispatch']);
+    const inputs = publish.wf.on?.workflow_dispatch?.inputs ?? {};
+    expect(inputs.tag).toMatchObject({ required: true, type: 'string' });
+    expect(inputs.marketplace).toMatchObject({ type: 'boolean', default: true });
+    expect(inputs.openvsx).toMatchObject({ type: 'boolean', default: true });
+    expect(publish.wf.permissions).toEqual({ contents: 'read' });
+    expect(jobOf(publish.wf, 'publish').concurrency).toEqual({
+      group: 'publish-${{ inputs.tag }}',
+      'cancel-in-progress': false,
+    });
+  });
+
+  it('publish.yml downloads the release VSIX files and checks them against SHA256SUMS', () => {
+    const steps = jobOf(publish.wf, 'publish').steps ?? [];
+    const dl = steps.find((s) => s.run?.includes('gh release download'));
+    expect(dl?.env).toEqual({ GH_TOKEN: '${{ github.token }}', TAG: '${{ inputs.tag }}' });
+    expect(dl?.run).toContain("--pattern '*.vsix' --pattern SHA256SUMS");
+    expect(dl?.run).toContain('sha256sum --check --strict');
+    const publishSteps = steps.filter((s) => /(vsce|ovsx) publish/.test(s.run ?? ''));
+    expect(publishSteps.length).toBe(2);
+    for (const s of publishSteps) expect(steps.indexOf(s)).toBeGreaterThan(steps.indexOf(dl as Step));
   });
 
   it('upload job uploads VSIX, SEA binaries and SHA256SUMS to the release with contents: write', () => {
@@ -131,12 +193,12 @@ describe('GitHub workflows', () => {
   });
 
   it('publish runs the locked vsce (OIDC) and ovsx (PAT) from the tag, secrets only in the Open VSX step (P2.20)', () => {
-    const job = jobOf(release.wf, 'publish');
+    const job = jobOf(publish.wf, 'publish');
     // No job-level env: every other step (checkout, install, download) runs without a secret.
     expect(job.env).toBeUndefined();
     const steps = job.steps ?? [];
     const checkout = steps.find((s) => s.uses?.startsWith('actions/checkout@'));
-    expect(checkout?.with?.ref).toBe('${{ needs.release-please.outputs.tag_name }}');
+    expect(checkout?.with?.ref).toBe('${{ inputs.tag }}');
     expect(steps.some((s) => s.run === 'pnpm install --frozen-lockfile')).toBe(true);
 
     // Marketplace: trusted publishing (OIDC), opt-in through the VSCE_OIDC repository variable.
@@ -148,12 +210,12 @@ describe('GitHub workflows', () => {
     expect(vsce?.run).toContain('--skip-duplicate');
     expect(vsce?.run).not.toContain('npx');
     expect(vsce?.run).not.toContain('--pat');
-    expect(vsce?.if).toBe("${{ vars.VSCE_OIDC == 'true' }}");
+    expect(vsce?.if).toBe("${{ inputs.marketplace && vars.VSCE_OIDC == 'true' }}");
     expect(vsce?.env).toBeUndefined();
     // Without the variable a separate step warns instead of failing the exchange.
     const skipped = steps.find((s) => s.run?.includes('Marketplace publish skipped'));
     expect(skipped).toBeDefined();
-    expect(skipped?.if).toBe("${{ vars.VSCE_OIDC != 'true' }}");
+    expect(skipped?.if).toBe("${{ inputs.marketplace && vars.VSCE_OIDC != 'true' }}");
     expect(skipped?.run).toContain(
       '::warning::Marketplace publish skipped: set the repository variable VSCE_OIDC=true after configuring trusted publishing for the publisher',
     );
@@ -165,6 +227,7 @@ describe('GitHub workflows', () => {
     expect(ovsx?.run).not.toContain('npx');
     expect(ovsx?.run).toContain('--packagePath');
     expect(ovsx?.run).toContain('--skip-duplicate');
+    expect(ovsx?.if).toBe('${{ inputs.openvsx }}');
     expect(ovsx?.env).toEqual({ OVSX_PAT: '${{ secrets.OVSX_PAT }}' });
     expect(ovsx?.run).toContain('if [ -z "$OVSX_PAT" ]');
     expect(ovsx?.run).toContain('::warning::');
@@ -176,8 +239,7 @@ describe('GitHub workflows', () => {
   });
 
   it('no workflow mentions VSCE_PAT any more (P2.20)', () => {
-    expect(release.text).not.toContain('VSCE_PAT');
-    expect(ci.text).not.toContain('VSCE_PAT');
+    for (const { text } of [release, ci, publish]) expect(text).not.toContain('VSCE_PAT');
   });
 
   it('ovsx is an exact-pinned root devDependency and vsce an exact one of the extension', () => {
@@ -188,8 +250,11 @@ describe('GitHub workflows', () => {
   });
 
   it('build and publish check out without persisting the token in .git/config (P2.19 M4)', () => {
-    for (const name of ['build', 'publish']) {
-      const checkouts = (jobOf(release.wf, name).steps ?? []).filter((s) => s.uses?.startsWith('actions/checkout@'));
+    for (const [wf, name] of [
+      [release.wf, 'build'],
+      [publish.wf, 'publish'],
+    ] as const) {
+      const checkouts = (jobOf(wf, name).steps ?? []).filter((s) => s.uses?.startsWith('actions/checkout@'));
       expect(checkouts.length, name).toBeGreaterThan(0);
       for (const c of checkouts) {
         expect(c.with?.['persist-credentials'], name).toBe(false);
@@ -199,18 +264,20 @@ describe('GitHub workflows', () => {
   });
 
   it('jobs declare minimal permissions', () => {
-    for (const [name, job] of Object.entries(release.wf.jobs)) {
-      expect(job.permissions, name).toBeDefined();
+    for (const wf of [release.wf, publish.wf]) {
+      for (const [name, job] of Object.entries(wf.jobs)) {
+        expect(job.permissions, name).toBeDefined();
+      }
     }
     expect(jobOf(release.wf, 'build').permissions?.contents).toBe('read');
-    expect(jobOf(release.wf, 'publish').permissions?.contents).toBe('read');
+    expect(jobOf(publish.wf, 'publish').permissions?.contents).toBe('read');
   });
 
-  it('only the publish job may request an OIDC token (id-token: write) (P2.20)', () => {
-    expect(jobOf(release.wf, 'publish').permissions).toEqual({ contents: 'read', 'id-token': 'write' });
-    for (const wf of [release.wf, ci.wf]) {
+  it('only the publish job of publish.yml may request an OIDC token (id-token: write) (P2.20)', () => {
+    expect(jobOf(publish.wf, 'publish').permissions).toEqual({ contents: 'read', 'id-token': 'write' });
+    for (const wf of [release.wf, ci.wf, publish.wf]) {
       for (const [name, job] of Object.entries(wf.jobs)) {
-        if (wf === release.wf && name === 'publish') continue;
+        if (wf === publish.wf && name === 'publish') continue;
         expect(job.permissions?.['id-token'], name).toBeUndefined();
       }
     }
