@@ -9,12 +9,13 @@ describe('McpDefinitionProvider', () => {
     const disposable = registerMcpDefinitionProvider({
       vscode: mockVscode as unknown as typeof vscode,
       workspaceRoot: '/test/repo',
+      corePath: () => '/ext/bin/orchestra-core',
     });
 
     expect(disposable).toBeUndefined();
   });
 
-  it('registers MCP server definition provider when vscode.lm is available', async () => {
+  it('mcp provider launches the resolved core with mcp --repo <root>', async () => {
     let registeredId = '';
     let registeredProvider: {
       provideMcpServerDefinitions: () => Promise<Array<{ label: string; command: string; args: string[] }>>;
@@ -43,7 +44,7 @@ describe('McpDefinitionProvider', () => {
     const disposable = registerMcpDefinitionProvider({
       vscode: mockVscode as unknown as typeof vscode,
       workspaceRoot: '/test/repo',
-      shimPath: '/custom/bin/orchestra',
+      corePath: () => '/ext/bin/orchestra-core',
     });
 
     expect(disposable).toBeDefined();
@@ -53,7 +54,24 @@ describe('McpDefinitionProvider', () => {
     const definitions = await registeredProvider!.provideMcpServerDefinitions();
     expect(definitions).toHaveLength(1);
     expect(definitions[0]?.label).toBe('Orchestra');
-    expect(definitions[0]?.command).toBe('/custom/bin/orchestra');
+    expect(definitions[0]?.command).toBe('/ext/bin/orchestra-core');
     expect(definitions[0]?.args).toEqual(['mcp', '--repo', '/test/repo']);
+  });
+
+  it('offers no server while the core cannot be found', async () => {
+    let provider: { provideMcpServerDefinitions: () => Promise<unknown[]> | unknown[] } | undefined;
+    registerMcpDefinitionProvider({
+      vscode: {
+        lm: {
+          registerMcpServerDefinitionProvider: (_id: string, p: unknown) => {
+            provider = p as typeof provider;
+            return { dispose: () => {} };
+          },
+        },
+      } as unknown as typeof vscode,
+      workspaceRoot: '/test/repo',
+      corePath: () => undefined,
+    });
+    expect(await provider!.provideMcpServerDefinitions()).toEqual([]);
   });
 });

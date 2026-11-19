@@ -1,10 +1,15 @@
 import type * as vscode from 'vscode';
-import { getDefaultShimPath } from './chat-hosts.ts';
 
 export type McpDefinitionProviderOptions = {
   vscode?: typeof vscode;
   workspaceRoot: string;
-  shimPath?: string;
+  /**
+   * The core binary this extension runs (resolved like CoreManager does: setting, else the bundled one); undefined
+   * when none is found. Asked each time VS Code wants the definitions, so a changed setting applies.
+   */
+  corePath: () => string | undefined;
+  /** Extra environment for the server process (the machine-only `orchestra.coreEnv`). */
+  env?: () => Record<string, string>;
 };
 
 export function registerMcpDefinitionProvider(
@@ -38,27 +43,38 @@ export function registerMcpDefinitionProvider(
         label: string,
         command: string,
         args: string[],
+        env?: Record<string, string | number | null>,
       ) => unknown;
     }
   );
 
-  const shim = options.shimPath ?? getDefaultShimPath();
   const provider = {
+    // The core itself, not the `orchestra` shim: the shim may be missing, off PATH or from another core version.
     provideMcpServerDefinitions: () => {
+      const core = options.corePath();
+      if (!core) return [];
       const StdioDef =
         lm.McpStdioServerDefinition ??
         (class {
           readonly label: string;
           readonly command: string;
           readonly args: string[];
-          constructor(label: string, command: string, args: string[]) {
+          readonly env?: Record<string, string | number | null>;
+          constructor(label: string, command: string, args: string[], env?: Record<string, string | number | null>) {
             this.label = label;
             this.command = command;
             this.args = args;
+            if (env) this.env = env;
           }
         });
 
-      return [new StdioDef('Orchestra', shim, ['mcp', '--repo', options.workspaceRoot])];
+      const env = options.env?.();
+      const args = ['mcp', '--repo', options.workspaceRoot];
+      return [
+        env && Object.keys(env).length > 0
+          ? new StdioDef('Orchestra', core, args, env)
+          : new StdioDef('Orchestra', core, args),
+      ];
     },
   };
 

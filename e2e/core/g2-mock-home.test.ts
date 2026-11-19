@@ -18,12 +18,15 @@ describe('writeMockHome (run-g2.mjs --mock)', () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('declares only claude and 9router, both as the mock agent on the g2-ide scenario', () => {
+  it('declares claude and 9router as the mock agent on the g2-ide scenario, and agy as not installed', () => {
     const { home } = writeMockHome(tmpDir);
     expect(home).toBe(tmpDir);
 
     const cfg = JSON.parse(readFileSync(path.join(home, 'config.json'), 'utf8'));
-    expect(Object.keys(cfg.agents).sort()).toEqual(['9router', 'claude']);
+    expect(Object.keys(cfg.agents).sort()).toEqual(['9router', 'agy', 'claude']);
+    // The built-in agy is the user's real Antigravity CLI (P3.2): a mock run must never launch it.
+    expect(cfg.agents.agy.command).toBe(path.join(home, 'agy-not-installed'));
+    expect(existsSync(cfg.agents.agy.command)).toBe(false);
     expect(G2_MOCK_SCENARIO_DIR).toBe(path.join(SCENARIOS_ROOT, 'g2-ide'));
 
     for (const id of ['claude', '9router']) {
