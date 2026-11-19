@@ -337,19 +337,30 @@ describe('GitHub workflows', () => {
     for (const c of checkouts) expect(c.with?.['persist-credentials']).toBe(false);
   });
 
-  it('windows check turns off Defender real-time scanning before the tests (P3.13)', () => {
-    const steps = jobOf(ci.wf, 'check').steps ?? [];
-    const defender = steps.findIndex((s) => (s.run ?? '').includes('Set-MpPreference -DisableRealtimeMonitoring $true'));
-    const test = steps.findIndex((s) => s.run === 'pnpm test');
-    expect(defender).toBeGreaterThanOrEqual(0);
-    expect(defender).toBeLessThan(test);
-    expect(steps[defender]?.if).toMatch(/runner\.os == 'Windows'/);
+  it('windows tests run in 3 shards; typecheck and lint once per OS (P3.13)', () => {
+    // A 4-vCPU Windows runner took 13-20 min for `pnpm test` (git and process spawns are slow there).
+    const job = jobOf(ci.wf, 'check');
+    const include = (job.strategy?.matrix?.include ?? []) as unknown as { os: string; shard: string }[];
+    expect(include).toEqual([
+      { os: 'ubuntu-latest', shard: '1/1' },
+      { os: 'macos-latest', shard: '1/1' },
+      { os: 'windows-latest', shard: '1/3' },
+      { os: 'windows-latest', shard: '2/3' },
+      { os: 'windows-latest', shard: '3/3' },
+    ]);
+    const steps = job.steps ?? [];
+    expect(steps.find((s) => s.run?.includes('vitest run'))?.run).toContain('--shard=${{ matrix.shard }}');
+    for (const run of ['pnpm typecheck', 'pnpm lint']) {
+      expect(steps.find((s) => s.run === run)?.if).toMatch(/startsWith\(matrix\.shard, '1\/'\)/);
+    }
+    expect(JSON.stringify(job)).not.toContain('Set-MpPreference');
   });
 
-  it('ci verifies the plugin against IntelliJ 2026.2 for a report, without failing the job (P3.13)', () => {
+  it('ci verifies the plugin against IntelliJ 2026.2 too, and fails on its problems (P3.13)', () => {
     const steps = jobOf(ci.wf, 'intellij').steps ?? [];
     const newer = steps.find((s) => /verifyPlugin .*-PverifyIdes=262\./.test(s.run ?? ''));
-    expect(newer?.['continue-on-error']).toBe(true);
+    expect(newer).toBeDefined();
+    expect(newer?.['continue-on-error']).toBeUndefined();
     const report = steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
     expect(report?.if).toBe('always()');
     expect(String(report?.with?.path)).toContain('intellij/build/reports/pluginVerifier');

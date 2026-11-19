@@ -5,6 +5,7 @@ import org.cef.browser.CefFrame
 import org.cef.callback.CefCallback
 import org.cef.handler.CefRequestHandlerAdapter
 import org.cef.handler.CefResourceHandler
+import org.cef.handler.CefResourceHandlerAdapter
 import org.cef.handler.CefResourceRequestHandler
 import org.cef.handler.CefResourceRequestHandlerAdapter
 import org.cef.misc.BoolRef
@@ -105,7 +106,12 @@ class BoardRequestHandler : CefRequestHandlerAdapter() {
     }
 }
 
-private class StaticResourceHandler(private val resource: BoardResource?) : CefResourceHandler {
+/**
+ * Extends the adapter rather than implementing [CefResourceHandler]: JCEF in IntelliJ 2026.2 added abstract `open`,
+ * `read` and `skip`, which the adapter implements in their backwards-compatible form (CEF then calls
+ * `processRequest`/`readResponse` below). Implementing the interface directly fails there with AbstractMethodError.
+ */
+private class StaticResourceHandler(private val resource: BoardResource?) : CefResourceHandlerAdapter() {
     private var offset = 0
 
     override fun processRequest(request: CefRequest, callback: CefCallback): Boolean {

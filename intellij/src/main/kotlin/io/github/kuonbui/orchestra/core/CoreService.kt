@@ -1,11 +1,9 @@
 package io.github.kuonbui.orchestra.core
 
-import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationNamesInfo
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
-import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.project.Project
 import io.github.kuonbui.orchestra.settings.OrchestraSettings
 import kotlinx.coroutines.CoroutineScope
@@ -21,8 +19,13 @@ import java.nio.file.Path
 
 const val PLUGIN_ID = "io.github.kuonbui.orchestra"
 
-/** The plugin's version (patched into plugin.xml from intellij/gradle.properties), sent as `clientVersion`. */
-fun pluginVersion(): String = PluginManagerCore.getPlugin(PluginId.getId(PLUGIN_ID))?.version ?: "0.0.0"
+/**
+ * The plugin's version (intellij/gradle.properties, also patched into plugin.xml), sent as `clientVersion`. Read from
+ * a resource the build writes: `PluginManagerCore.getPlugin` is internal API in IntelliJ 2026.2.
+ */
+fun pluginVersion(): String = CoreService::class.java.getResourceAsStream("/orchestra-plugin.properties")
+    ?.use { stream -> java.util.Properties().apply { load(stream) }.getProperty("version") }
+    ?: "0.0.0"
 
 /**
  * The project's connection to its Orchestra core (spec §5.4.2). All I/O runs off the EDT on [scope]; closing the

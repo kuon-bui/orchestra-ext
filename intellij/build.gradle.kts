@@ -40,6 +40,14 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
+// The plugin reads its own version from this resource (`pluginVersion()`), not from the platform's plugin manager,
+// whose getPlugin is internal API in IntelliJ 2026.2.
+tasks.processResources {
+    val pluginVersion = providers.gradleProperty("pluginVersion")
+    inputs.property("pluginVersion", pluginVersion)
+    filesMatching("orchestra-plugin.properties") { expand("pluginVersion" to pluginVersion.get()) }
+}
+
 intellijPlatform {
     pluginConfiguration {
         version = providers.gradleProperty("pluginVersion")

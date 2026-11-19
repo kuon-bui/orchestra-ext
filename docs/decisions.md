@@ -358,3 +358,17 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
   - Windows chậm không phải do P3: job `check` trên Windows mất 11–18 phút từ trước nhánh này. So từng file với Ubuntu trong cùng lần chạy: chậm 3 lần nói chung, 10–15 lần ở các test dùng nhiều `git` và spawn tiến trình (workspace-manager, scheduler, task-service, permission-broker).
     - Job `check` trên Windows giờ tắt quét thời gian thực của Defender trước khi cài và chạy test.
     - Harness e2e chờ core khởi động tối đa 60 s (trước là 30 s; test được 120 s).
+  - **3 lỗi với IntelliJ 2026.2 (đã sửa).** Báo cáo verifier (artifact của CI) cho thấy cả ba đều từ `StaticResourceHandler`, lớp phục vụ board. Nó cài trực tiếp `org.cef.handler.CefResourceHandler`, mà JCEF của 2026.2 (`…-api-1.21-262-b37`) thêm ba method abstract `open`, `read`, `skip`. Trên 2026.2, mở board sẽ ném `AbstractMethodError`.
+    - Sửa: kế thừa `CefResourceHandlerAdapter`. Đọc bytecode của adapter 262 (tải jar từ kho Maven của JetBrains) thì thấy:
+      - `open` đặt `handle_request = false` rồi trả `false`;
+      - `read` đặt `bytes_read = -1` rồi trả `false`;
+      - với CEF, đây là cách báo "gọi `processRequest`/`readResponse` như cũ", tức là đúng code hiện có của plugin;
+      - adapter cũng có trong 2026.1, nên một mã nguồn chạy được cả hai bản.
+    - Chỗ dùng internal API `PluginManagerCore.getPlugin` (`pluginVersion()`) được thay bằng file resource `orchestra-plugin.properties`, do `processResources` ghi từ `pluginVersion` trong `gradle.properties`. Có test so với `gradle.properties`.
+    - Bước verify 2026.2 trong CI giờ chặn job (bỏ `continue-on-error`).
+  - **Windows chậm (sửa lại):** tắt Defender không giúp gì; job Windows sau khi tắt mất 20 phút. Các file test vốn đã chạy song song: chạy thử ở máy dev thấy test của nhiều file xen kẽ nhau. Nút thắt là runner Windows chỉ có 4 vCPU, trong khi test spawn rất nhiều `git`, `node` và mock agent.
+    - Job `check` giờ có tên `check (<os>, <shard>)`. Windows chạy 3 job song song, mỗi job `vitest run --shard=i/3`; Ubuntu và macOS chạy `1/1`. Typecheck và lint chỉ chạy ở shard 1 của mỗi hệ điều hành.
+    - Kiểm ở máy dev: 3 shard lần lượt có 39, 39 và 39 file, đủ 117.
+    - Bước tắt Defender đã bỏ.
+    - Repo không có branch protection, nên đổi tên check không ảnh hưởng gì.
+  - macOS: test `watch.test.ts > creates directory and attaches watcher…` chập chờn từ trước (làm `main` đỏ ở `f2de2fb`). FSEvents có thể bỏ lỡ sự kiện trong lúc watcher vừa khởi động, nên test giờ chờ 300 ms rồi mới ghi file.

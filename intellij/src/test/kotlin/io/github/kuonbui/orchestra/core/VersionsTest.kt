@@ -7,6 +7,14 @@ import org.junit.jupiter.api.Test
 
 class VersionsTest {
     @Test
+    fun `plugin version comes from the build, not from the platform's plugin manager`() {
+        val gradleVersion = java.util.Properties().apply {
+            java.nio.file.Files.newBufferedReader(java.nio.file.Path.of("gradle.properties")).use { load(it) }
+        }.getProperty("pluginVersion")
+        assertEquals(gradleVersion, pluginVersion())
+    }
+
+    @Test
     fun `0_2_0 is older than 0_10_0`() {
         assertTrue(compareVersions("0.2.0", "0.10.0") < 0)
         assertTrue(compareVersions("1.0.0", "0.9.9") > 0)
