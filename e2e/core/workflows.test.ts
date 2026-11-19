@@ -327,4 +327,15 @@ describe('GitHub workflows', () => {
     const checkouts = (jobOf(release.wf, 'intellij').steps ?? []).filter((s) => s.uses?.startsWith('actions/checkout@'));
     for (const c of checkouts) expect(c.with?.['persist-credentials']).toBe(false);
   });
+
+  it('intellij jobs free runner disk before the IDE downloads (P3.13)', () => {
+    // The first CI run failed with "No space left on device" while verifyPlugin downloaded the IDE.
+    for (const job of [jobOf(ci.wf, 'intellij'), jobOf(release.wf, 'intellij')]) {
+      const steps = job.steps ?? [];
+      const free = steps.findIndex((s) => /rm -rf .*\/usr\/local\/lib\/android/.test(s.run ?? ''));
+      const java = steps.findIndex((s) => s.uses?.startsWith('actions/setup-java@'));
+      expect(free).toBeGreaterThanOrEqual(0);
+      expect(free).toBeLessThan(java);
+    }
+  });
 });

@@ -343,3 +343,4 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
     - Lời nhắc `missingResultPrompt` ("commands are refused") giữ nguyên. Nó đã chạy đúng với agy thật, và đổi câu chữ thì phải chạy lại G3 thật.
     - `read_only` → `plan` của agy và health check của agy (mỗi lần kiểm mở một session `agy acp`) chuyển sang P4 (`docs/roadmap.md`).
     - Phần sửa trong `CoreDownloadTask.kt` không có test đơn vị, vì nó cần `ProgressManager` của IntelliJ. Chỉ được kiểm bằng biên dịch và đọc lại.
+  - CI lần đầu (PR #5): job `intellij` hỏng vì runner hết đĩa ("No space left on device", còn 54 MB) khi `verifyPlugin` tải IntelliJ IDEA 2026.2.5 để kiểm. Cả job `intellij` của `ci.yml` và của `release-please.yml` giờ có bước "Free runner disk" chạy trước `setup-java`. Bước này xoá Android SDK, .NET, GHC và CodeQL có sẵn trên runner, rồi in `df -h /`. Có test trong `e2e/core/workflows.test.ts`.
