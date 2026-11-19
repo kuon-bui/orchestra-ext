@@ -94,6 +94,9 @@ export type PlanRecord = {
   body: PlanV1;
   status: 'proposed' | 'approved' | 'superseded';
   createdAt: number;
+  /** Client that approved this plan; null/absent when the planner auto-approved it or before P3.3. */
+  approvedByKind?: 'cli' | 'ide' | 'probe' | null;
+  approvedByName?: string | null;
 };
 
 export type SubtaskRecord = {

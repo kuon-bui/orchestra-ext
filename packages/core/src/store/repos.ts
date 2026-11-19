@@ -57,6 +57,8 @@ const PLAN_FIELDS: Fields<PlanRecord> = {
   body: json('body_json'),
   status: plain('status'),
   createdAt: plain('created_at'),
+  approvedByKind: plain('approved_by_kind'),
+  approvedByName: plain('approved_by_name'),
 };
 
 const SUBTASK_FIELDS: Fields<SubtaskRow> = {

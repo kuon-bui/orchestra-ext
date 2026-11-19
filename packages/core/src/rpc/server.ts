@@ -491,7 +491,7 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
 
       case 'plan.approve': {
         if (!taskService) throw new OrchestraError(ErrorCodes.InvalidState, 'TaskService not configured');
-        await taskService.approvePlan(String(params['taskId']), Number(params['version']));
+        await taskService.approvePlan(String(params['taskId']), Number(params['version']), clientRefOf(conn));
         return null;
       }
 

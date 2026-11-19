@@ -458,8 +458,11 @@ export class TaskService {
     );
   }
 
-  /** Approves a proposed plan, materialises its subtasks (roots become `ready`) and starts the task. */
-  approvePlan(taskId: string, version: number): Promise<void> {
+  /**
+   * Approves a proposed plan, materialises its subtasks (roots become `ready`) and starts the task.
+   * `client` is the approving connection; it is absent when the planner auto-approves.
+   */
+  approvePlan(taskId: string, version: number, client?: ClientRef): Promise<void> {
     return this.mutex.run(taskId, () =>
       this.publisher.transact((append) => {
         const task = this.store.tasks.get(taskId);
@@ -484,12 +487,22 @@ export class TaskService {
           throw new OrchestraError(ErrorCodes.PlanInvalid, `plan version ${version} is invalid`, { errors });
         }
 
-        this.store.plans.update(plan.id, { status: 'approved' });
+        this.store.plans.update(plan.id, {
+          status: 'approved',
+          approvedByKind: client?.clientKind ?? null,
+          approvedByName: client?.clientName ?? null,
+        });
         append({
           taskId,
           type: 'plan.approved',
           ts: this.clock.now(),
-          payload: { planId: plan.id, version, subtaskCount: plan.body.subtasks.length },
+          payload: {
+            planId: plan.id,
+            version,
+            subtaskCount: plan.body.subtasks.length,
+            ...(client ? { clientKind: client.clientKind } : {}),
+            ...(client?.clientName ? { clientName: client.clientName } : {}),
+          },
         });
 
         const existingSubtasks = this.store.subtasks.listByTask(taskId);

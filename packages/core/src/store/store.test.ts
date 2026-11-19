@@ -53,8 +53,8 @@ describe('migrate', () => {
     const db = openDb(path.join(tmp, 'm.db'));
     try {
       expect(currentVersion(db)).toBe(0);
-      expect(migrate(db)).toBe(8);
-      expect(migrate(db)).toBe(8);
+      expect(migrate(db)).toBe(9);
+      expect(migrate(db)).toBe(9);
       const tables = db.sqlite
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -107,7 +107,7 @@ describe('migrate', () => {
     }
   });
 
-  it('migrates a version 7 database to version 8 and old rows read back with NULLs', () => {
+  it('migrates a version 7 database to the latest version and old rows read back with NULLs', () => {
     const db = openDb(path.join(tmp, 'v7.db'));
     try {
       const all = readMigrations(path.join(import.meta.dirname, 'migrations'));
@@ -129,8 +129,8 @@ describe('migrate', () => {
         `INSERT INTO permission_requests (id, run_id, tool, detail_json, created_at) VALUES ('p-old', 'r-old', 'term', '{}', 1)`,
       );
 
-      expect(migrate(db)).toBe(8);
-      expect(currentVersion(db)).toBe(8);
+      expect(migrate(db)).toBe(9);
+      expect(currentVersion(db)).toBe(9);
 
       const taskRow = db.sqlite
         .prepare('SELECT created_by_kind, created_by_name FROM tasks WHERE id = ?')
@@ -148,6 +148,35 @@ describe('migrate', () => {
     }
   });
 
+  it('migration 009 adds nullable columns to existing plans (P3.3)', () => {
+    const db = openDb(path.join(tmp, 'v8.db'));
+    try {
+      const all = readMigrations(path.join(import.meta.dirname, 'migrations'));
+      for (const m of all.filter((x) => x.version <= 8)) {
+        db.transaction(() => {
+          db.sqlite.exec(m.sql);
+          db.sqlite.exec(`PRAGMA user_version = ${m.version}`);
+        });
+      }
+      db.sqlite.exec(
+        `INSERT INTO tasks (id, title, description, state, mode, base_commit, integration_branch, created_at, updated_at) VALUES ('t-old', 'Old Task', 'desc', 'running', 'auto', 'c1', 'b1', 1, 1)`,
+      );
+      db.sqlite.exec(
+        `INSERT INTO plans (id, task_id, version, author_agent, body_json, status, created_at) VALUES ('p-old', 't-old', 1, 'planner', '{}', 'approved', 1)`,
+      );
+
+      expect(migrate(db)).toBe(9);
+
+      const planRow = db.sqlite
+        .prepare('SELECT approved_by_kind, approved_by_name FROM plans WHERE id = ?')
+        .get('p-old') as Record<string, unknown>;
+      expect(planRow.approved_by_kind).toBeNull();
+      expect(planRow.approved_by_name).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
   it('handles concurrent migrations idempotently without failing', () => {
     const dbFile = path.join(tmp, 'concurrent.db');
     const db1 = openDb(dbFile);
@@ -155,10 +184,10 @@ describe('migrate', () => {
     try {
       const v1 = migrate(db1);
       const v2 = migrate(db2);
-      expect(v1).toBe(8);
-      expect(v2).toBe(8);
-      expect(currentVersion(db1)).toBe(8);
-      expect(currentVersion(db2)).toBe(8);
+      expect(v1).toBe(9);
+      expect(v2).toBe(9);
+      expect(currentVersion(db1)).toBe(9);
+      expect(currentVersion(db2)).toBe(9);
     } finally {
       db1.close();
       db2.close();
@@ -505,6 +534,6 @@ describe('openStore', () => {
     store = undefined;
     const again = open();
     expect(again.tasks.get(t.id)?.id).toBe(t.id);
-    expect(currentVersion(again.db)).toBe(8);
+    expect(currentVersion(again.db)).toBe(9);
   });
 });

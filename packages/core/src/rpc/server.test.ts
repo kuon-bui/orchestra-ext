@@ -563,6 +563,59 @@ describe('RpcServer', () => {
     ws.close();
   });
 
+  it('plan.approve over RPC stores the connection client kind and name (P3.3)', async () => {
+    const bus = createEventBus();
+    const events: CoreEvent[] = [];
+    bus.on('*', (e) => events.push(e));
+    const workspace = new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) });
+    const taskService = new TaskService({ store: fx.store, bus, clock: systemClock, workspace });
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      workspace,
+      logger: createTestLogger(),
+    });
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'Visual Studio Code',
+      clientKind: 'ide',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+    const { taskId } = await callRpc<{ taskId: string }>(ws, 2, 'task.create', {
+      title: 'Approve',
+      description: 'd',
+      mode: 'auto',
+    });
+    await taskService.transitionTask(taskId, 'planning');
+    await taskService.savePlan(
+      taskId,
+      {
+        summary: 'plan',
+        subtasks: [
+          { key: 'S1', title: 'Sub 1', description: 'do it', paths: ['src/a.ts'], acceptance: ['done'], dependsOn: [] },
+        ],
+      },
+      'planner',
+    );
+    await taskService.transitionTask(taskId, 'awaiting_plan_approval');
+
+    await callRpc(ws, 3, 'plan.approve', { taskId, version: 1 });
+
+    const plan = fx.store.plans.listByTask(taskId)[0];
+    expect(plan?.approvedByKind).toBe('ide');
+    expect(plan?.approvedByName).toBe('Visual Studio Code');
+    const approved = events.find((e) => e.type === 'plan.approved');
+    expect(approved?.payload).toMatchObject({ clientKind: 'ide', clientName: 'Visual Studio Code' });
+    ws.close();
+  });
+
   it('validates clientKind and ignores invalid strings', async () => {
     server = await createRpcServer({
       repoPath: repo.path,
