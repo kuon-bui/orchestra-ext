@@ -44,3 +44,25 @@ jobs:
           name: vsix-win32-x64
           path: dist/vsix/*.vsix
           if-no-files-found: error
+
+  # The IntelliJ plugin (spec §5.6): Kotlin tests (the integration test starts the core from source with Node), the
+  # dev zip (no core checksum table) and the Plugin Verifier against IntelliJ IDEA 2026.1 and the newest IDE releases.
+  intellij:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:web
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Test, build and verify the plugin
+        working-directory: intellij
+        run: ./gradlew test buildPlugin verifyPlugin --console=plain

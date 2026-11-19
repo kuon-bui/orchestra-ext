@@ -48,7 +48,7 @@ class CoreSupervisor(
     private val clientName: String,
     private val clientVersion: String,
     /** The command that runs the core (`[core]`, or `[node, main.ts]` from source); null when none is found. */
-    private val locateCore: () -> List<String>?,
+    private val locateCore: suspend () -> List<String>?,
     private val coreEnv: () -> Map<String, String> = { emptyMap() },
     private val scope: CoroutineScope,
     private val now: () -> Long = System::currentTimeMillis,

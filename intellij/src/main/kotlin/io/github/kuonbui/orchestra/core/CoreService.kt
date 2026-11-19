@@ -29,13 +29,20 @@ fun pluginVersion(): String = PluginManagerCore.getPlugin(PluginId.getId(PLUGIN_
  * project closes this client's connection but never stops the core.
  */
 @Service(Service.Level.PROJECT)
-class CoreService(project: Project, private val scope: CoroutineScope) : Disposable {
+class CoreService(private val project: Project, private val scope: CoroutineScope) : Disposable {
     private val pluginVersion = pluginVersion()
     private val supervisor = CoreSupervisor(
         repo = Path.of(project.basePath ?: System.getProperty("user.home")),
         clientName = ApplicationNamesInfo.getInstance().fullProductName,
         clientVersion = pluginVersion,
-        locateCore = { CoreLocator.locate(pluginVersion)?.let { listOf(it.toString()) } },
+        locateCore = {
+            when (val found = CoreLocator.resolve(pluginVersion)) {
+                is CoreLocator.Resolution.Found -> listOf(found.path.toString())
+                is CoreLocator.Resolution.Download ->
+                    listOf(downloadCoreWithProgress(project, found.asset, found.dest) { retry() }.toString())
+                is CoreLocator.Resolution.Unavailable -> throw CoreUnavailableException(found.message)
+            }
+        },
         coreEnv = { OrchestraSettings.getInstance().coreEnv },
         scope = CoroutineScope(scope.coroutineContext + Dispatchers.IO),
     )
@@ -64,7 +71,7 @@ class CoreService(project: Project, private val scope: CoroutineScope) : Disposa
 
     suspend fun connection(): CoreConnection = withContext(Dispatchers.IO) { supervisor.connection() }
 
-    fun retry() = supervisor.retry()
+    fun retry(): Unit = supervisor.retry()
 
     /** Connects (starting the core if needed) in the background; the state flow reports the outcome. */
     fun start() {

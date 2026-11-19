@@ -290,4 +290,47 @@ describe('GitHub workflows', () => {
     const upload = job.steps?.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
     expect(upload?.with?.path).toContain('dist/vsix');
   });
+
+  it('ci has an intellij job running gradle test, buildPlugin and verifyPlugin (P3.10)', () => {
+    const job = jobOf(ci.wf, 'intellij');
+    expect(job['runs-on']).toBe('ubuntu-latest');
+    const steps = job.steps ?? [];
+    expect(steps.some((s) => s.run?.includes('pnpm run build:web'))).toBe(true);
+    const java = steps.find((s) => s.uses?.startsWith('actions/setup-java@'));
+    expect(String(java?.with?.['java-version'])).toBe('21');
+    const gradle = steps.find((s) => s.run?.includes('./gradlew'));
+    expect(gradle?.run).toMatch(/\.\/gradlew .*test.*buildPlugin.*verifyPlugin/);
+    expect(JSON.stringify(gradle)).toContain('intellij');
+  });
+
+  it('release builds the plugin zip with the checksum table after build (P3.10)', () => {
+    const job = jobOf(release.wf, 'intellij');
+    expect(job.needs).toEqual(['release-please', 'build']);
+    expect(job.if).toMatch(/needs\.release-please\.outputs\.release_created\s*==\s*'true'/);
+    const steps = job.steps ?? [];
+    const download = steps.find((s) => s.uses?.startsWith('actions/download-artifact@'));
+    expect(download?.with?.pattern).toBe('release-*');
+    const text = steps.map((s) => s.run ?? '').join('\n');
+    expect(text).toContain('scripts/core-checksums.mjs');
+    expect(text).toMatch(/buildPlugin .*-PcoreChecksums=/);
+    const upload = steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
+    expect(upload?.with?.name).toBe('release-intellij');
+    // The upload job attaches the zip and lists it in SHA256SUMS.
+    expect(jobOf(release.wf, 'upload').needs).toContain('intellij');
+    const uploadRun = (jobOf(release.wf, 'upload').steps ?? []).map((s) => s.run ?? '').join('\n');
+    expect(uploadRun).toMatch(/sha256sum .*orchestra-intellij-\*\.zip/);
+  });
+
+  it('intellij jobs pin actions by sha and request no id-token (P3.10)', () => {
+    for (const job of [jobOf(ci.wf, 'intellij'), jobOf(release.wf, 'intellij')]) {
+      for (const s of job.steps ?? []) {
+        if (s.uses) expect(s.uses).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/);
+      }
+      expect(job.permissions?.['id-token']).toBeUndefined();
+      expect(JSON.stringify(job)).not.toMatch(/secrets\./);
+    }
+    expect(jobOf(release.wf, 'intellij').permissions).toEqual({ contents: 'read' });
+    const checkouts = (jobOf(release.wf, 'intellij').steps ?? []).filter((s) => s.uses?.startsWith('actions/checkout@'));
+    for (const c of checkouts) expect(c.with?.['persist-credentials']).toBe(false);
+  });
 });

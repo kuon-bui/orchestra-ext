@@ -1,3 +1,4 @@
+import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
@@ -47,6 +48,13 @@ intellijPlatform {
             untilBuild = provider { null }
         }
     }
+    pluginVerification {
+        ides {
+            // The build platform (since-build 261) and the newest IDE releases.
+            create(IntelliJPlatformType.IntellijIdea, providers.gradleProperty("platformVersion"))
+            recommended()
+        }
+    }
     buildSearchableOptions = false
     // No .form files or @NotNull instrumentation; the step needs javac in Gradle's own JVM, which may be a JRE.
     instrumentCode = false
@@ -65,8 +73,26 @@ val copyWebUi = tasks.register<Sync>("copyWebUi") {
         }
     }
 }
+// A release build passes `-PcoreChecksums=<file>` (scripts/core-checksums.mjs): the table is embedded as
+// /orchestra/core-checksums.json and the plugin downloads the matching core. Without it this is a dev build that never
+// downloads.
+val coreChecksums = providers.gradleProperty("coreChecksums")
+val copyCoreChecksums = tasks.register<Sync>("copyCoreChecksums") {
+    into(layout.buildDirectory.dir("generated/core-checksums"))
+    val table = coreChecksums.orNull?.let { file(it) }
+    if (table != null) {
+        from(table) {
+            into("orchestra")
+            rename { "core-checksums.json" }
+        }
+        doFirst {
+            if (!table.isFile) throw GradleException("-PcoreChecksums: $table does not exist")
+        }
+    }
+}
 sourceSets.main {
     resources.srcDir(copyWebUi.map { it.destinationDir.parentFile })
+    resources.srcDir(copyCoreChecksums.map { it.destinationDir })
 }
 
 tasks.test {
