@@ -3,7 +3,10 @@ package io.github.kuonbui.orchestra.core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -55,6 +58,11 @@ class CoreSupervisor(
 ) {
     private val stateFlow = MutableStateFlow<CoreState>(CoreState.Starting)
     val state: StateFlow<CoreState> = stateFlow.asStateFlow()
+
+    private val notificationsFlow = MutableSharedFlow<JsonObject>(extraBufferCapacity = 1024)
+
+    /** Every notification frame (events) of whichever connection is current; outlives reconnects. */
+    val notifications: SharedFlow<JsonObject> = notificationsFlow.asSharedFlow()
 
     private val policy = ReconnectPolicy(now)
     private val mutex = Mutex()
@@ -120,6 +128,9 @@ class CoreSupervisor(
         policy.onConnected()
         olderCoreNotice = olderCoreNotice(connection.coreVersion, clientVersion)
         stateFlow.value = CoreState.Connected(connection.coreVersion)
+        scope.launch {
+            connection.notifications.collect { frame -> if (current === connection) notificationsFlow.emit(frame) }
+        }
         scope.launch {
             connection.closed.first()
             if (!disposed && current === connection) {

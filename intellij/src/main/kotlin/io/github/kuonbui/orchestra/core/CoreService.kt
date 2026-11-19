@@ -10,7 +10,12 @@ import com.intellij.openapi.project.Project
 import io.github.kuonbui.orchestra.settings.OrchestraSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.withContext
 import java.nio.file.Path
 
@@ -24,18 +29,35 @@ fun pluginVersion(): String = PluginManagerCore.getPlugin(PluginId.getId(PLUGIN_
  * project closes this client's connection but never stops the core.
  */
 @Service(Service.Level.PROJECT)
-class CoreService(project: Project, scope: CoroutineScope) : Disposable {
-    private val version = pluginVersion()
+class CoreService(project: Project, private val scope: CoroutineScope) : Disposable {
+    private val pluginVersion = pluginVersion()
     private val supervisor = CoreSupervisor(
         repo = Path.of(project.basePath ?: System.getProperty("user.home")),
         clientName = ApplicationNamesInfo.getInstance().fullProductName,
-        clientVersion = version,
-        locateCore = { CoreLocator.locate(version)?.let { listOf(it.toString()) } },
+        clientVersion = pluginVersion,
+        locateCore = { CoreLocator.locate(pluginVersion)?.let { listOf(it.toString()) } },
         coreEnv = { OrchestraSettings.getInstance().coreEnv },
         scope = CoroutineScope(scope.coroutineContext + Dispatchers.IO),
     )
 
     val state: StateFlow<CoreState> get() = supervisor.state
+
+    /** Core notification frames (`{"method":"event","params":<CoreEvent>}`), across reconnects. */
+    val notifications: SharedFlow<JsonObject> get() = supervisor.notifications
+
+    /** The connection if one is up, without connecting. */
+    suspend fun connectionOrNull(): CoreConnection? = try {
+        connection()
+    } catch (_: Exception) {
+        null
+    }
+
+    /** One RPC over this plugin's connection (so the core records the action as coming from the IDE). */
+    suspend fun call(method: String, params: JsonObject = JsonObject(emptyMap())): JsonElement = connection().call(method, params)
+
+    val coreVersion: String? get() = (state.value as? CoreState.Connected)?.coreVersion
+
+    val version: String get() = pluginVersion
 
     /** Set while the connected core is older than this plugin. */
     val olderCoreNotice: String? get() = supervisor.olderCoreNotice
@@ -43,6 +65,14 @@ class CoreService(project: Project, scope: CoroutineScope) : Disposable {
     suspend fun connection(): CoreConnection = withContext(Dispatchers.IO) { supervisor.connection() }
 
     fun retry() = supervisor.retry()
+
+    /** Connects (starting the core if needed) in the background; the state flow reports the outcome. */
+    fun start() {
+        launch { connectionOrNull() }
+    }
+
+    /** Runs [block] off the EDT for as long as the project is open. */
+    fun launch(block: suspend CoroutineScope.() -> Unit): Job = scope.launch(Dispatchers.IO, block = block)
 
     override fun dispose() = supervisor.dispose()
 

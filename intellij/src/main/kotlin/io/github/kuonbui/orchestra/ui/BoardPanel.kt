@@ -12,11 +12,9 @@ import com.intellij.ui.jcef.JBCefBrowserBase
 import com.intellij.ui.jcef.JBCefJSQuery
 import io.github.kuonbui.orchestra.core.CoreService
 import io.github.kuonbui.orchestra.core.CoreState
-import io.github.kuonbui.orchestra.core.CoreConnection
 import io.github.kuonbui.orchestra.ide.IdeHandlers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -26,6 +24,7 @@ import kotlinx.serialization.json.jsonObject
 import org.cef.browser.CefBrowser
 import org.cef.browser.CefFrame
 import org.cef.handler.CefLoadHandlerAdapter
+import org.cef.network.CefRequest
 import java.nio.file.Files
 import java.nio.file.Path
 import javax.swing.JComponent
@@ -33,17 +32,18 @@ import javax.swing.JComponent
 /**
  * The Orchestra tool window: the shared web-ui in JCEF, served from the plugin (`BoardResources`), talking to the
  * core through [BoardBridge]. Page → host: `window.cefQuery` (a [JBCefJSQuery]); host → page:
- * `window.orchestraReceive(frame)`. Theme variables follow the IDE theme.
+ * `window.orchestraReceive(frame)`. Theme variables follow the IDE theme. Host notifications ([BoardHost]) wait until
+ * the page has sent its first frame.
  */
 class BoardPanel(private val project: Project, parent: Disposable) : Disposable {
     private val core = CoreService.getInstance(project)
+    private val host = BoardHost.getInstance(project)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val browser = JBCefBrowser.createBuilder().setEnableOpenDevToolsMenuItem(true).build()
     private val query = JBCefJSQuery.create(browser as JBCefBrowserBase)
 
     @Volatile
     private var pageLoaded = false
-    private var notificationsJob: Job? = null
 
     private val handlers = IdeHandlers(
         project = project,
@@ -57,7 +57,7 @@ class BoardPanel(private val project: Project, parent: Disposable) : Disposable 
 
     private val bridge = BoardBridge(
         scope = scope,
-        core = { connectionOrNull() },
+        core = { core.connectionOrNull() },
         ide = handlers::handle,
         push = ::push,
     )
@@ -72,10 +72,19 @@ class BoardPanel(private val project: Project, parent: Disposable) : Disposable 
         browser.jbCefClient.addRequestHandler(BoardRequestHandler(), browser.cefBrowser)
         query.addHandler { request ->
             bridge.onPageFrame(request)
+            // The page's script runs and takes frames: send what the host queued (prefill, reveal).
+            host.queue.pageReady()
             JBCefJSQuery.Response("")
         }
         browser.jbCefClient.addLoadHandler(
             object : CefLoadHandlerAdapter() {
+                override fun onLoadStart(cefBrowser: CefBrowser, frame: CefFrame, transitionType: CefRequest.TransitionType) {
+                    if (frame.isMain) {
+                        pageLoaded = false
+                        host.queue.pageGone()
+                    }
+                }
+
                 override fun onLoadEnd(cefBrowser: CefBrowser, frame: CefFrame, httpStatusCode: Int) {
                     if (frame.isMain) onPageLoaded()
                 }
@@ -87,11 +96,16 @@ class BoardPanel(private val project: Project, parent: Disposable) : Disposable 
         bus.subscribe(LafManagerListener.TOPIC, LafManagerListener { applyTheme() })
         bus.subscribe(EditorColorsManager.TOPIC, EditorColorsListener { applyTheme() })
 
+        host.attach(this)
         scope.launch { core.state.collect(::onCoreState) }
+        scope.launch { core.notifications.collect { bridge.pushFrame(it) } }
         // Start (or join) the core right away; the state collector tells the board.
-        scope.launch { connectionOrNull() }
+        scope.launch { core.connectionOrNull() }
         browser.loadURL(BOARD_URL)
     }
+
+    /** A host notification for the page (`BoardHost` queues it until the page is ready). */
+    fun pushFrame(frame: JsonObject) = bridge.pushFrame(frame)
 
     private fun onPageLoaded() {
         pageLoaded = true
@@ -104,23 +118,10 @@ class BoardPanel(private val project: Project, parent: Disposable) : Disposable 
 
     private fun onCoreState(state: CoreState) {
         when (state) {
-            is CoreState.Connected -> {
-                notificationsJob?.cancel()
-                notificationsJob = scope.launch {
-                    val connection = connectionOrNull() ?: return@launch
-                    connection.notifications.collect { bridge.pushFrame(it) }
-                }
-                bridge.pushConnection(connected = true)
-            }
+            is CoreState.Connected -> bridge.pushConnection(connected = true)
             is CoreState.Crashing -> bridge.pushConnection(connected = false, crashed = true, error = state.lastError)
             else -> bridge.pushConnection(connected = false)
         }
-    }
-
-    private suspend fun connectionOrNull(): CoreConnection? = try {
-        core.connection()
-    } catch (_: Exception) {
-        null
     }
 
     private suspend fun readAtRef(ref: String, path: String): String {
@@ -128,9 +129,8 @@ class BoardPanel(private val project: Project, parent: Disposable) : Disposable 
             val file = Path.of(project.basePath ?: return "", path)
             return if (Files.isRegularFile(file)) Files.readString(file) else ""
         }
-        val connection = core.connection()
         val params = JsonObject(mapOf("ref" to JsonPrimitive(ref), "path" to JsonPrimitive(path)))
-        val result = connection.call("file.readAtRef", params).jsonObject
+        val result = core.call("file.readAtRef", params).jsonObject
         return (result["content"] as? JsonPrimitive)?.content.orEmpty()
     }
 
@@ -150,6 +150,7 @@ class BoardPanel(private val project: Project, parent: Disposable) : Disposable 
     }
 
     override fun dispose() {
+        host.detach(this)
         scope.cancel()
     }
 }
