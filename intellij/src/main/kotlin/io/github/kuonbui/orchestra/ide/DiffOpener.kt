@@ -21,16 +21,21 @@ class DiffOpener(
     private val log: (String) -> Unit,
 ) {
     suspend fun open(path: String, leftRef: String, rightRef: String, title: String?) {
-        val left = readAtRef(leftRef, path)
-        val right = readAtRef(rightRef, path)
+        // A file added after leftRef (or deleted by rightRef) cannot be read on that side: show it as empty, as VS
+        // Code's orchestra-git provider does. Only when neither side can be read is the diff refused.
+        val left = runCatching { readAtRef(leftRef, path) }
+        val right = runCatching { readAtRef(rightRef, path) }
+        if (left.isFailure && right.isFailure) throw left.exceptionOrNull()!!
+        val leftText = left.getOrDefault("")
+        val rightText = right.getOrDefault("")
         val fileType = FileTypeManager.getInstance().getFileTypeByFileName(path.substringAfterLast('/'))
         val factory = DiffContentFactory.getInstance()
         ApplicationManager.getApplication().invokeLater({
             if (project.isDisposed) return@invokeLater
             val request = SimpleDiffRequest(
                 title ?: "$path ($leftRef ↔ $rightRef)",
-                factory.create(project, left, fileType),
-                factory.create(project, right, fileType),
+                factory.create(project, leftText, fileType),
+                factory.create(project, rightText, fileType),
                 leftRef,
                 rightRef,
             )

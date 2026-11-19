@@ -16,11 +16,14 @@ class IdeHandlersTest : BasePlatformTestCase() {
     private val shown = mutableListOf<DiffRequest>()
     private val logged = mutableListOf<String>()
     private var retried = 0
+    /** Refs at which reading fails, as `git show <ref>:<path>` does for a file added or deleted after it. */
+    private val missingAt = mutableSetOf<String>()
 
     private fun handlers() = IdeHandlers(
         project = project,
         readAtRef = { ref, path ->
             reads += ref to path
+            if (ref in missingAt) throw IllegalStateException("git show $ref:$path failed (exit 128)")
             "content of $path at $ref\n"
         },
         retryCore = {
@@ -50,6 +53,44 @@ class IdeHandlersTest : BasePlatformTestCase() {
         assertEquals(listOf("content of src/app.ts at base123\n", "content of src/app.ts at head456\n"), texts)
         assertEquals(listOf("base123", "head456"), request.contentTitles)
         assertEquals(listOf("Orchestra: opened diff src/app.ts base123..head456"), logged)
+    }
+
+    fun `test openDiff of a file added after the left ref compares it with an empty left side`() {
+        missingAt += "base123"
+        runBlocking {
+            handlers().handle("ide.openDiff", params("path" to "src/new.ts", "leftRef" to "base123", "rightRef" to "head456"))
+        }
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+
+        val request = shown.single() as SimpleDiffRequest
+        val texts = request.contents.map { (it as DocumentContent).document.text }
+        assertEquals(listOf("", "content of src/new.ts at head456\n"), texts)
+        assertEquals(listOf("Orchestra: opened diff src/new.ts base123..head456"), logged)
+    }
+
+    fun `test openDiff of a file deleted by the right ref compares it with an empty right side`() {
+        missingAt += "head456"
+        runBlocking {
+            handlers().handle("ide.openDiff", params("path" to "src/old.ts", "leftRef" to "base123", "rightRef" to "head456"))
+        }
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+
+        val texts = (shown.single() as SimpleDiffRequest).contents.map { (it as DocumentContent).document.text }
+        assertEquals(listOf("content of src/old.ts at base123\n", ""), texts)
+    }
+
+    fun `test openDiff fails without logging when neither side can be read`() {
+        missingAt += setOf("base123", "head456")
+        val error = runCatching {
+            runBlocking {
+                handlers().handle("ide.openDiff", params("path" to "src/x.ts", "leftRef" to "base123", "rightRef" to "head456"))
+            }
+        }.exceptionOrNull()
+        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+
+        assertTrue(error?.message.orEmpty().contains("git show base123:src/x.ts"))
+        assertEquals(emptyList<DiffRequest>(), shown)
+        assertEquals(emptyList<String>(), logged)
     }
 
     fun `test getContext returns base path and theme`() {
