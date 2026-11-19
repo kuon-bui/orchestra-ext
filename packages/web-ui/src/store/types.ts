@@ -70,6 +70,11 @@ export type OrchestraState = {
   language: 'en' | 'vi';
   theme: 'light' | 'dark';
   currentScreen: ScreenType;
+  /**
+   * Description the host asked to put in the create form (`host.prefillTask`, e.g. New Task from Selection). `key`
+   * changes on every prefill so the form starts over; navigating anywhere clears it.
+   */
+  taskPrefill: { description: string; key: number } | null;
   loading: boolean;
   error: string | null;
 
@@ -80,6 +85,8 @@ export type OrchestraState = {
   setLanguage: (lang: 'en' | 'vi') => void;
   setTheme: (theme: 'light' | 'dark') => void;
   navigate: (screen: ScreenType) => void;
+  /** Opens the create screen with `description` filled in and an empty title. */
+  prefillTask: (description: string) => void;
   dismissNotice: (seq: number) => void;
   pushNotice: (kind: NoticeKind, text: string) => void;
   fetchTasks: () => Promise<void>;
