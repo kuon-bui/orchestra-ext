@@ -7,7 +7,7 @@ import { TASK_FILE, buildTaskFile } from './context-builder.ts';
 import type { EngineModules, ReviewEngine } from './engine.ts';
 import { classifyFailure, nextStep, NO_RETRIES, RATE_LIMIT_DELAYS_MS } from './failure-policy.ts';
 import { buildPrompt } from './prompts.ts';
-import { RESULT_FILE, buildCorrectionPrompt, extractResult } from './result-extractor.ts';
+import { RESULT_FILE, buildCorrectionPrompt, extractResult, hasNoResult, missingResultPrompt } from './result-extractor.ts';
 import { runTimeouts } from './run-manager.ts';
 import type { RunOutcome } from './run-outcome.ts';
 import type { ReviewerChoice } from './scheduler.ts';
@@ -183,6 +183,9 @@ class DefaultReviewEngine implements ReviewEngine {
         mode: 'read_only',
         prompt,
         timeouts: runTimeouts(config()),
+        // A turn with no review at all (agy stops when a command is refused) is asked once more in the same
+        // session; an invalid review is still corrected by the next run, with its errors.
+        followUp: (finalText) => (hasNoResult(worktree, finalText) ? missingResultPrompt('review.v1') : undefined),
       });
       const outcome = await handle.done;
 

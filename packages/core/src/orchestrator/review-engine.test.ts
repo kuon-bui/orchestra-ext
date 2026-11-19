@@ -985,6 +985,31 @@ describe('invalid reviews', () => {
     expectSlotsBalanced(h);
   });
 
+  it('asks a reviewer whose turn ends with no review at all once more, in the same session', async () => {
+    // agy as a reviewer: a command refused by the read-only policy ended its turn with no text.
+    const silentThenReview = {
+      prompts: [[{ say: 'I read the diff and tried to run the tests.', channel: 'thought' }], [{ result: review('approve') }]],
+    };
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT }, rev: { scenario: silentThenReview } },
+      reviewers: ['rev'],
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    const reviews = runsOf(task.id).filter((r) => r.kind === 'review');
+    expect(reviews.map((r) => [r.agentId, r.state])).toEqual([['rev', 'succeeded']]);
+    const prompts = readTranscript(repo.path, reviews[0]!.id)
+      .filter((r) => r.dir === 'in')
+      .map((r) => (r.data as { text: string }).text);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain('Your turn ended without the result');
+    expect(prompts[1]).toContain('orchestra/review.v1');
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    expect(store.reviews.listByTask(task.id)[0]?.runId).toBe(reviews[0]!.id);
+    expectSlotsBalanced(h);
+  });
+
   it('gives up on a reviewer whose review is invalid twice', async () => {
     const h = start({
       agents: { alpha: { scenario: IMPLEMENT }, rev: { scenario: 'bad-schema' } },
@@ -1085,9 +1110,10 @@ describe('a task that stops mid-review', () => {
         rev: {
           scenario: {
             models: ['m1'],
+            // Invalid reviews with JSON in them: a turn with no JSON at all gets a follow-up in the same session.
             prompts: [
-              [{ say: 'bad review 1' }],
-              [{ say: 'bad review 2' }],
+              [{ resultInText: { bad: 'review 1' } }],
+              [{ resultInText: { bad: 'review 2' } }],
               [{ result: review('approve') }],
             ],
           },
