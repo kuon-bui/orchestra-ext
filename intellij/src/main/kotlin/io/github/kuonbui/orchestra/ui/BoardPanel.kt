@@ -1,0 +1,155 @@
+package io.github.kuonbui.orchestra.ui
+
+import com.intellij.ide.ui.LafManagerListener
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.editor.colors.EditorColorsListener
+import com.intellij.openapi.editor.colors.EditorColorsManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
+import com.intellij.ui.jcef.JBCefBrowser
+import com.intellij.ui.jcef.JBCefBrowserBase
+import com.intellij.ui.jcef.JBCefJSQuery
+import io.github.kuonbui.orchestra.core.CoreService
+import io.github.kuonbui.orchestra.core.CoreState
+import io.github.kuonbui.orchestra.core.CoreConnection
+import io.github.kuonbui.orchestra.ide.IdeHandlers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import org.cef.browser.CefBrowser
+import org.cef.browser.CefFrame
+import org.cef.handler.CefLoadHandlerAdapter
+import java.nio.file.Files
+import java.nio.file.Path
+import javax.swing.JComponent
+
+/**
+ * The Orchestra tool window: the shared web-ui in JCEF, served from the plugin (`BoardResources`), talking to the
+ * core through [BoardBridge]. Page → host: `window.cefQuery` (a [JBCefJSQuery]); host → page:
+ * `window.orchestraReceive(frame)`. Theme variables follow the IDE theme.
+ */
+class BoardPanel(private val project: Project, parent: Disposable) : Disposable {
+    private val core = CoreService.getInstance(project)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val browser = JBCefBrowser.createBuilder().setEnableOpenDevToolsMenuItem(true).build()
+    private val query = JBCefJSQuery.create(browser as JBCefBrowserBase)
+
+    @Volatile
+    private var pageLoaded = false
+    private var notificationsJob: Job? = null
+
+    private val handlers = IdeHandlers(
+        project = project,
+        readAtRef = ::readAtRef,
+        retryCore = {
+            val stopped = core.state.value is CoreState.Crashing
+            core.retry()
+            stopped
+        },
+    )
+
+    private val bridge = BoardBridge(
+        scope = scope,
+        core = { connectionOrNull() },
+        ide = handlers::handle,
+        push = ::push,
+    )
+
+    val component: JComponent get() = browser.component
+
+    init {
+        Disposer.register(parent, this)
+        Disposer.register(this, browser)
+        Disposer.register(this, query)
+
+        browser.jbCefClient.addRequestHandler(BoardRequestHandler(), browser.cefBrowser)
+        query.addHandler { request ->
+            bridge.onPageFrame(request)
+            JBCefJSQuery.Response("")
+        }
+        browser.jbCefClient.addLoadHandler(
+            object : CefLoadHandlerAdapter() {
+                override fun onLoadEnd(cefBrowser: CefBrowser, frame: CefFrame, httpStatusCode: Int) {
+                    if (frame.isMain) onPageLoaded()
+                }
+            },
+            browser.cefBrowser,
+        )
+
+        val bus = ApplicationManager.getApplication().messageBus.connect(this)
+        bus.subscribe(LafManagerListener.TOPIC, LafManagerListener { applyTheme() })
+        bus.subscribe(EditorColorsManager.TOPIC, EditorColorsListener { applyTheme() })
+
+        scope.launch { core.state.collect(::onCoreState) }
+        // Start (or join) the core right away; the state collector tells the board.
+        scope.launch { connectionOrNull() }
+        browser.loadURL(BOARD_URL)
+    }
+
+    private fun onPageLoaded() {
+        pageLoaded = true
+        applyTheme()
+        val call = query.inject("o.request", "o.onSuccess", "o.onFailure")
+        execute("window.cefQuery=function(o){$call};")
+        // The first frame flushes what the page queued before cefQuery existed, and says whether the core is up.
+        onCoreState(core.state.value)
+    }
+
+    private fun onCoreState(state: CoreState) {
+        when (state) {
+            is CoreState.Connected -> {
+                notificationsJob?.cancel()
+                notificationsJob = scope.launch {
+                    val connection = connectionOrNull() ?: return@launch
+                    connection.notifications.collect { bridge.pushFrame(it) }
+                }
+                bridge.pushConnection(connected = true)
+            }
+            is CoreState.Crashing -> bridge.pushConnection(connected = false, crashed = true, error = state.lastError)
+            else -> bridge.pushConnection(connected = false)
+        }
+    }
+
+    private suspend fun connectionOrNull(): CoreConnection? = try {
+        core.connection()
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun readAtRef(ref: String, path: String): String {
+        if (ref.isBlank()) {
+            val file = Path.of(project.basePath ?: return "", path)
+            return if (Files.isRegularFile(file)) Files.readString(file) else ""
+        }
+        val connection = core.connection()
+        val params = JsonObject(mapOf("ref" to JsonPrimitive(ref), "path" to JsonPrimitive(path)))
+        val result = connection.call("file.readAtRef", params).jsonObject
+        return (result["content"] as? JsonPrimitive)?.content.orEmpty()
+    }
+
+    private fun applyTheme() {
+        if (pageLoaded) execute(themeScript(currentThemeCssVariables(), isDarkTheme()))
+    }
+
+    private fun push(frame: String) {
+        if (!pageLoaded) return
+        // JSON is a JavaScript expression except for these two line terminators.
+        val js = frame.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+        execute("window.orchestraReceive&&window.orchestraReceive($js);")
+    }
+
+    private fun execute(js: String) {
+        browser.cefBrowser.executeJavaScript(js, browser.cefBrowser.url ?: BOARD_URL, 0)
+    }
+
+    override fun dispose() {
+        scope.cancel()
+    }
+}

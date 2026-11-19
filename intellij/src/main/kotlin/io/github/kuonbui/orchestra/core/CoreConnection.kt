@@ -33,7 +33,7 @@ class CoreRpcException(val code: Int, message: String, val data: JsonElement? = 
  * [call] is for the plugin's own requests; [send] forwards a board frame and hands back the answer, rewriting only the
  * id so board ids never collide with the plugin's. Notifications (frames without an id) go to [notifications].
  */
-class CoreConnection private constructor(private val socket: WebSocketHolder) {
+class CoreConnection private constructor(private val socket: WebSocketHolder) : FrameSink {
     private val nextId = AtomicLong(1)
     private val pending = ConcurrentHashMap<String, (JsonObject) -> Unit>()
     private val notificationsFlow = MutableSharedFlow<JsonObject>(extraBufferCapacity = 1024)
@@ -49,7 +49,7 @@ class CoreConnection private constructor(private val socket: WebSocketHolder) {
     var coreVersion: String = ""
         private set
 
-    val isOpen: Boolean get() = !isClosed.get()
+    override val isOpen: Boolean get() = !isClosed.get()
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
@@ -119,7 +119,7 @@ class CoreConnection private constructor(private val socket: WebSocketHolder) {
      * through [onReply] with the board's id restored; a frame without an id is sent as is. A frame that cannot be
      * sent is answered with a `core not connected` error.
      */
-    fun send(rawFrame: String, onReply: (String) -> Unit) {
+    override fun send(rawFrame: String, onReply: (String) -> Unit) {
         val frame = try {
             json.parseToJsonElement(rawFrame).jsonObject
         } catch (_: Exception) {

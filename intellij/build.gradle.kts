@@ -33,6 +33,8 @@ dependencies {
     testImplementation(platform("org.junit:junit-bom:5.14.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    // Runs the IntelliJ test framework's JUnit 3 style tests (BasePlatformTestCase) on the JUnit Platform.
+    testRuntimeOnly("org.junit.vintage:junit-vintage-engine")
     // The IntelliJ test framework still loads JUnit 4 classes.
     testImplementation("junit:junit:4.13.2")
 }
@@ -50,6 +52,23 @@ intellijPlatform {
     instrumentCode = false
 }
 
+// The board is the shared web-ui, built by `pnpm run build:web` (Gradle never runs pnpm): copied into the plugin's
+// resources under /web-ui.
+val webUiDist = rootDir.parentFile.resolve("packages/web-ui/dist")
+val copyWebUi = tasks.register<Sync>("copyWebUi") {
+    from(webUiDist)
+    into(layout.buildDirectory.dir("generated/web-ui/web-ui"))
+    val dist = webUiDist
+    doFirst {
+        if (!dist.resolve("index.html").isFile) {
+            throw GradleException("packages/web-ui/dist is missing: run `pnpm run build:web` first")
+        }
+    }
+}
+sourceSets.main {
+    resources.srcDir(copyWebUi.map { it.destinationDir.parentFile })
+}
+
 tasks.test {
     useJUnitPlatform()
     // The integration test starts the core from source (`node packages/core/src/cli/main.ts`).
@@ -58,4 +77,20 @@ tasks.test {
         events("passed", "skipped", "failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
+}
+
+tasks.runIde {
+    // Sandbox runs (manual checks, the G3 driver): trust projects and skip first-run consent dialogs.
+    jvmArgs(
+        "-Didea.trust.all.projects=true",
+        "-Djb.consents.confirmation.enabled=false",
+        "-Djb.privacy.policy.text=<!--999.999-->",
+        "-Dide.show.tips.on.startup.default.value=false",
+        "-Dorchestra.openBoardOnStartup=true",
+    )
+    // `-PjcefDebugPort=9222` exposes the board's JCEF page over the Chrome DevTools Protocol.
+    val debugPort = providers.gradleProperty("jcefDebugPort")
+    jvmArgumentProviders.add(CommandLineArgumentProvider {
+        debugPort.orNull?.let { listOf("-Dide.browser.jcef.debug.port=$it") } ?: emptyList()
+    })
 }

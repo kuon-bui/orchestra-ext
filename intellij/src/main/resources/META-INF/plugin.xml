@@ -10,6 +10,11 @@
     <depends>com.intellij.modules.platform</depends>
 
     <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="Orchestra"
+                    anchor="right"
+                    factoryClass="io.github.kuonbui.orchestra.ui.OrchestraToolWindowFactory"/>
+        <notificationGroup id="Orchestra" displayType="BALLOON"/>
+        <postStartupActivity implementation="io.github.kuonbui.orchestra.ui.OpenBoardOnStartup"/>
         <applicationConfigurable
                 parentId="tools"
                 instance="io.github.kuonbui.orchestra.settings.OrchestraConfigurable"
