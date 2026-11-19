@@ -50,9 +50,11 @@ intellijPlatform {
     }
     pluginVerification {
         ides {
-            // The build platform (since-build 261) and the newest IDE releases.
+            // The build platform (since-build 261), already downloaded to compile.
             create(IntelliJPlatformType.IntellijIdea, providers.gradleProperty("platformVersion"))
-            recommended()
+            // `-PverifyRecommended=true` adds the newest IDE releases and EAPs (4 IDEs on 2026-11-19, too big for a
+            // CI runner's disk): run it by hand before claiming a newer IDE works.
+            if (providers.gradleProperty("verifyRecommended").orNull == "true") recommended()
         }
     }
     buildSearchableOptions = false

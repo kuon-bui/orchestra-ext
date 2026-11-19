@@ -295,6 +295,14 @@ describe('GitHub workflows', () => {
     const gradle = steps.find((s) => s.run?.includes('./gradlew'));
     expect(gradle?.run).toMatch(/\.\/gradlew .*test.*buildPlugin.*verifyPlugin/);
     expect(JSON.stringify(gradle)).toContain('intellij');
+    // PRs verify against the build IDE only (already downloaded): recommended() fetched 4 IDEs and filled the disk.
+    expect(gradle?.run).not.toContain('verifyRecommended');
+  });
+
+  it('verifyPlugin adds the newest IDEs only with -PverifyRecommended=true (P3.13)', () => {
+    const gradle = readFileSync(path.join(rootDir, 'intellij/build.gradle.kts'), 'utf8');
+    expect(gradle).toMatch(/gradleProperty\("verifyRecommended"\)[\s\S]*recommended\(\)/);
+    expect(gradle).not.toMatch(/^\s*recommended\(\)\s*$/m);
   });
 
   it('release builds the plugin zip with the checksum table after build (P3.10)', () => {

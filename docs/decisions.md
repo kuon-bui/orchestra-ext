@@ -344,3 +344,10 @@ Một dòng mỗi quyết định nằm ngoài đặc tả: `- <quyết định>
     - `read_only` → `plan` của agy và health check của agy (mỗi lần kiểm mở một session `agy acp`) chuyển sang P4 (`docs/roadmap.md`).
     - Phần sửa trong `CoreDownloadTask.kt` không có test đơn vị, vì nó cần `ProgressManager` của IntelliJ. Chỉ được kiểm bằng biên dịch và đọc lại.
   - CI lần đầu (PR #5): job `intellij` hỏng vì runner hết đĩa ("No space left on device", còn 54 MB) khi `verifyPlugin` tải IntelliJ IDEA 2026.2.5 để kiểm. Cả job `intellij` của `ci.yml` và của `release-please.yml` giờ có bước "Free runner disk" chạy trước `setup-java`. Bước này xoá Android SDK, .NET, GHC và CodeQL có sẵn trên runner, rồi in `df -h /`. Có test trong `e2e/core/workflows.test.ts`.
+  - CI lần 2: sau khi dọn, đĩa trống 37 GB, nhưng vẫn hết đĩa, vì `recommended()` chọn 4 IDE (IU-261.27258.48, IU-261.27258.136, IU-262.12573.28, IU-263.7307.200 EAP), và verifier còn tải thêm plugin cho từng IDE. Theo yêu cầu của người dùng ("cách 1"), `verifyPlugin` giờ chỉ kiểm với IDE dùng để build (`platformVersion`, đã tải sẵn); `recommended()` chỉ chạy khi có `-PverifyRecommended=true`. CI của PR không truyền cờ này. Job release vẫn chỉ `buildPlugin`, như trước P3.13: nếu verify với `recommended()` ở đó thì release sẽ bị chặn, vì cả vấn đề đĩa lẫn kết quả dưới đây.
+  - **Kết quả của lần chạy đó (chưa sửa):**
+    - IU-261.27258.48 và IU-261.27258.136: Compatible.
+    - IU-262.12573.28 (2026.2): **3 compatibility problems**, kèm 1 chỗ dùng internal API. Log CI không ghi chi tiết, nên phải chạy verifier với 2026.2 để biết lỗi gì.
+    - Plugin khai báo `sinceBuild` 261 và không có `untilBuild`, nên hiện đang nhận là chạy được trên 2026.2.
+    - Việc này cần làm trước khi phát hành plugin cho 2026.2.
+    - Lần chạy Windows đó hỏng ở `e2e/core/models.test.ts` #6: hết 30 s chờ core khởi động. Lần chạy trước của PR, cùng code, đạt 117/117 file test, nên đây là lỗi chập chờn của runner.
