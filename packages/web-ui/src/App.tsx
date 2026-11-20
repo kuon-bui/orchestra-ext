@@ -81,6 +81,15 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
   const skipSubtask = (id: string, reason?: string) => noticeOnFailure(store, store.getState().skipSubtask(id, reason));
   const reassignSubtask = (id: string, agent: string) =>
     noticeOnFailure(store, store.getState().reassignSubtask(id, agent));
+  // Task 12 puts the Continue dialog in front of this; until then Continue runs straight away.
+  // A refusal that needs a decision (main repo, budget, branches) shows as a notice for now.
+  const continueTask = (id: string) =>
+    noticeOnFailure(
+      store,
+      store.getState().continueTask(id).then((res) => {
+        if (!res.ok) throw new Error(res.need);
+      }),
+    );
   const cancelRun = (id: string) => noticeOnFailure(store, store.getState().cancelRun(id));
 
   const navItems: Array<{ id: ScreenType; label: string }> = [
@@ -183,10 +192,8 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
             tasks={state.tasks}
             activeTaskId={state.activeTaskId}
             subtasks={state.activeTask?.subtasks ?? []}
-            onSelectTask={(id) => {
-              void store.getState().selectTask(id);
-              store.getState().navigate('task');
-            }}
+            onSelectTask={(id) => noticeOnFailure(store, store.getState().openTask(id))}
+            onContinueTask={continueTask}
             onNewTask={() => store.getState().navigate('create')}
             onRetrySubtask={retrySubtask}
             onSkipSubtask={skipSubtask}

@@ -811,6 +811,9 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
         const origin = from === 'paused' ? pausedFromOf.get(taskId) : from;
         const pausedFrom = pausedFromOf.get(taskId);
         if (to !== 'paused') pausedFromOf.delete(taskId);
+        // A task that was already paused when the board connected fails from a state this board never saw: the
+        // core knows (`failedFrom`), so ask again and let the card heal (Continue needs it).
+        if (to === 'failed' && !origin) void store.getState().fetchTasks();
         const reason = text(payload['reason']);
         patchProgress(taskId, (t, p) => {
           const next: TaskRecord = { ...t };

@@ -28,5 +28,11 @@ export const TESTIDS = {
   taskControls: 'taskControls',
   taskControlsActions: 'taskControlsActions',
   taskIdRow: 'taskIdRow',
+  taskStepBar: (taskId: string) => `taskStepBar-${taskId}`,
+  taskStep: (taskId: string, step: string) => `taskStep-${taskId}-${step}`,
+  subtaskLast: (key: string) => `subtaskLast-${key}`,
+  taskLast: (taskId: string) => `taskLast-${taskId}`,
+  taskFailedReason: (taskId: string) => `taskFailedReason-${taskId}`,
+  taskContinue: (taskId: string) => `taskContinue-${taskId}`,
   connectionRetry: 'connectionRetry',
 } as const;

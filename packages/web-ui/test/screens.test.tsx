@@ -115,6 +115,140 @@ describe('Web UI 7 Canonical Screens', () => {
     expect(html).toContain('Create Task');
   });
 
+  describe('board card progress (P4.10)', () => {
+    const STEPS = ['plan', 'approve', 'implement', 'integrate', 'result'];
+    const withProgress = (over: Partial<TaskRecord>): TaskRecord => ({
+      ...sampleTask,
+      progress: { step: 'implement', subtasks: [] },
+      ...over,
+    });
+    const board = (task: TaskRecord, extra: Partial<React.ComponentProps<typeof TaskBoardScreen>> = {}) =>
+      renderToString(
+        <TaskBoardScreen
+          tasks={[task]}
+          activeTaskId={null}
+          onSelectTask={() => {}}
+          onNewTask={() => {}}
+          onContinueTask={() => {}}
+          t={t}
+          {...extra}
+        />,
+      );
+    /** The `data-status` of a step cell, whichever order the attributes are rendered in. */
+    const statusOf = (html: string, step: string): string | undefined => {
+      const tag = new RegExp(`<[^>]*data-testid="${TESTIDS.taskStep('t-123', step)}"[^>]*>`).exec(html)?.[0];
+      return tag ? /data-status="([a-z]+)"/.exec(tag)?.[1] : undefined;
+    };
+
+    it('card shows the step bar with done/current cells', () => {
+      const html = board(withProgress({}));
+      expect(html).toContain(`data-testid="${TESTIDS.taskStepBar('t-123')}"`);
+      expect(STEPS.map((s) => statusOf(html, s))).toEqual(['done', 'done', 'current', 'todo', 'todo']);
+      expect(html.indexOf(t.stepPlan)).toBeLessThan(html.indexOf(t.stepResult));
+    });
+
+    it('step bar marks the failed cell, and no cell as current when cancelled', () => {
+      const failed = board(withProgress({ state: 'failed', progress: { step: 'integrate', subtasks: [] } }));
+      expect(STEPS.map((s) => statusOf(failed, s))).toEqual(['done', 'done', 'done', 'failed', 'todo']);
+      const cancelled = board(withProgress({ state: 'cancelled' }));
+      expect(cancelled).not.toContain('data-status="current"');
+      expect(cancelled).not.toContain('data-status="failed"');
+    });
+
+    it('card shows the last activity of each subtask', () => {
+      const html = board(
+        withProgress({
+          progress: {
+            step: 'implement',
+            subtasks: [
+              {
+                subtaskId: 's-1',
+                key: 'S1',
+                state: 'in_review',
+                run: { runId: 'r-1', kind: 'review', agentId: '9router', state: 'running' },
+              },
+              {
+                subtaskId: 's-2',
+                key: 'S2',
+                state: 'in_progress',
+                run: { runId: 'r-2', kind: 'implement', agentId: 'claude', state: 'running' },
+                last: { kind: 'tool_call', text: 'Edit src/allocate.ts', ts: 1 },
+              },
+            ],
+          },
+        }),
+      );
+      expect(html).toContain(`data-testid="${TESTIDS.subtaskLast('S1')}"`);
+      expect(html).toContain(`data-testid="${TESTIDS.subtaskLast('S2')}"`);
+      expect(html).toContain('9router is reviewing');
+      expect(html).toContain('Edit src/allocate.ts');
+      expect(html).toContain('in_review');
+      expect(html).toContain('in_progress');
+    });
+
+    it('card shows the task-level line while planning', () => {
+      const html = board(
+        withProgress({
+          state: 'planning',
+          progress: {
+            step: 'plan',
+            subtasks: [],
+            taskRun: { runId: 'r-0', kind: 'plan', agentId: 'claude', state: 'running' },
+            taskLast: { kind: 'tool_call', text: 'Read src/version.ts', ts: 1 },
+          },
+        }),
+      );
+      expect(html).toContain(`data-testid="${TESTIDS.taskLast('t-123')}"`);
+      expect(html).toContain('claude is planning');
+      expect(html).toContain('Read src/version.ts');
+    });
+
+    it('failed card shows the reason and Continue', () => {
+      const html = board(withProgress({ state: 'failed', failedFrom: 'running', failedReason: 'main_repo_modified' }));
+      expect(html).toContain(`data-testid="${TESTIDS.taskFailedReason('t-123')}"`);
+      expect(html).toContain(t.failMainRepoModified);
+      expect(html).not.toContain('>main_repo_modified<');
+      expect(html).toContain(`data-testid="${TESTIDS.taskContinue('t-123')}"`);
+    });
+
+    it('failed card shows readable planning and orchestrator reasons, and any other reason as it is', () => {
+      const failedWith = (failedReason: string) =>
+        board(withProgress({ state: 'failed', failedFrom: 'planning', failedReason }));
+      expect(failedWith('planning failed after 2 attempts: command_not_found')).toContain(
+        t.failPlanning.replace('{detail}', 'command_not_found'),
+      );
+      expect(failedWith('orchestrator_error: merge exploded')).toContain(
+        t.failOrchestrator.replace('{detail}', 'merge exploded'),
+      );
+      expect(failedWith('odd <reason>')).toContain('odd &lt;reason&gt;');
+    });
+
+    it('failed card from an older core (no failedFrom) has no Continue', () => {
+      const html = board({ ...sampleTask, state: 'failed' });
+      expect(html).not.toContain(`data-testid="${TESTIDS.taskContinue('t-123')}"`);
+      const reasonOnly = board(withProgress({ state: 'failed', failedReason: 'x' }));
+      expect(reasonOnly).not.toContain(`data-testid="${TESTIDS.taskContinue('t-123')}"`);
+    });
+
+    it('card without progress renders state only', () => {
+      const html = board(sampleTask);
+      expect(html).toContain('running');
+      expect(html).not.toContain(`data-testid="${TESTIDS.taskStepBar('t-123')}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.taskLast('t-123')}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.taskContinue('t-123')}"`);
+    });
+
+    it('keeps the subtask action buttons on a card with progress, one row per subtask', () => {
+      const failedSubtask = { ...sampleDetail.subtasks[0]!, id: 's-1', key: 'S1', state: 'failed' as const };
+      const html = board(
+        withProgress({ progress: { step: 'implement', subtasks: [{ subtaskId: 's-1', key: 'S1', state: 'failed' }] } }),
+        { activeTaskId: 't-123', subtasks: [failedSubtask], onRetrySubtask: () => {} },
+      );
+      expect(html.match(new RegExp(`data-testid="${TESTIDS.subtaskRow('S1')}"`, 'g'))).toHaveLength(1);
+      expect(html).toContain(`data-testid="${TESTIDS.subtaskRetry('S1')}"`);
+    });
+  });
+
   it('2. TaskCreateScreen renders form fields and submit button', () => {
     const html = renderToString(
       <TaskCreateScreen

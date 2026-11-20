@@ -126,6 +126,19 @@ export const translations = {
     actionFailed: 'Action failed: {message}',
     unitTokens: '{n} tokens',
     unitSeconds: '{n} s',
+    // Board card: step bar, last activity, failure
+    stepPlan: 'Plan',
+    stepApprove: 'Approve',
+    stepImplement: 'Implement',
+    stepIntegrate: 'Integrate',
+    stepResult: 'Result',
+    agentReviewing: '{agent} is reviewing',
+    agentPlanning: '{agent} is planning',
+    agentIntegrating: '{agent} is fixing the integration',
+    continueTask: 'Continue',
+    failMainRepoModified: 'The main repo was changed while the task ran',
+    failPlanning: 'Planning failed: {detail}',
+    failOrchestrator: 'Internal error: {detail}',
   },
   vi: {
     // Navigation / Tabs
@@ -254,6 +267,19 @@ export const translations = {
     actionFailed: 'Thao tác thất bại: {message}',
     unitTokens: '{n} token',
     unitSeconds: '{n} giây',
+    // Thẻ board: thanh bước, việc cuối cùng, lý do hỏng
+    stepPlan: 'Plan',
+    stepApprove: 'Duyệt',
+    stepImplement: 'Implement',
+    stepIntegrate: 'Tích hợp',
+    stepResult: 'Kết quả',
+    agentReviewing: '{agent} đang review',
+    agentPlanning: '{agent} đang lập kế hoạch',
+    agentIntegrating: '{agent} đang sửa lúc tích hợp',
+    continueTask: 'Chạy tiếp',
+    failMainRepoModified: 'Repo chính bị sửa trong lúc task chạy',
+    failPlanning: 'Lập kế hoạch thất bại: {detail}',
+    failOrchestrator: 'Lỗi nội bộ: {detail}',
   },
 } as const;
 

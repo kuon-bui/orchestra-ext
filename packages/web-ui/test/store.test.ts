@@ -1231,6 +1231,39 @@ describe('task screen, live progress and continue (P4.9)', () => {
     expect(store.getState().tasks[0]!.failedReason).toBeUndefined();
   });
 
+  it('refetches the tasks when a task fails from an origin it cannot know (paused before the board connected)', async () => {
+    const paused: TaskRecord = { ...task, state: 'paused', progress: { step: 'implement', subtasks: [] } };
+    const healed: TaskRecord = {
+      ...task,
+      state: 'failed',
+      failedFrom: 'running',
+      failedReason: 'main_repo_modified',
+      progress: { step: 'implement', subtasks: [] },
+    };
+    let listed = 0;
+    const { bridge, store, calls } = setup({
+      'task.list': () => ({ items: [listed++ === 0 ? paused : healed], nextCursor: null }),
+      'events.subscribe': () => ({ lastSeq: 0 }),
+    });
+    await store.getState().fetchTasks();
+    // The pause replay of a paused task shown at connect time ends before the failure arrives.
+    await expect.poll(() => store.getState().pauses['t-1']).toEqual({});
+    const lists = () => calls.filter((c) => c.method === 'task.list').length;
+    const before = lists();
+    send(bridge, ev(10, 'task.state_changed', { from: 'paused', to: 'failed', reason: 'main_repo_modified' }));
+    await expect.poll(() => store.getState().tasks[0]?.failedFrom).toBe('running');
+    expect(lists()).toBe(before + 1);
+    expect(store.getState().tasks[0]!.failedReason).toBe('main_repo_modified');
+  });
+
+  it('does not refetch when the failure origin is known', async () => {
+    const { bridge, store, calls } = setup({ 'task.list': () => ({ items: [task], nextCursor: null }) });
+    await store.getState().fetchTasks();
+    send(bridge, ev(10, 'task.state_changed', { from: 'running', to: 'failed', reason: 'x' }));
+    await expect.poll(() => store.getState().tasks[0]?.failedFrom).toBe('running');
+    expect(calls.filter((c) => c.method === 'task.list')).toHaveLength(1);
+  });
+
   it('a task from an older core without progress stays without it', async () => {
     const plain: TaskRecord = { ...task };
     delete plain.progress;
