@@ -40,7 +40,7 @@ describe('@orchestra/protocol constants', () => {
   });
 
   it('covers every method and notification type of spec section 9', () => {
-    expect(RPC_METHODS).toHaveLength(27);
+    expect(RPC_METHODS).toHaveLength(29);
     expect(RPC_METHODS).toEqual(
       expect.arrayContaining([
         'hello',
@@ -50,6 +50,8 @@ describe('@orchestra/protocol constants', () => {
         'plan.forecast',
         'chatHosts.preview',
         'chatHosts.apply',
+        'task.continue',
+        'task.events',
       ]),
     );
     expect(EVENT_TYPES).toHaveLength(17);

@@ -65,6 +65,22 @@ export type TaskIntegration = {
   verifyBlocked?: 'untrusted_verify' | 'denied_command' | 'unapproved_plan_verify';
 };
 
+/** Coarse step of a task shown on the progress view (spec P4, task progress). */
+export type TaskStep = 'plan' | 'approve' | 'implement' | 'integrate' | 'result';
+
+/** Short description of one run, enough to draw a progress row without loading the run itself. */
+export type RunBrief = { runId: string; kind: RunKind; agentId: string; state: RunState; round?: number };
+
+/** Most recent visible thing an agent did in a run. */
+export type LastActivity = { kind: 'tool_call' | 'message'; text: string; ts: number };
+
+export type TaskProgress = {
+  step: TaskStep;
+  taskRun?: RunBrief;
+  taskLast?: LastActivity;
+  subtasks: { subtaskId: string; key: string; state: SubtaskState; run?: RunBrief; last?: LastActivity }[];
+};
+
 export type TaskRecord = {
   id: string;
   title: string;
@@ -82,6 +98,12 @@ export type TaskRecord = {
   models?: ModelPins;
   createdByKind?: 'cli' | 'ide' | 'probe' | null;
   createdByName?: string | null;
+  /** State the task was in when it failed; set only while `state` is `failed` (enables Continue). */
+  failedFrom?: TaskState;
+  /** Why the task failed; set together with `failedFrom`. */
+  failedReason?: string;
+  /** Live progress summary; filled by `task.list` / `task.get` on cores that support it. */
+  progress?: TaskProgress;
   createdAt: number;
   updatedAt: number;
 };
@@ -240,6 +262,20 @@ export type RpcMethods = {
   'task.pause': { params: { taskId: string }; result: null };
   'task.resume': { params: { taskId: string; budget?: TaskBudget }; result: null };
   'task.cancel': { params: { taskId: string }; result: null };
+  'task.continue': {
+    params: {
+      taskId: string;
+      plannerAgent?: string;
+      models?: ModelPins;
+      budget?: TaskBudget;
+      confirmMainRepo?: boolean;
+    };
+    result: null;
+  };
+  'task.events': {
+    params: { taskId: string; afterSeq?: number; limit?: number };
+    result: { events: CoreEvent[]; nextSeq: number | null };
+  };
   'plan.update': {
     params: { taskId: string; baseVersion: number; body: PlanV1 };
     result: { version: number };
@@ -309,6 +345,8 @@ const methodNames: Record<RpcMethodName, true> = {
   'task.pause': true,
   'task.resume': true,
   'task.cancel': true,
+  'task.continue': true,
+  'task.events': true,
   'plan.update': true,
   'plan.approve': true,
   'plan.forecast': true,
