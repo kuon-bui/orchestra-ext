@@ -596,6 +596,130 @@ describe('Orchestra MCP Server tools registration', () => {
     await server.close();
   });
 
+  describe('orchestra_control continue', () => {
+    async function connect(
+      handler: (method: string, params: unknown) => unknown,
+    ): Promise<{ client: Client; close: () => Promise<void> }> {
+      const mockClient = {
+        call: async (method: string, params: unknown) => handler(method, params),
+        subscribe: async () => 'sub-1',
+        close: async () => {},
+      } as unknown as RpcClient;
+      const server = await createOrchestraMcpServer({ repoPath: process.cwd(), client: mockClient });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+      const client = new Client({ name: 'test-mcp-client', version: '1.0.0' }, { capabilities: {} });
+      await client.connect(clientTransport);
+      return {
+        client,
+        close: async () => {
+          await client.close();
+          await server.close();
+        },
+      };
+    }
+    const textOf = (res: object): string =>
+      ((res as { content?: { type: string; text: string }[] }).content ?? [])[0]?.text ?? '';
+
+    it('continue calls task.continue', async () => {
+      const calls: { method: string; params: unknown }[] = [];
+      const { client, close } = await connect((method, params) => {
+        calls.push({ method, params });
+        return null;
+      });
+      const res = await client.callTool({
+        name: 'orchestra_control',
+        arguments: { taskId: 'task-9', action: 'continue' },
+      });
+      expect(res.isError).toBeFalsy();
+      expect(textOf(res)).toContain('task-9');
+      expect(textOf(res)).toContain('continued');
+      expect(calls).toEqual([{ method: 'task.continue', params: { taskId: 'task-9' } }]);
+      await close();
+    });
+
+    it('continue explains confirm_main_repo and lists the files', async () => {
+      const { OrchestraError, ErrorCodes } = await import('@orchestra/protocol');
+      const { client, close } = await connect(() => {
+        throw new OrchestraError(ErrorCodes.InvalidParams, 'confirm_main_repo', {
+          changedFiles: ['src/a.ts', 'README.md'],
+        });
+      });
+      const res = await client.callTool({
+        name: 'orchestra_control',
+        arguments: { taskId: 'task-9', action: 'continue' },
+      });
+      const text = textOf(res);
+      expect(res.isError).toBeFalsy();
+      expect(text).toContain('src/a.ts\nREADME.md');
+      expect(text).toContain('confirmMainRepo: true');
+      await close();
+
+      const unknown = await connect(() => {
+        throw new OrchestraError(ErrorCodes.InvalidParams, 'confirm_main_repo', {
+          changedFiles: [],
+          changedFilesUnknown: true,
+        });
+      });
+      const res2 = await unknown.client.callTool({
+        name: 'orchestra_control',
+        arguments: { taskId: 'task-9', action: 'continue' },
+      });
+      expect(textOf(res2)).toContain('không liệt kê được');
+      expect(textOf(res2)).toContain('confirmMainRepo: true');
+      await unknown.close();
+    });
+
+    it('continue passes confirmMainRepo', async () => {
+      const calls: { method: string; params: unknown }[] = [];
+      const { client, close } = await connect((method, params) => {
+        calls.push({ method, params });
+        return null;
+      });
+      await client.callTool({
+        name: 'orchestra_control',
+        arguments: { taskId: 'task-9', action: 'continue', confirmMainRepo: true },
+      });
+      expect(calls).toEqual([
+        { method: 'task.continue', params: { taskId: 'task-9', confirmMainRepo: true } },
+      ]);
+      await close();
+    });
+
+    it('continue names the metric on budget_exceeded and the branches on missing_branches', async () => {
+      const { OrchestraError, ErrorCodes } = await import('@orchestra/protocol');
+      const budget = await connect(() => {
+        throw new OrchestraError(ErrorCodes.InvalidParams, 'budget_exceeded', {
+          metric: 'usd',
+          current: 5.2,
+          limit: 5,
+        });
+      });
+      const budgetRes = await budget.client.callTool({
+        name: 'orchestra_control',
+        arguments: { taskId: 'task-9', action: 'continue' },
+      });
+      expect(budgetRes.isError).toBe(true);
+      expect(textOf(budgetRes)).toContain('usd');
+      expect(textOf(budgetRes)).toContain('5.2');
+      expect(textOf(budgetRes)).toContain('5');
+      await budget.close();
+
+      const branches = await connect(() => {
+        throw new OrchestraError(ErrorCodes.InvalidState, 'missing_branches', {
+          branches: ['orchestra/task-9', 'orchestra/task-9/S1'],
+        });
+      });
+      const branchRes = await branches.client.callTool({
+        name: 'orchestra_control',
+        arguments: { taskId: 'task-9', action: 'continue' },
+      });
+      expect(branchRes.isError).toBe(true);
+      expect(textOf(branchRes)).toContain('orchestra/task-9\norchestra/task-9/S1');
+      await branches.close();
+    });
+  });
+
   it('get_plan reports a forecast error', async () => {
     const mockClient = {
       call: async (method: string) => {
