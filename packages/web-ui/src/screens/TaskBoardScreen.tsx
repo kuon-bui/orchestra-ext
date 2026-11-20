@@ -154,7 +154,7 @@ export function TaskBoardScreen({
           </Button>
         </div>
       ) : (
-        <div className="grid gap-3">
+        <div className="grid grid-cols-1 gap-3">
           {tasks.map((task) => {
             const isSelected = task.id === activeTaskId;
             const lines = subtaskLines(
@@ -168,7 +168,7 @@ export function TaskBoardScreen({
                 key={task.id}
                 data-testid={TESTIDS.taskCard(task.id)}
                 onClick={() => onSelectTask(task.id)}
-                className={`p-4 rounded-lg border transition-all cursor-pointer ${
+                className={`min-w-0 p-4 rounded-lg border transition-all cursor-pointer ${
                   isSelected
                     ? 'bg-neutral-800/90 border-blue-500 ring-1 ring-blue-500'
                     : 'bg-neutral-900 border-neutral-800 hover:border-neutral-700'
@@ -201,7 +201,7 @@ export function TaskBoardScreen({
                 {taskActivity && (
                   <p
                     data-testid={TESTIDS.taskLast(task.id)}
-                    className="mt-2 font-mono text-xs text-neutral-400 break-words"
+                    className="mt-2 font-mono text-xs text-neutral-400 [overflow-wrap:anywhere]"
                   >
                     {taskActivity}
                   </p>
@@ -209,7 +209,7 @@ export function TaskBoardScreen({
                 {task.state === 'failed' && (task.failedReason || task.failedFrom) && (
                   <div className="mt-2 space-y-2" onClick={(e) => e.stopPropagation()}>
                     {task.failedReason && (
-                      <p data-testid={TESTIDS.taskFailedReason(task.id)} className="text-xs text-rose-300 break-words">
+                      <p data-testid={TESTIDS.taskFailedReason(task.id)} className="text-xs text-rose-300 [overflow-wrap:anywhere]">
                         {failReasonText(task.failedReason, t)}
                       </p>
                     )}
@@ -251,12 +251,12 @@ export function TaskBoardScreen({
                         <div
                           key={l.id}
                           data-testid={TESTIDS.subtaskRow(l.key)}
-                          className="p-2 rounded bg-neutral-950/60 border border-neutral-800/60 text-xs"
+                          className="min-w-0 p-2 rounded bg-neutral-950/60 border border-neutral-800/60 text-xs"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                             <span className="font-mono font-bold text-blue-400">{l.key}</span>
-                            {l.title && <span className="text-neutral-200 break-words min-w-0">{l.title}</span>}
+                            {l.title && <span className="text-neutral-200 [overflow-wrap:anywhere] min-w-0">{l.title}</span>}
                             <span data-testid={TESTIDS.subtaskState(l.key)}>
                               <Badge variant={l.state === 'failed' ? 'error' : l.state === 'merged' ? 'merged' : 'default'}>
                                 {l.state}
@@ -266,7 +266,7 @@ export function TaskBoardScreen({
                           {l.last && (
                             <p
                               data-testid={TESTIDS.subtaskLast(l.key)}
-                              className="mt-1 font-mono text-neutral-400 break-words"
+                              className="mt-1 font-mono text-neutral-400 [overflow-wrap:anywhere]"
                             >
                               {l.last}
                             </p>

@@ -19,7 +19,7 @@ import {
 } from '../src/components/TaskControls.tsx';
 import { TESTIDS } from '../src/testids.ts';
 import { translations } from '../src/store/i18n.ts';
-import { App, ConnectionBanner, noticeText } from '../src/App.tsx';
+import { App, ConnectionBanner, continueFromBoard, noticeText } from '../src/App.tsx';
 import { createMockBridge } from '../src/bridge/host-bridge.ts';
 import { WebUiRpcClient } from '../src/bridge/rpc-client.ts';
 import { createOrchestraStore } from '../src/store/orchestra-store.ts';
@@ -228,6 +228,41 @@ describe('Web UI 7 Canonical Screens', () => {
       expect(html).not.toContain(`data-testid="${TESTIDS.taskContinue('t-123')}"`);
       const reasonOnly = board(withProgress({ state: 'failed', failedReason: 'x' }));
       expect(reasonOnly).not.toContain(`data-testid="${TESTIDS.taskContinue('t-123')}"`);
+    });
+
+    it('keeps a long last-activity text inside a narrow sidebar card', () => {
+      const long = 'Edit packages/web-ui/src/screens/TaskBoardScreen.tsx'.repeat(3);
+      const html = board(
+        withProgress({
+          state: 'failed',
+          failedFrom: 'running',
+          failedReason: 'x'.repeat(120),
+          progress: {
+            step: 'implement',
+            subtasks: [{ subtaskId: 's-1', key: 'S1', state: 'in_progress', last: { kind: 'tool_call', text: long, ts: 1 } }],
+          },
+        }),
+      );
+      const classesOf = (testid: string): string[] => {
+        const tag = new RegExp(`<[^>]*data-testid="${testid}"[^>]*>`).exec(html)?.[0] ?? '';
+        return (/class="([^"]*)"/.exec(tag)?.[1] ?? '').split(' ');
+      };
+      // The grid track and the card may shrink below their content; the texts break anywhere.
+      expect(/<div class="([^"]*)"><div[^>]*taskCard/.exec(html)?.[1]?.split(' ')).toEqual(
+        expect.arrayContaining(['grid-cols-1']),
+      );
+      expect(classesOf(TESTIDS.taskCard('t-123'))).toContain('min-w-0');
+      expect(classesOf(TESTIDS.subtaskRow('S1'))).toContain('min-w-0');
+      expect(classesOf(TESTIDS.subtaskLast('S1'))).toContain('[overflow-wrap:anywhere]');
+      expect(classesOf(TESTIDS.taskFailedReason('t-123'))).toContain('[overflow-wrap:anywhere]');
+      const task = board(
+        withProgress({
+          state: 'planning',
+          progress: { step: 'plan', subtasks: [], taskLast: { kind: 'tool_call', text: long, ts: 1 } },
+        }),
+      );
+      const line = new RegExp(`<[^>]*data-testid="${TESTIDS.taskLast('t-123')}"[^>]*>`).exec(task)?.[0] ?? '';
+      expect(line).toContain('[overflow-wrap:anywhere]');
     });
 
     it('card without progress renders state only', () => {
@@ -798,6 +833,39 @@ describe('Web UI 7 Canonical Screens', () => {
       const bridge = createMockBridge();
       return createOrchestraStore({ client: new WebUiRpcClient(bridge), bridge });
     };
+
+    it('a failed Continue shows one notice, not two; a refusal that needs a decision shows its need', async () => {
+      const answer = (reply: (method: string) => unknown) => {
+        const bridge = createMockBridge();
+        bridge.onHostReceive((raw) => {
+          const msg = raw as { method?: string; id?: string };
+          if (!msg.method) return;
+          Promise.resolve().then(() => {
+            try {
+              bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: reply(msg.method!) });
+            } catch (error) {
+              bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, error });
+            }
+          });
+        });
+        return createOrchestraStore({ client: new WebUiRpcClient(bridge), bridge });
+      };
+      const failing = answer(() => {
+        throw { code: -32000, message: 'task is not failed' };
+      });
+      await continueFromBoard(failing, 't-1');
+      expect(failing.getState().notices.map((n) => n.text)).toEqual(['task is not failed']);
+
+      const needy = answer(() => {
+        throw { code: -32602, message: 'confirm_main_repo', data: { changedFiles: ['a.ts'] } };
+      });
+      await continueFromBoard(needy, 't-1');
+      expect(needy.getState().notices.map((n) => n.text)).toEqual(['confirm_main_repo']);
+
+      const fine = answer(() => ({}));
+      await continueFromBoard(fine, 't-1');
+      expect(fine.getState().notices).toEqual([]);
+    });
 
     it('shows a failed action message literally, even with $& or $1 in it (M3)', () => {
       const text = 'bad ref $& and $1 and $$ and $`';

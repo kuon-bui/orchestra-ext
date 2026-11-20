@@ -56,6 +56,7 @@ export function StepBar({
             key={cell}
             data-testid={taskId ? TESTIDS.taskStep(taskId, cell) : undefined}
             data-status={status}
+            title={t[STEP_LABEL[cell]]}
             aria-current={status === 'current' ? 'step' : undefined}
             className={`min-w-0 truncate rounded border px-0.5 py-0.5 ${STATUS_CLASSES[status]}`}
           >

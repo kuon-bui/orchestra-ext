@@ -23,6 +23,19 @@ export function noticeText(notice: Notice, t: TranslationDict): string {
 }
 
 /**
+ * Continue on a failed card. A failure already raised its notice in the store (which then rethrows), so it is not
+ * shown twice; a refusal that needs a decision (main repo, budget, branches) shows as a notice until Task 12's dialog.
+ */
+export async function continueFromBoard(store: OrchestraStoreInstance, taskId: string): Promise<void> {
+  try {
+    const res = await store.getState().continueTask(taskId);
+    if (!res.ok) store.getState().pushNotice('action_failed', res.need);
+  } catch {
+    // already a notice
+  }
+}
+
+/**
  * Shown while the core is not reachable. When the host stopped restarting a core that keeps crashing, it says so with
  * the last error; Retry then asks the host to restart it.
  */
@@ -82,14 +95,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
   const reassignSubtask = (id: string, agent: string) =>
     noticeOnFailure(store, store.getState().reassignSubtask(id, agent));
   // Task 12 puts the Continue dialog in front of this; until then Continue runs straight away.
-  // A refusal that needs a decision (main repo, budget, branches) shows as a notice for now.
-  const continueTask = (id: string) =>
-    noticeOnFailure(
-      store,
-      store.getState().continueTask(id).then((res) => {
-        if (!res.ok) throw new Error(res.need);
-      }),
-    );
+  const continueTask = (id: string) => void continueFromBoard(store, id);
   const cancelRun = (id: string) => noticeOnFailure(store, store.getState().cancelRun(id));
 
   const navItems: Array<{ id: ScreenType; label: string }> = [
