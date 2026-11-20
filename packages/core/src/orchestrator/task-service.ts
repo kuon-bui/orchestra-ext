@@ -29,10 +29,13 @@ import { resolvePins } from './model-pins.ts';
 import type { PinContext, RawPins } from './model-pins.ts';
 import { validatePlanSemantics } from './plan-validate.ts';
 import {
+  MAIN_REPO_MODIFIED,
+  TASK_ENDED_REASON,
   TASK_TRANSITIONS,
   TERMINAL_TASK_STATES,
   canTransitionSubtask,
   canTransitionTask,
+  interruptedReason,
 } from './state-machine.ts';
 
 export type TaskServiceOptions = {
@@ -86,8 +89,7 @@ export type ContinueTaskOptions = {
 };
 
 /** Reasons `engine.ts` gives a subtask it cancels because its task ended (`settle('cancelled', …)`). */
-const INTERRUPTED_BY_TASK_END = ['task failed', 'task ended'];
-const MAIN_REPO_MODIFIED = 'main_repo_modified';
+const INTERRUPTED_BY_TASK_END = [interruptedReason('failed'), TASK_ENDED_REASON];
 const REVIVE_REASON = 'revived on continue';
 
 const notFound = (what: string, id: string) =>
@@ -137,14 +139,7 @@ export class TaskService {
         if (existing) return this.record(existing);
       }
       // Before any git work, so a rejected pin leaves neither a task nor a branch.
-      const models = await this.resolveModels(input.models, input.plannerAgent);
-      if (input.plannerAgent && models?.plan?.agent && models.plan.agent !== input.plannerAgent) {
-        throw new OrchestraError(
-          ErrorCodes.InvalidParams,
-          `plan pin agent "${models.plan.agent}" differs from plannerAgent "${input.plannerAgent}"`,
-          { pinAgent: models.plan.agent, plannerAgent: input.plannerAgent },
-        );
-      }
+      const models = await this.resolveTaskPins(input.models, input.plannerAgent);
       const id = newId();
       const baseCommit = await this.workspace.headCommit();
       const integrationBranch = `${this.branchPrefix}${id}`;
@@ -196,6 +191,29 @@ export class TaskService {
     return input.clientRequestId === undefined
       ? create()
       : this.mutex.run(`create:${input.clientRequestId}`, create);
+  }
+
+  /**
+   * Validates the pins a user wrote (`task.create`, `task.continue`) and resolves them for storage; a plan
+   * pin without an agent takes `plannerAgent`. InvalidParams when a pin is wrong or the plan pin names an
+   * agent other than `plannerAgent`. `stored`: the task's pins the result is merged into (continue), whose
+   * plan pin is checked too when no new one is given, since it would still decide the planner.
+   */
+  async resolveTaskPins(
+    raw: RawPins | undefined,
+    plannerAgent?: string,
+    stored?: ModelPins,
+  ): Promise<ModelPins | undefined> {
+    const models = await this.resolveModels(raw, plannerAgent);
+    const pinAgent = (models?.plan ?? stored?.plan)?.agent;
+    if (plannerAgent && pinAgent && pinAgent !== plannerAgent) {
+      throw new OrchestraError(
+        ErrorCodes.InvalidParams,
+        `plan pin agent "${pinAgent}" differs from plannerAgent "${plannerAgent}"`,
+        { pinAgent, plannerAgent },
+      );
+    }
+    return models;
   }
 
   private async resolveModels(
@@ -352,21 +370,31 @@ export class TaskService {
    * `merged`, `approved`, `skipped`, and `failed`/`blocked` for any other reason are left alone.
    */
   private reviveInterrupted(append: Append, taskId: string): void {
+    for (const subtask of this.interruptedSubtasks(taskId)) {
+      this.applySubtaskTransition(append, subtask, 'ready', REVIVE_REASON, undefined, { revive: true });
+    }
+  }
+
+  /** The subtasks a continue of the task would revive (`reviveInterrupted`), as they are now. */
+  interruptedSubtasks(taskId: string): SubtaskRecord[] {
     const lastReason = new Map<string, unknown>();
     for (const p of this.payloadsOf(taskId, 'subtask.state_changed')) {
       lastReason.set(String(p.subtaskId), p.reason);
     }
-    for (const subtask of this.store.subtasks.listByTask(taskId)) {
+    return this.store.subtasks.listByTask(taskId).filter((subtask) => {
       const reason = lastReason.get(subtask.id);
-      const interrupted =
+      return (
         (subtask.state === 'cancelled' && INTERRUPTED_BY_TASK_END.includes(reason as string)) ||
         (subtask.state === 'failed' && reason === MAIN_REPO_MODIFIED) ||
         subtask.state === 'in_progress' ||
-        subtask.state === 'in_review';
-      if (interrupted) {
-        this.applySubtaskTransition(append, subtask, 'ready', REVIVE_REASON, undefined, { revive: true });
-      }
-    }
+        subtask.state === 'in_review'
+      );
+    });
+  }
+
+  /** Payload of the task's last `task.state_changed` to `failed` (e.g. its `changedFiles`); undefined if none. */
+  failurePayloadOf(taskId: string): Record<string, unknown> | undefined {
+    return this.payloadsOf(taskId, 'task.state_changed').findLast((p) => p.to === 'failed');
   }
 
   /**

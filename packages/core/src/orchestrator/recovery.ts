@@ -164,23 +164,7 @@ export async function recover(options: RecoveryOptions): Promise<void> {
   // 2. Tasks in planning
   const planningTasks = store.tasks.list({ state: 'planning' });
   for (const task of planningTasks) {
-    const planWorktree = workspace.worktreePath(task.id, 'plan');
-    if (existsSync(planWorktree)) {
-      try {
-        await workspace.removeWorktree(planWorktree, { force: true });
-      } catch {
-        // ignore
-      }
-    }
-    const prefix = branchPrefix ?? 'orchestra/';
-    const branch = `${prefix}${task.id}-plan`;
-    if (await workspace.branchExists(branch)) {
-      try {
-        await workspace.deleteBranch(branch);
-      } catch {
-        // ignore
-      }
-    }
+    await clearPlanWorkspace(workspace, task.id, branchPrefix ?? 'orchestra/');
     await startPlanning?.(task.id);
   }
 
@@ -197,6 +181,34 @@ export async function recover(options: RecoveryOptions): Promise<void> {
       await resumeTask(task.id);
     } else if (tickTask) {
       await tickTask(task.id);
+    }
+  }
+}
+
+/**
+ * Removes what an interrupted planning left behind, the `plan` worktree and the `<prefix><taskId>-plan`
+ * branch, so that planning can start afresh (recovery step 2, and `task.continue` into planning). Failures
+ * to remove are ignored: planning reports its own error if the leftovers are still in its way.
+ */
+export async function clearPlanWorkspace(
+  workspace: WorkspaceManager,
+  taskId: string,
+  branchPrefix: string,
+): Promise<void> {
+  const planWorktree = workspace.worktreePath(taskId, 'plan');
+  if (existsSync(planWorktree)) {
+    try {
+      await workspace.removeWorktree(planWorktree, { force: true });
+    } catch {
+      // ignore
+    }
+  }
+  const branch = `${branchPrefix}${taskId}-plan`;
+  if (await workspace.branchExists(branch)) {
+    try {
+      await workspace.deleteBranch(branch);
+    } catch {
+      // ignore
     }
   }
 }

@@ -347,6 +347,24 @@ const implementSlow = {
   ],
 };
 
+// Slow enough for the continue test to modify the main repo while it runs.
+const implementOtherSlow = {
+  prompts: [
+    [
+      { sleep: 3000 },
+      { writeFile: { path: 'src/other.txt', content: 'other\n', via: 'direct' } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Wrote other after a delay.',
+          changedFiles: ['src/other.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
 const implementMissingMarker = {
   prompts: [
     [
@@ -599,6 +617,18 @@ write('budget', 'mock-codex', {
   'implement.json': implementNoteExpensive,
 });
 write('budget', 'mock-reviewer', { 'review.json': reviewApprove });
+
+// S1 and S2 in parallel; S2 sleeps before writing, so the test can modify the main repo meanwhile.
+write('continue', 'mock-claude', {
+  'plan.json': planReviewFix2,
+  'implement-S1.json': implementNote,
+  'implement-S2.json': implementOtherSlow,
+});
+write('continue', 'mock-codex', {
+  'implement-S1.json': implementNote,
+  'implement-S2.json': implementOtherSlow,
+});
+write('continue', 'mock-reviewer', { 'review.json': reviewApprove });
 
 console.log('scenarios written under', root);
 

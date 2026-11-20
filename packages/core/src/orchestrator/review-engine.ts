@@ -11,7 +11,7 @@ import { RESULT_FILE, buildCorrectionPrompt, extractResult, hasNoResult, missing
 import { runTimeouts } from './run-manager.ts';
 import type { RunOutcome } from './run-outcome.ts';
 import type { ReviewerChoice } from './scheduler.ts';
-import { TERMINAL_TASK_STATES } from './state-machine.ts';
+import { MAIN_REPO_MODIFIED, TERMINAL_TASK_STATES } from './state-machine.ts';
 
 export const DIFF_FILE = 'ORCHESTRA_DIFF.patch';
 
@@ -203,7 +203,7 @@ class DefaultReviewEngine implements ReviewEngine {
       }
       if (TERMINAL_TASK_STATES.includes(taskService.getTask(taskId).task.state)) return { kind: 'stopped' };
       if (!(await this.modules.guardMainRepo(taskId))) {
-        await this.settle(subtaskId, 'failed', 'main_repo_modified');
+        await this.settle(subtaskId, 'failed', MAIN_REPO_MODIFIED);
         return { kind: 'stopped' };
       }
       // A budget pause cut the review short: not the reviewer's failure. The subtask stays in review and is

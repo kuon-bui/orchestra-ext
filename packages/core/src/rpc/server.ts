@@ -499,6 +499,18 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
         return null;
       }
 
+      case 'task.continue': {
+        if (!engine) throw new OrchestraError(ErrorCodes.InvalidState, 'Engine not configured');
+        await engine.continueTask(String(params['taskId']), {
+          plannerAgent: params['plannerAgent'] as string | undefined,
+          models: params['models'] as RawPins | undefined,
+          budget: params['budget'] as TaskBudget | undefined,
+          confirmMainRepo: params['confirmMainRepo'] === true,
+          client: clientRefOf(conn),
+        });
+        return null;
+      }
+
       case 'task.cancel': {
         if (engine) {
           await engine.cancelTask(String(params['taskId']));

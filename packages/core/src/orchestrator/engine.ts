@@ -1,6 +1,16 @@
 import { existsSync } from 'node:fs';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
-import type { ClientRef, ConfigV1, CoreEvent, ReviewDecision, SubtaskState, TaskState } from '@orchestra/protocol';
+import type {
+  ClientRef,
+  ConfigV1,
+  CoreEvent,
+  ModelPins,
+  ReviewDecision,
+  SubtaskState,
+  TaskBudget,
+  TaskRecord,
+  TaskState,
+} from '@orchestra/protocol';
 import { createConfiguredRegistry } from '../agents/from-config.ts';
 import type { AgentRegistry, AgentRegistryOptions } from '../agents/registry.ts';
 import type { LoadedConfig } from '../config/load.ts';
@@ -26,10 +36,17 @@ import type { FlowEnd } from './implement-flow.ts';
 import { createIntegrator } from './integrator.ts';
 import { ModelSelector } from './model-selector.ts';
 import { Planner } from './planner.ts';
+import { clearPlanWorkspace } from './recovery.ts';
 import { createReviewEngine } from './review-engine.ts';
 import { RunManager } from './run-manager.ts';
 import { NO_AGENT_REASON, Scheduler } from './scheduler.ts';
-import { TERMINAL_SUBTASK_STATES, TERMINAL_TASK_STATES } from './state-machine.ts';
+import {
+  MAIN_REPO_MODIFIED,
+  TASK_ENDED_REASON,
+  TERMINAL_SUBTASK_STATES,
+  TERMINAL_TASK_STATES,
+  interruptedReason,
+} from './state-machine.ts';
 import { TaskService } from './task-service.ts';
 
 /** Reviews a subtask that reached `in_review` (Task 17); resolves once this round's verdict is applied. */
@@ -115,13 +132,27 @@ export type EngineOptions = {
 const ACTIVE_RUN_STATES = ['queued', 'starting', 'running'];
 /** How often a run that needs a busy agent looks for a free slot. */
 const SLOT_POLL_MS = 250;
-const MAIN_REPO_MODIFIED = 'main_repo_modified';
 /** Most changed paths a `main_repo_modified` failure event carries. */
 const MAX_CHANGED_FILES = 50;
 /** Blocked subtask reason: the implementer's fix runs did not resolve its merge conflicts. */
 export const MERGE_CONFLICT_REASON = 'merge_conflict';
 /** Fix runs a subtask gets for merge conflicts before it is blocked. */
 export const MAX_CONFLICT_FIXES = 2;
+/** How long `continueTask` waits for the flows of the failed task to wind down. */
+const WIND_DOWN_MS = 30_000;
+
+export type ContinueTaskOptions = {
+  /** Plans the task from now on instead of its planner (a continue into planning plans with it). */
+  plannerAgent?: string;
+  /** Pins as the user wrote them, validated like `task.create`'s and merged per run kind into the task's. */
+  models?: ModelPins;
+  /** Merged into the task's budget; needed when the money or tokens spent already reach a limit. */
+  budget?: TaskBudget;
+  /** The user saw the changed files of a `main_repo_modified` failure and takes the main repo as it is now. */
+  confirmMainRepo?: boolean;
+  /** The connection that asked to continue. */
+  client?: ClientRef;
+};
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -199,7 +230,10 @@ export class Engine {
    * the task paused and stopped, so the subtask is taken up when its last flow ends (`endFlow`).
    */
   private readonly resumeWhenFree = new Set<string>();
+  /** The cleanup (runs cancelled, worktrees removed) of a task that just ended, by task. */
+  private readonly cleanups = new Map<string, Promise<void>>();
   private readonly decideMutex = createKeyedMutex();
+  private readonly continueMutex = createKeyedMutex();
 
   constructor(options: EngineOptions) {
     this.options = options;
@@ -540,16 +574,20 @@ export class Engine {
       this.forgetSubtasks(taskId);
       this.pauseCancelledRuns.delete(taskId);
       const config = this.options.configService.get().config;
-      this.track(
-        (async () => {
-          if (to === 'cancelled' || to === 'failed') await this.cancelActiveRuns(taskId);
-          await this.cleanupTask(taskId, {
-            keepBranches: config.git?.keepBranches ?? true,
-            keepIntegration: to === 'completed',
-            branchPrefix: config.git?.branchPrefix,
-          });
-        })(),
-      );
+      const cleanup = (async () => {
+        if (to === 'cancelled' || to === 'failed') await this.cancelActiveRuns(taskId);
+        await this.cleanupTask(taskId, {
+          keepBranches: config.git?.keepBranches ?? true,
+          keepIntegration: to === 'completed',
+          branchPrefix: config.git?.branchPrefix,
+        });
+      })();
+      this.cleanups.set(taskId, cleanup);
+      const forget = () => {
+        if (this.cleanups.get(taskId) === cleanup) this.cleanups.delete(taskId);
+      };
+      cleanup.then(forget, forget);
+      this.track(cleanup);
       return;
     }
     if (to === 'paused') {
@@ -560,11 +598,18 @@ export class Engine {
       }
       return;
     }
-    if (from !== 'paused') return;
+    if (from !== 'paused' && from !== 'failed') return;
+    // A continue (`from: 'failed'`) is taken up like a resume; `continueTask` already pruned the stale
+    // worktree registrations and cleared the plan workspace, and the worktrees are made again from the branches.
     this.budgetTracker.reset(taskId);
-    if (to === 'planning') this.startTask(taskId);
-    if (to === 'running') this.resume(taskId);
-    if (to === 'integrating') this.integrate(taskId);
+    const continued = from === 'failed';
+    // A task that failed as a `draft` never got to plan (`main_repo_unchecked`): it is planned now.
+    if (to === 'planning' || (continued && to === 'draft')) this.startTask(taskId);
+    if (to === 'running') this.resume(taskId, continued ? 'continue' : 'resumed');
+    if (to === 'integrating') {
+      if (continued) this.retakeSnapshot(taskId, 'continue').catch(() => {});
+      this.integrate(taskId);
+    }
   }
 
   private async cleanupTask(
@@ -585,6 +630,114 @@ export class Engine {
 
   resumeTask(taskId: string): void {
     this.resume(taskId);
+  }
+
+  /**
+   * `task.continue` (P4 spec §5.3): takes a `failed` task back to the state it failed from, which the
+   * engine then takes up like a resume (`onTaskStateChanged`). Before the state changes it waits for the
+   * failure's flows and cleanup to end and refuses, changing nothing:
+   * - InvalidState unless the task is `failed` with a known `failedFrom`;
+   * - InvalidParams for pins `task.create` would refuse;
+   * - InvalidParams `confirm_main_repo` after `main_repo_modified` without `confirmMainRepo`, with the
+   *   changed files from the failure event (`changedFilesUnknown` when they could not be listed);
+   * - InvalidParams `budget_exceeded` when, with `budget` merged in, a limit is already reached;
+   * - InvalidState `missing_branches` when, past planning, the integration branch or the branch of a
+   *   subtask to revive is gone (nothing lost is redone).
+   * Then it prunes stale worktree registrations and, for a continue into planning, clears the plan workspace.
+   */
+  continueTask(taskId: string, options: ContinueTaskOptions = {}): Promise<void> {
+    return this.continueMutex.run(taskId, async () => {
+      const failedTask = () => {
+        const { task } = this.taskService.getTask(taskId);
+        if (task.state !== 'failed' || task.failedFrom === undefined) {
+          throw new OrchestraError(
+            ErrorCodes.InvalidState,
+            task.state !== 'failed'
+              ? `task ${taskId} is ${task.state}, not failed`
+              : `task ${taskId} has no recorded state it failed from`,
+          );
+        }
+        return { task, to: task.failedFrom };
+      };
+      failedTask();
+      await this.windDown(taskId);
+      const { task, to } = failedTask();
+      const plannerAgent = options.plannerAgent ?? task.plannerAgent;
+      const models = await this.taskService.resolveTaskPins(options.models, plannerAgent, task.models);
+      if (task.failedReason?.startsWith(MAIN_REPO_MODIFIED) && options.confirmMainRepo !== true) {
+        const changedFiles = this.taskService.failurePayloadOf(taskId)?.['changedFiles'];
+        throw new OrchestraError(
+          ErrorCodes.InvalidParams,
+          'confirm_main_repo',
+          Array.isArray(changedFiles) ? { changedFiles } : { changedFiles: [], changedFilesUnknown: true },
+        );
+      }
+      const exceeded = this.exceededBudget(taskId, options.budget);
+      if (exceeded) throw new OrchestraError(ErrorCodes.InvalidParams, 'budget_exceeded', exceeded);
+      const branches = await this.missingBranches(task, to);
+      if (branches.length > 0) {
+        throw new OrchestraError(ErrorCodes.InvalidState, 'missing_branches', { branches });
+      }
+
+      const { workspace, configService } = this.options;
+      await workspace.pruneWorktrees();
+      if (to === 'draft' || to === 'planning') {
+        await clearPlanWorkspace(workspace, taskId, configService.get().config.git?.branchPrefix ?? 'orchestra/');
+      }
+      await this.taskService.continueTask(taskId, {
+        ...(options.budget ? { budget: options.budget } : {}),
+        ...(options.plannerAgent ? { plannerAgent: options.plannerAgent } : {}),
+        ...(models ? { models } : {}),
+        ...(options.client ? { client: options.client } : {}),
+      });
+    });
+  }
+
+  /**
+   * Waits for what the failure left running to end: the planning, the subtask flows (their runs were
+   * cancelled; a flow still settling could otherwise move a revived subtask) and the cleanup that removes
+   * the worktrees (it could otherwise remove one made again).
+   */
+  private async windDown(taskId: string): Promise<void> {
+    await this.planning.get(taskId);
+    for (let waited = 0; this.engaged.has(taskId); waited += SLOT_POLL_MS) {
+      if (waited >= WIND_DOWN_MS) {
+        throw new OrchestraError(ErrorCodes.InvalidState, `task ${taskId} is still winding down; try again`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, SLOT_POLL_MS));
+    }
+    await this.cleanups.get(taskId)?.catch(() => {});
+  }
+
+  /** The first budget limit (with `raise` merged in) that the task's spending has already reached. */
+  private exceededBudget(
+    taskId: string,
+    raise: TaskBudget = {},
+  ): { metric: 'usd' | 'tokens' | 'duration'; current: number; limit: number } | undefined {
+    const status = this.budgetTracker.getStatus(taskId);
+    const checks = [
+      ['usd', status.totalCostUsd, raise.maxUsd ?? status.budgetUsd],
+      ['tokens', status.totalTokens, raise.maxTokens ?? status.budgetTokens],
+      ['duration', status.elapsedSec, raise.maxDurationSec ?? status.maxDurationSec],
+    ] as const;
+    for (const [metric, current, limit] of checks) {
+      if (limit !== undefined && limit > 0 && current >= limit) return { metric, current, limit };
+    }
+    return undefined;
+  }
+
+  /** Branches a continue into `to` builds on that no longer exist (none are needed to plan again). */
+  private async missingBranches(task: TaskRecord, to: TaskState): Promise<string[]> {
+    if (to === 'draft' || to === 'planning') return [];
+    const needed = [
+      task.integrationBranch,
+      ...this.taskService.interruptedSubtasks(task.id).flatMap((s) => (s.branch ? [s.branch] : [])),
+    ];
+    const missing: string[] = [];
+    for (const branch of needed) {
+      if (!(await this.options.workspace.branchExists(branch))) missing.push(branch);
+    }
+    return missing;
   }
 
   async retrySubtask(subtaskId: string, agentId?: string): Promise<{ runId: string }> {
@@ -787,8 +940,8 @@ export class Engine {
    * After a pause: a new main-repo baseline (the user may have committed meanwhile), then review and merge
    * what finished during the pause, then schedule again.
    */
-  private resume(taskId: string): void {
-    const baseline = this.retakeSnapshot(taskId, 'resumed').catch(() => undefined);
+  private resume(taskId: string, why = 'resumed'): void {
+    const baseline = this.retakeSnapshot(taskId, why).catch(() => undefined);
     const engaged = this.engaged.get(taskId);
     for (const subtask of this.taskService.getTask(taskId).subtasks) {
       if (engaged?.has(subtask.id)) {
@@ -859,7 +1012,7 @@ export class Engine {
     switch (end.kind) {
       case 'reported':
         if (TERMINAL_TASK_STATES.includes(this.taskService.getTask(taskId).task.state)) {
-          await settle('cancelled', 'task ended');
+          await settle('cancelled', TASK_ENDED_REASON);
           return;
         }
         await this.taskService.transitionSubtask(subtaskId, 'in_review', 'implementation reported', {
@@ -888,7 +1041,7 @@ export class Engine {
       case 'interrupted': {
         const state = this.taskService.getTask(taskId).task.state;
         // A paused task picks the subtask up again from its last commit when it resumes.
-        await settle(TERMINAL_TASK_STATES.includes(state) ? 'cancelled' : 'ready', `task ${state}`);
+        await settle(TERMINAL_TASK_STATES.includes(state) ? 'cancelled' : 'ready', interruptedReason(state));
         return;
       }
       case 'main_repo_modified':
@@ -1057,18 +1210,22 @@ export class Engine {
     await this.settleSubtask(subtaskId, 'ready', `waiting for ${agentId} to be signed in`, payload);
   }
 
-  /** Fails the task with `main_repo_modified`, listing the changed files while the snapshot is still held. */
+  /**
+   * Fails the task with `main_repo_modified`, listing the changed files while the baseline is still held.
+   * Only a baseline already held counts (`snapshotOf` would take a fresh one, e.g. for a task another flow
+   * failed meanwhile); without one, or when listing fails, the payload has no `changedFiles` (unknown).
+   */
   private async failMainRepoModified(taskId: string): Promise<void> {
-    let changedFiles: string[] = [];
-    try {
-      changedFiles = (await this.options.workspace.changedSince(await this.snapshotOf(taskId))).slice(
-        0,
-        MAX_CHANGED_FILES,
-      );
-    } catch (error) {
-      this.logger.warn('engine: could not list the changed files', { taskId, error: messageOf(error) });
+    const baseline = this.snapshots.get(taskId);
+    let changedFiles: string[] | undefined;
+    if (baseline) {
+      try {
+        changedFiles = (await this.options.workspace.changedSince(await baseline)).slice(0, MAX_CHANGED_FILES);
+      } catch (error) {
+        this.logger.warn('engine: could not list the changed files', { taskId, error: messageOf(error) });
+      }
     }
-    await this.failTask(taskId, MAIN_REPO_MODIFIED, { changedFiles });
+    await this.failTask(taskId, MAIN_REPO_MODIFIED, changedFiles ? { changedFiles } : undefined);
   }
 
   private async failTask(taskId: string, reason: string, payload?: Record<string, unknown>): Promise<void> {
