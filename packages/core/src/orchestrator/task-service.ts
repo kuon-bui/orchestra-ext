@@ -28,7 +28,12 @@ import { createKeyedMutex } from '../util/mutex.ts';
 import { resolvePins } from './model-pins.ts';
 import type { PinContext, RawPins } from './model-pins.ts';
 import { validatePlanSemantics } from './plan-validate.ts';
-import { TERMINAL_TASK_STATES, canTransitionSubtask, canTransitionTask } from './state-machine.ts';
+import {
+  TASK_TRANSITIONS,
+  TERMINAL_TASK_STATES,
+  canTransitionSubtask,
+  canTransitionTask,
+} from './state-machine.ts';
 
 export type TaskServiceOptions = {
   store: Store;
@@ -68,6 +73,22 @@ const DEFAULT_PAGE = 50;
 const MAX_PAGE = 200;
 
 type Append = (event: NewEvent) => CoreEvent;
+
+export type ContinueTaskOptions = {
+  /** Merged into the task's budget (e.g. a raised `maxUsd`). */
+  budget?: TaskBudget;
+  /** Replaces the task's planner agent. */
+  plannerAgent?: string;
+  /** Resolved pins, merged per run kind into the task's pins. */
+  models?: ModelPins;
+  /** The connection that asked to continue; named in the event. */
+  client?: ClientRef;
+};
+
+/** Reasons `engine.ts` gives a subtask it cancels because its task ended (`settle('cancelled', …)`). */
+const INTERRUPTED_BY_TASK_END = ['task failed', 'task ended'];
+const MAIN_REPO_MODIFIED = 'main_repo_modified';
+const REVIVE_REASON = 'revived on continue';
 
 const notFound = (what: string, id: string) =>
   new OrchestraError(ErrorCodes.NotFound, `${what} ${id} not found`);
@@ -113,7 +134,7 @@ export class TaskService {
     const create = async (): Promise<TaskRecord> => {
       if (input.clientRequestId !== undefined) {
         const existing = this.store.tasks.getByClientRequestId(input.clientRequestId);
-        if (existing) return toTaskRecord(existing);
+        if (existing) return this.record(existing);
       }
       // Before any git work, so a rejected pin leaves neither a task nor a branch.
       const models = await this.resolveModels(input.models, input.plannerAgent);
@@ -169,7 +190,7 @@ export class TaskService {
         await this.workspace.deleteBranch(integrationBranch).catch(() => {});
         throw err;
       }
-      return toTaskRecord(row);
+      return this.record(row);
     };
     // Serialising per request id makes concurrent retries of one request converge on a single task.
     return input.clientRequestId === undefined
@@ -223,7 +244,7 @@ export class TaskService {
           const mergedBudget = { ...(task.budget ?? {}), ...options.budget };
           this.store.tasks.update(taskId, { budget: mergedBudget });
         }
-        return toTaskRecord(this.applyTaskTransition(append, task, to, reason, payload));
+        return this.record(this.applyTaskTransition(append, task, to, reason, payload));
       }),
     );
   }
@@ -254,13 +275,145 @@ export class TaskService {
         if (mergedBudget !== undefined) {
           this.store.tasks.update(taskId, { budget: mergedBudget });
         }
-        return toTaskRecord(
+        return this.record(
           this.applyTaskTransition(append, task, to, options.reason ?? 'resumed', {
             ...(mergedBudget ? { budget: mergedBudget } : {}),
           }),
         );
       });
     });
+  }
+
+  /**
+   * Takes a `failed` task back to the state it failed from (P4 spec §5.3), in one transaction:
+   * - InvalidState unless the task is `failed` and its `failedFrom` is known (`failedFromOf`).
+   * - Merges `budget` and `models` into the task's own and replaces `plannerAgent`.
+   * - Unless the target is `draft`/`planning`, first revives the subtasks the failure interrupted
+   *   (`reviveInterrupted`), then moves the task (`reason: 'user continue'`, payload `failedReason` and
+   *   the client). Branches, budget limits and the main-repo confirmation are for the engine to check.
+   */
+  continueTask(taskId: string, options: ContinueTaskOptions = {}): Promise<TaskRecord> {
+    return this.mutex.run(taskId, () =>
+      this.publisher.transact((append) => {
+        const task = this.store.tasks.get(taskId);
+        if (!task) throw notFound('task', taskId);
+        if (task.state !== 'failed') {
+          throw new OrchestraError(ErrorCodes.InvalidState, `task ${taskId} is ${task.state}, not failed`);
+        }
+        const failure = this.failureOf(task);
+        const to = failure.from;
+        if (!to) {
+          throw new OrchestraError(
+            ErrorCodes.InvalidState,
+            `task ${taskId} has no recorded state it failed from`,
+          );
+        }
+        const patch: Partial<TaskRow> = {};
+        if (options.budget !== undefined) patch.budget = { ...(task.budget ?? {}), ...options.budget };
+        if (options.plannerAgent !== undefined) patch.plannerAgent = options.plannerAgent;
+        if (options.models !== undefined) patch.models = { ...(task.models ?? {}), ...options.models };
+        if (Object.keys(patch).length > 0) this.store.tasks.update(taskId, patch);
+        if (to !== 'draft' && to !== 'planning') this.reviveInterrupted(append, taskId);
+        const { client } = options;
+        return this.record(
+          this.applyTaskTransition(
+            append,
+            task,
+            to,
+            'user continue',
+            {
+              ...(failure.reason !== undefined ? { failedReason: failure.reason } : {}),
+              ...(client?.clientKind ? { clientKind: client.clientKind } : {}),
+              ...(client?.clientName ? { clientName: client.clientName } : {}),
+            },
+            { continueTo: to },
+          ),
+        );
+      }),
+    );
+  }
+
+  /**
+   * The state a `failed` task would continue into: the stored `failed_from`, else (tasks that failed
+   * before it was recorded) derived from the events. Undefined when the task is not failed or it is not known.
+   */
+  failedFromOf(taskId: string): TaskState | undefined {
+    const task = this.store.tasks.get(taskId);
+    if (!task) throw notFound('task', taskId);
+    return this.failureOf(task).from;
+  }
+
+  /**
+   * Revival on continue, for new and legacy failed tasks alike: the failure path itself is unchanged
+   * (spec §5.3, update of 2026-11-20). A subtask goes to `ready` (reason `revived on continue`) when it is:
+   * - `cancelled` and its last `subtask.state_changed` reason is `task failed` or `task ended`;
+   * - `failed` with reason `main_repo_modified`;
+   * - `in_progress`/`in_review` (no live run of a failed task exists).
+   * `merged`, `approved`, `skipped`, and `failed`/`blocked` for any other reason are left alone.
+   */
+  private reviveInterrupted(append: Append, taskId: string): void {
+    const lastReason = new Map<string, unknown>();
+    for (const p of this.payloadsOf(taskId, 'subtask.state_changed')) {
+      lastReason.set(String(p.subtaskId), p.reason);
+    }
+    for (const subtask of this.store.subtasks.listByTask(taskId)) {
+      const reason = lastReason.get(subtask.id);
+      const interrupted =
+        (subtask.state === 'cancelled' && INTERRUPTED_BY_TASK_END.includes(reason as string)) ||
+        (subtask.state === 'failed' && reason === MAIN_REPO_MODIFIED) ||
+        subtask.state === 'in_progress' ||
+        subtask.state === 'in_review';
+      if (interrupted) {
+        this.applySubtaskTransition(append, subtask, 'ready', REVIVE_REASON, undefined, { revive: true });
+      }
+    }
+  }
+
+  /**
+   * `failedFrom`/`failedReason` of a failed task: the stored values, else derived for legacy rows from the
+   * last `task.state_changed` with `to: 'failed'` (its `from`; if that is `paused`, the `from` of the latest
+   * earlier event with `to: 'paused'`). A state that `failed` cannot go back to counts as unknown.
+   */
+  private failureOf(task: TaskRow): { from?: TaskState; reason?: string } {
+    if (task.state !== 'failed') return {};
+    const valid = (s: unknown): TaskState | undefined =>
+      TASK_TRANSITIONS.failed.includes(s as TaskState) ? (s as TaskState) : undefined;
+    let from = valid(task.failedFrom);
+    let reason = task.failedReason;
+    if (from === undefined || reason === undefined) {
+      const changes = this.payloadsOf(task.id, 'task.state_changed');
+      const at = changes.findLastIndex((p) => p.to === 'failed');
+      const failure = changes[at];
+      if (failure) {
+        const derived =
+          failure.from === 'paused'
+            ? changes.slice(0, at).findLast((p) => p.to === 'paused')?.from
+            : failure.from;
+        from ??= valid(derived);
+        if (typeof failure.reason === 'string') reason ??= failure.reason;
+      }
+    }
+    return { ...(from !== undefined ? { from } : {}), ...(reason !== undefined ? { reason } : {}) };
+  }
+
+  /** Payloads of one event type of a task, oldest first; reads no other events (agent output stays unparsed). */
+  private payloadsOf(taskId: string, type: CoreEvent['type']): Record<string, unknown>[] {
+    const rows = this.store.db.sqlite
+      .prepare('SELECT payload_json FROM events WHERE task_id = ? AND type = ? ORDER BY seq')
+      .all(taskId, type) as { payload_json: string }[];
+    return rows.map((r) => (JSON.parse(r.payload_json) ?? {}) as Record<string, unknown>);
+  }
+
+  /** The RPC record of a row; a failed task carries `failedFrom`/`failedReason` whenever they are known. */
+  private record(row: TaskRow): TaskRecord {
+    const record = toTaskRecord(row);
+    if (row.state !== 'failed') return record;
+    const failure = this.failureOf(row);
+    delete record.failedFrom;
+    delete record.failedReason;
+    if (failure.from !== undefined) record.failedFrom = failure.from;
+    if (failure.reason !== undefined) record.failedReason = failure.reason;
+    return record;
   }
 
   /**
@@ -282,7 +435,7 @@ export class TaskService {
           );
         }
         this.store.tasks.update(taskId, { integration: null });
-        return toTaskRecord(
+        return this.record(
           this.applyTaskTransition(append, task, 'integrating', 'every subtask merged or skipped'),
         );
       }),
@@ -574,7 +727,7 @@ export class TaskService {
     const task = this.store.tasks.get(taskId);
     if (!task) throw notFound('task', taskId);
     return {
-      task: toTaskRecord(task),
+      task: this.record(task),
       plans: this.store.plans.listByTask(taskId),
       subtasks: this.store.subtasks.listByTask(taskId),
       runs: this.store.runs.listByTask(taskId).map(toRunRecord),
@@ -588,7 +741,7 @@ export class TaskService {
     const rows = this.store.tasks.list({ state: input.state, limit: limit + 1, before: input.cursor });
     const page = rows.slice(0, limit);
     return {
-      items: page.map(toTaskRecord),
+      items: page.map((row) => this.record(row)),
       nextCursor: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
     };
   }
@@ -599,6 +752,10 @@ export class TaskService {
     to: TaskState,
     reason?: string,
     payload?: Record<string, unknown>,
+    options: {
+      /** Set by `continueTask` only: the one state this transition may take a `failed` task to. */
+      continueTo?: TaskState;
+    } = {},
   ): TaskRow {
     const from = task.state;
     const invalid = (why: string) =>
@@ -607,11 +764,19 @@ export class TaskService {
     if (from === 'paused' && to !== 'cancelled' && to !== 'failed' && to !== task.pausedFrom) {
       throw invalid(` (it was paused from ${task.pausedFrom ?? 'an unknown state'})`);
     }
+    // Leaving `failed` is allowed only from `continueTask`, and only to `failedFrom`.
+    if (from === 'failed' && to !== options.continueTo) {
+      throw invalid(' (only task.continue leaves failed, into the state it failed from)');
+    }
     const ts = this.clock.now();
     const updated = this.store.tasks.update(task.id, {
       state: to,
       updatedAt: ts,
       pausedFrom: to === 'paused' ? from : null,
+      // To `failed`: failedFrom = from === 'paused' ? task.pausedFrom : from, failedReason = reason.
+      // Leaving `failed`: both set to null.
+      failedFrom: to === 'failed' ? ((from === 'paused' ? task.pausedFrom : from) ?? null) : null,
+      failedReason: to === 'failed' ? (reason ?? null) : null,
     }) as TaskRow;
     append({
       taskId: task.id,
@@ -628,9 +793,15 @@ export class TaskService {
     to: SubtaskState,
     reason?: string,
     payload?: Record<string, unknown>,
+    options: {
+      /** Set by `continueTask` only: alone permits `cancelled → ready` and `in_review → ready`. */
+      revive?: boolean;
+    } = {},
   ): SubtaskRecord {
     const from = subtask.state;
-    if (!canTransitionSubtask(from, to)) {
+    const revival =
+      options.revive === true && to === 'ready' && (from === 'cancelled' || from === 'in_review');
+    if (!revival && !canTransitionSubtask(from, to)) {
       throw new OrchestraError(ErrorCodes.InvalidState, `subtask ${subtask.id}: cannot go ${from} -> ${to}`);
     }
     const updated = this.store.subtasks.update(subtask.id, { state: to }) as SubtaskRecord;

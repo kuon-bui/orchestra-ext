@@ -30,6 +30,8 @@ const ALLOWED_TASK: [TaskState, TaskState][] = [
   ]),
   // Resume: back to whichever state it was paused from.
   ...NON_TERMINAL_TASK.filter((s) => s !== 'paused').map((s): [TaskState, TaskState] => ['paused', s]),
+  // Continue (P4): back to whichever state it failed from; only `task.continue` takes this way out.
+  ...NON_TERMINAL_TASK.filter((s) => s !== 'paused').map((s): [TaskState, TaskState] => ['failed', s]),
 ];
 
 const ALLOWED_SUBTASK: [SubtaskState, SubtaskState][] = [
@@ -67,8 +69,17 @@ describe('task transitions', () => {
     }
   });
 
-  it('has no way out of a terminal state and no self transitions', () => {
-    for (const s of TERMINAL_TASK_STATES) expect(TASK_TRANSITIONS[s]).toEqual([]);
+  it('has no way out of completed/cancelled, keeps failed terminal, and no self transitions', () => {
+    expect(TERMINAL_TASK_STATES).toEqual(['completed', 'cancelled', 'failed']);
+    for (const s of ['completed', 'cancelled'] as const) expect(TASK_TRANSITIONS[s]).toEqual([]);
+    expect(TASK_TRANSITIONS.failed).toEqual([
+      'draft',
+      'planning',
+      'awaiting_plan_approval',
+      'running',
+      'integrating',
+      'awaiting_user_review',
+    ]);
     for (const s of TASK_STATES) expect(TASK_TRANSITIONS[s]).not.toContain(s);
   });
 

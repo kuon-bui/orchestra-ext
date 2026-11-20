@@ -31,7 +31,11 @@ export const TASK_TRANSITIONS: Record<TaskState, TaskState[]> = {
   ],
   completed: [],
   cancelled: [],
-  failed: [],
+  /**
+   * Continue (P4 spec §5.3): `failed` stays in TERMINAL_TASK_STATES (recovery, purge and CLI `run` treat it
+   * as final); only `TaskService.continueTask` leaves it, and only into the task's own `failed_from`.
+   */
+  failed: ['draft', 'planning', 'awaiting_plan_approval', 'running', 'integrating', 'awaiting_user_review'],
 };
 
 export const SUBTASK_TRANSITIONS: Record<SubtaskState, SubtaskState[]> = {
