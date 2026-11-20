@@ -58,7 +58,7 @@ function output(runId: string, payload: AgentEvent): void {
 
 function progress() {
   const task = fx.store.tasks.get(fx.taskId)!;
-  return computeProgress(fx.store, task, fx.store.subtasks.listByTask(fx.taskId));
+  return computeProgress(fx.store, task, fx.store.subtasks.listByTask(fx.taskId), fx.store.runs.listByTask(fx.taskId));
 }
 
 const answer = (text: string): AgentEvent => ({ kind: 'message', channel: 'answer', text });

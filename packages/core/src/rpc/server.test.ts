@@ -1381,5 +1381,7 @@ describe('RpcServer', () => {
     expect(res.items).toHaveLength(50);
     expect(res.items.every((t) => t.progress?.step === 'implement')).toBe(true);
     expect(elapsed).toBeLessThan(50);
+    const got = await callRpc<{ task: { progress?: { step: string } } }>(ws, 3, 'task.get', { taskId: fx.taskId });
+    expect(got.task.progress?.step).toBe('implement');
   });
 });

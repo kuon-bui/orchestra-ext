@@ -3,6 +3,7 @@ import type {
   AgentEvent,
   LastActivity,
   RunBrief,
+  RunRecord,
   SubtaskRecord,
   TaskProgress,
   TaskState,
@@ -56,15 +57,20 @@ function brief(run: { id: string; kind: RunBrief['kind']; agentId: string; state
 /**
  * Live summary of a task for the board and the detail screen: its coarse step, the latest plan or
  * integrate_fix run, and per subtask the latest run (any kind) with the last visible thing it did.
+ * `runs` is every run of the task, oldest first (ULID order); callers already hold them.
  * `task.failedFrom` must already be resolved (legacy rows derive it in TaskService).
  */
-export function computeProgress(store: Store, task: TaskRow, subtasks: SubtaskRecord[]): TaskProgress {
+export function computeProgress(
+  store: Store,
+  task: TaskRow,
+  subtasks: SubtaskRecord[],
+  runs: RunRecord[],
+): TaskProgress {
   const step =
     task.state === 'cancelled'
       ? stepOf(cancelledFrom(store, task.id) ?? 'draft')
       : stepOf(task.state, task.pausedFrom, task.failedFrom);
 
-  const runs = store.runs.listByTask(task.id); // ULID order: oldest first
   const latestBySubtask = new Map<string, (typeof runs)[number]>();
   let taskRun: (typeof runs)[number] | undefined;
   for (const run of runs) {

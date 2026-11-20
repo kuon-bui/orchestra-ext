@@ -484,7 +484,7 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
       case 'task.get': {
         const taskId = String(params['taskId']);
         if (!taskService) throw new OrchestraError(ErrorCodes.NotFound, `Task ${taskId} not found`);
-        return taskService.getTask(taskId);
+        return taskService.getTask(taskId, { progress: true });
       }
 
       case 'task.events': {

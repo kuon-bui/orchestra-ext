@@ -169,7 +169,11 @@ describe('createTask', () => {
       createdAt: clock.now(),
     });
     expect(repo.git(['rev-parse', task.integrationBranch])).toBe(head);
-    expect(service.getTask(task.id).task).toEqual({ ...task, progress: { step: 'plan', subtasks: [] } });
+    expect(service.getTask(task.id).task).toEqual(task);
+    expect(service.getTask(task.id, { progress: true }).task).toEqual({
+      ...task,
+      progress: { step: 'plan', subtasks: [] },
+    });
 
     const [created, ...rest] = stored(task.id);
     expect(rest).toEqual([]);
@@ -1124,6 +1128,18 @@ describe('read models', () => {
     expect(detail.runs[0]).not.toHaveProperty('pid');
     expect(detail.reviews).toHaveLength(1);
     expect(() => service.getTask('nope')).toThrow(OrchestraError);
+  });
+
+  it('getTask leaves progress off by default and adds it on request', async () => {
+    const { task, subtask } = await approvedTask();
+    const runId = newId();
+    store.runs.insert({ id: runId, taskId: task.id, subtaskId: subtask('S1'), kind: 'implement', agentId: 'a', state: 'running' });
+
+    expect(service.getTask(task.id).task).not.toHaveProperty('progress');
+    const withProgress = service.getTask(task.id, { progress: true }).task.progress;
+    expect(withProgress?.subtasks).toHaveLength(4);
+    expect(withProgress?.subtasks.find((s) => s.key === 'S1')?.run).toMatchObject({ runId, kind: 'implement' });
+    expect(service.listTasks().items[0]?.progress?.step).toBeDefined();
   });
 
   it('listTasks pages newest first with a cursor and filters by state', async () => {
