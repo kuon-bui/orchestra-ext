@@ -649,6 +649,31 @@ describe('savePlan', () => {
 });
 
 describe('approvePlan', () => {
+  it('auto-approved plan stores no client (P3.3)', async () => {
+    const task = await taskAwaitingApproval();
+    emitted.length = 0;
+    await service.approvePlan(task.id, 1);
+
+    const plan = service.getTask(task.id).plans[0];
+    expect(plan?.approvedByKind ?? null).toBeNull();
+    expect(plan?.approvedByName ?? null).toBeNull();
+    const approved = emitted.find((e) => e.type === 'plan.approved');
+    expect(approved?.payload).not.toHaveProperty('clientKind');
+    expect(approved?.payload).not.toHaveProperty('clientName');
+  });
+
+  it('stores the approving client on the plan and in the plan.approved payload (P3.3)', async () => {
+    const task = await taskAwaitingApproval();
+    emitted.length = 0;
+    await service.approvePlan(task.id, 1, { clientKind: 'ide', clientName: 'IntelliJ IDEA' });
+
+    const plan = service.getTask(task.id).plans[0];
+    expect(plan?.approvedByKind).toBe('ide');
+    expect(plan?.approvedByName).toBe('IntelliJ IDEA');
+    const approved = emitted.find((e) => e.type === 'plan.approved');
+    expect(approved?.payload).toMatchObject({ clientKind: 'ide', clientName: 'IntelliJ IDEA' });
+  });
+
   it('approves a plan whose paths mean the whole repository instead of throwing', async () => {
     const task = await taskAwaitingApproval({
       summary: 'plan',

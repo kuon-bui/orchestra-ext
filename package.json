@@ -16,7 +16,8 @@
     "build:web": "pnpm --filter @orchestra/web-ui build",
     "package:vsix": "node scripts/package-vsix.mjs",
     "core": "node packages/core/src/cli/main.ts",
-    "build:sea": "node scripts/build-sea.mjs"
+    "build:sea": "node scripts/build-sea.mjs",
+    "package:intellij": "node scripts/package-intellij.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",

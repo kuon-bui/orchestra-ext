@@ -991,3 +991,42 @@ describe('useOrchestraStore', () => {
     });
   });
 });
+
+describe('task prefill from the host (P3.5)', () => {
+  function setup() {
+    const bridge = createMockBridge();
+    const store = createOrchestraStore({ client: new WebUiRpcClient(bridge), bridge });
+    return { bridge, store };
+  }
+
+  it('host.prefillTask opens the create screen with the description', () => {
+    const { bridge, store } = setup();
+    bridge.simulateHostMessage({ jsonrpc: '2.0', method: 'host.prefillTask', params: { description: 'Fix it' } });
+    expect(store.getState().currentScreen).toBe('create');
+    expect(store.getState().taskPrefill?.description).toBe('Fix it');
+  });
+
+  it('a second prefill replaces the first and gets a new key', () => {
+    const { store } = setup();
+    store.getState().prefillTask('one');
+    const first = store.getState().taskPrefill;
+    store.getState().prefillTask('two');
+    expect(store.getState().taskPrefill?.description).toBe('two');
+    expect(store.getState().taskPrefill?.key).not.toBe(first?.key);
+  });
+
+  it('navigating clears the prefill, so New Task opens an empty form', () => {
+    const { store } = setup();
+    store.getState().prefillTask('Fix it');
+    store.getState().navigate('board');
+    store.getState().navigate('create');
+    expect(store.getState().taskPrefill).toBeNull();
+  });
+
+  it('ignores a malformed prefill', () => {
+    const { bridge, store } = setup();
+    bridge.simulateHostMessage({ jsonrpc: '2.0', method: 'host.prefillTask', params: { description: 42 } });
+    expect(store.getState().currentScreen).toBe('board');
+    expect(store.getState().taskPrefill).toBeNull();
+  });
+});

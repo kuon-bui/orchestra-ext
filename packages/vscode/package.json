@@ -3,7 +3,7 @@
   "displayName": "Orchestra",
   "description": "Multi-agent orchestration in VS Code & Antigravity IDE",
   "version": "0.2.0",
-  "publisher": "orchestra",
+  "publisher": "kuon",
   "license": "MIT",
   "icon": "media/icon.png",
   "repository": {
@@ -37,7 +37,8 @@
     "onCommand:orchestra.newTask",
     "onCommand:orchestra.newTaskFromSelection",
     "onCommand:orchestra.checkAgents",
-    "onCommand:orchestra.connectChatHosts"
+    "onCommand:orchestra.connectChatHosts",
+    "onCommand:orchestra.disconnectChatHosts"
   ],
   "contributes": {
     "configuration": {
@@ -104,6 +105,11 @@
       {
         "command": "orchestra.connectChatHosts",
         "title": "Connect with Chat Assistants",
+        "category": "Orchestra"
+      },
+      {
+        "command": "orchestra.disconnectChatHosts",
+        "title": "Disconnect Chat Assistants",
         "category": "Orchestra"
       }
     ],

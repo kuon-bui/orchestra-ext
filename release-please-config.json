@@ -17,6 +17,10 @@
         {
           "type": "generic",
           "path": "packages/vscode/src/core-manager.ts"
+        },
+        {
+          "type": "generic",
+          "path": "intellij/gradle.properties"
         }
       ]
     }

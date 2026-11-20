@@ -15,7 +15,7 @@ Orchestra là một extension cho VS Code, Antigravity IDE và IntelliJ: ngườ
 - Người dùng luôn nắm quyền: duyệt thao tác nhạy cảm và duyệt diff cuối trước khi merge.
 
 ### Phạm vi bản 1.0
-Chạy cục bộ trên máy người dùng, một người dùng, một repo git mỗi workspace. Hỗ trợ ba agent: Claude Code và Codex CLI qua ACP, Antigravity CLI qua chế độ headless. Chạy trên macOS, Linux và Windows.
+Chạy cục bộ trên máy người dùng, một người dùng, một repo git mỗi workspace. Hỗ trợ ba agent: Claude Code, Codex CLI và Antigravity CLI đều qua ACP (agy có `agy acp` từ P3; chế độ headless để P4, xem mục 5). Chạy trên macOS, Linux và Windows.
 
 ### Ngoài phạm vi
 Chạy agent trên cloud hoặc máy từ xa; nhiều người cùng thao tác một task; tự merge vào nhánh chính mà không qua duyệt; quản lý API key hoặc thanh toán thay cho agent (mỗi CLI dùng đăng nhập riêng của người dùng).
@@ -210,6 +210,8 @@ Core đóng vai client ACP: khởi chạy agent làm tiến trình con và nói 
 | `session/cancel` | Core → agent | Gửi khi người dùng hủy hoặc hết timeout |
 
 ### HeadlessAdapter
+**Cập nhật P3 (2026-11-18):** Antigravity CLI 1.5.x có ACP (`agy acp`), nên agy chạy qua `AcpAdapter` như Claude Code và Codex (bảng "Agent mặc định" bên dưới). `HeadlessAdapter` và `agy -p` chuyển sang P4 cùng FR-13; phần dưới đây là thiết kế cho lúc đó.
+
 Dành cho CLI chưa có ACP, đầu tiên là Antigravity CLI. Adapter chạy `agy -p "<prompt>" --output-format stream-json` với `cwd` là worktree, đọc từng dòng JSON và chuyển thành `AgentEvent`. Parser nằm trong module riêng có bộ mẫu output, vì định dạng sự kiện có thể đổi theo phiên bản agy.
 Chế độ headless không hỏi quyền giữa chừng, nên agy mặc định chỉ nhận vai trò reviewer chỉ đọc. Adapter luôn áp hai mốc thời gian: không có output quá `idleTimeoutSec` thì dừng, và tổng thời gian quá `hardTimeoutSec` thì dừng, do đã có báo cáo `agy -p` treo khi chạy không có terminal. Phương án dự phòng là chạy agy trong pseudo-terminal (`node-pty`).
 Cùng adapter này dùng được cho CLI bất kỳ qua cấu hình: mẫu lệnh, kiểu output (`json`, `stream-json`, `text`) và cách lấy câu trả lời cuối.
@@ -220,7 +222,9 @@ Cùng adapter này dùng được cho CLI bất kỳ qua cấu hình: mẫu lệ
 |---|---|---|---|---|
 | `claude` | ACP | `@agentclientprotocol/claude-agent-acp` | planner, implementer, reviewer | Claude Code đã cài và đăng nhập |
 | `codex` | ACP | `@zed-industries/codex-acp` | implementer, reviewer | Codex CLI đã cài và đăng nhập |
-| `agy` | Headless | `agy -p … --output-format stream-json` | reviewer (chỉ đọc) | Đã chạy `agy` tương tác một lần để đăng nhập |
+| `agy` | ACP | `agy acp` (`agy` trên PATH, hoặc `~/.gemini/bin/agy` của bộ cài) | implementer, reviewer; không có trong `roles` mặc định, chọn qua `roles` hoặc `preferredAgent` | Đã chạy `agy` tương tác một lần để đăng nhập |
+
+agy được ánh xạ chế độ quyền sang mode của nó: run chỉ đọc dùng `plan`, còn lại dùng `default` (hỏi trước khi sửa file và chạy lệnh). Core không bao giờ chọn mode `auto` và không bao giờ chạy agy với `--dangerously-skip-permissions`. agy không báo token hay chi phí, nên ngân sách task không tính phần của agy.
 
 Gói adapter ACP được cài sẵn kèm core với phiên bản cố định, không tải bằng `npx …@latest` lúc chạy, để hành vi ổn định và tránh gói bị chèn mã độc.
 
@@ -624,9 +628,9 @@ Web UI không mở kết nối mạng riêng. Nó gửi khung JSON-RPC qua cầu
 
 - Kotlin, IntelliJ Platform Gradle Plugin; `sinceBuild` = 261 (IntelliJ 2026.1); chạy trên mọi IDE nền IntelliJ (PyCharm, WebStorm, GoLand…).
 
-- Một `ToolWindowFactory` tên Orchestra nhúng `JBCefBrowser`, nạp Web UI từ resource của plugin qua scheme handler riêng. Nếu `JBCefApp.isSupported()` trả về false, tool window hiện thông báo hướng dẫn bật JCEF.
+- Một `ToolWindowFactory` tên Orchestra nhúng `JBCefBrowser`, nạp Web UI từ resource của plugin qua một host giả (`http://orchestra.localhost/`) do `CefRequestHandler` của chính trình duyệt đó phục vụ, với CSP chặt; không đăng ký scheme riêng vì việc đó phải làm trước khi JCEF khởi tạo. Cầu nối là `JBCefJSQuery` (`window.cefQuery`) và `window.orchestraReceive`. Nếu `JBCefApp.isSupported()` trả về false, tool window hiện thông báo hướng dẫn bật JCEF.
 
-- Khởi chạy core bằng `GeneralCommandLine` + `OSProcessHandler`; binary core theo từng hệ điều hành nằm trong gói plugin.
+- Tìm core theo thứ tự: setting "Core path", bản đã tải cho đúng phiên bản plugin (`<ORCHESTRA_HOME>/core/<version>/`), rồi tải ở lần chạy đầu với bảng checksum nhúng trong plugin (mục 14). Khởi chạy core bằng `ProcessBuilder` tách rời (output bỏ đi, core tự ghi log), hoặc nối vào core đã chạy qua `core.lock`; IntelliJ và VS Code mở cùng repo dùng chung một core. Đóng IDE không giết core.
 
 - Diff dùng `DiffManager` với `SimpleDiffRequest`; mở file dùng `OpenFileDescriptor`; thông báo dùng `NotificationGroupManager`.
 
@@ -641,7 +645,7 @@ Orchestra không tự làm khung chat mà cắm vào khung chat của trợ lý 
 
 ### orchestra-mcp
 `orchestra-mcp` là một chế độ chạy của chính binary core (`orchestra-core mcp`), nói MCP qua stdio với trợ lý chat. Về phía core, nó chỉ là một client nữa theo giao thức mục 9: đọc `core.lock`, gửi `hello` với `clientName: "mcp"`, tự khởi chạy core nếu chưa chạy. Nó không giữ trạng thái riêng; mỗi tool được chuyển thành một method JSON-RPC.
-Để file cấu hình của trợ lý chat không phải sửa mỗi lần extension nâng cấp, extension cài một shim có đường dẫn cố định: `~/.orchestra/bin/orchestra` trên macOS và Linux, `%LOCALAPPDATA%\Orchestra\bin\orchestra.cmd` trên Windows. Shim được cập nhật mỗi lần extension hoặc plugin kích hoạt và luôn trỏ tới binary core mới nhất.
+Để file cấu hình của trợ lý chat không phải sửa mỗi lần extension nâng cấp, extension cài một shim có đường dẫn cố định: `~/.orchestra/bin/orchestra` trên macOS và Linux, `%LOCALAPPDATA%\Orchestra\bin\orchestra.exe` trên Windows. Từ P3, shim là một bản sao của binary core (kèm file `orchestra.version` ghi phiên bản), do core cài khi kết nối trợ lý chat và làm mới mỗi lần core bản phát hành khởi động; core cũ hơn không bao giờ ghi đè shim mới hơn, và một shim đang chạy (file bị khoá trên Windows) được giữ nguyên tới lần sau.
 
 ### Bộ tool MCP
 
@@ -690,7 +694,7 @@ Ví dụ schema đầu vào của `orchestra_create_task`:
 | Claude Code | `.mcp.json` ở gốc repo hoặc phạm vi người dùng | `CLAUDE.md`, hoặc skill trong plugin | Plugin gói MCP, skill và lệnh `/orchestra:task`; deep link mở panel với prompt điền sẵn; mod vẽ thanh tiến độ (tùy chọn) | VS Code, Antigravity IDE qua Open VSX, IntelliJ qua CLI trong terminal |
 | Codex | `.codex/config.toml` (chỉ nạp khi project được tin cậy) hoặc `~/.codex/config.toml` | `AGENTS.md` | Không có | VS Code và các bản fork, JetBrains |
 | Copilot trên VS Code | Extension tự đăng ký bằng `vscode.lm.registerMcpServerDefinitionProvider` | `.github/copilot-instructions.md` | Chat participant `@orchestra` | VS Code |
-| Copilot trên JetBrains | `.github/mcp.json` | `.github/copilot-instructions.md` | Không có | IntelliJ |
+| Copilot trên JetBrains | `.mcp.json` ở gốc repo (plugin Copilot từ 1.19.0) | `.github/copilot-instructions.md` | Không có | IntelliJ |
 
 **Claude Code.** Nút "Hỏi Claude về task này" trên bảng mở `vscode://anthropic.claude-code/open?prompt=<prompt đã mã hóa>`; prompt chỉ được điền sẵn, người dùng tự bấm gửi. Mod chỉ là phần thêm: tính năng mới, cần bản extension đủ mới để vẽ trong panel, và không chạy trong sandbox, nên Orchestra phải chạy đầy đủ khi không có nó.
 **Copilot trên VS Code.** Không cần Language Model Tools riêng, vì `orchestra_open_in_board` đã đi qua core tới client để mở diff hay kế hoạch. Chat participant `@orchestra` có các lệnh sau, tất cả trả kết quả thẳng từ core mà không gọi mô hình:
@@ -707,6 +711,8 @@ Các API chat này gắn với khung chat của VS Code. Trên Antigravity IDE, 
 
 ### Lệnh "Kết nối với trợ lý chat"
 Lệnh `orchestra.connectChatHosts` (và action tương ứng trong IntelliJ) phát hiện trợ lý đã cài, hiện danh sách để người dùng chọn, rồi ghi cấu hình MCP và đoạn hướng dẫn. Lệnh luôn gộp vào file sẵn có, không ghi đè, và hiện diff trước khi lưu.
+
+**Trạng thái sau P3:** việc ghi nằm trong core (RPC `chatHosts.preview` / `chatHosts.apply`), VS Code và IntelliJ chỉ hiện danh sách, diff và hộp xác nhận. `apply` từ chối và không ghi file nào nếu một file đã đổi sau lúc xem trước. Hiện chỉ có phạm vi project với lệnh trần `orchestra` (`{"command": "orchestra", "args": ["mcp"]}`); phạm vi người dùng và tự phát hiện trợ lý đã cài để sau. Shim là bản sao của core kèm file `orchestra.version` (mục "orchestra-mcp" ở trên).
 
 - Phạm vi người dùng (mặc định): ghi đường dẫn tuyệt đối tới shim, không đụng tới repo.
 
@@ -748,7 +754,7 @@ This repo uses Orchestra (MCP server `orchestra`) to coordinate several coding a
 - Không có trợ lý chat nào thì người dùng vẫn giao việc bằng form tạo task (FR-01).
 
 ### Lộ trình
-`orchestra-mcp` làm trong P1, vì không cần IDE và giúp nghiệm thu G1 qua Claude Code CLI. Cấu hình Claude Code, Codex và chat participant của Copilot trên VS Code làm trong P2; Copilot trên JetBrains và Claude Code trong IntelliJ làm trong P3.
+`orchestra-mcp` làm trong P1, vì không cần IDE và giúp nghiệm thu G1 qua Claude Code CLI. Cấu hình Claude Code, Codex và chat participant của Copilot trên VS Code làm trong P2; Copilot trên JetBrains và Claude Code trong IntelliJ làm trong P3 (đã xong: hai IDE dùng chung lệnh kết nối trong core).
 
 ## 12. Cấu hình
 Cấu hình gộp từ ba lớp theo thứ tự ưu tiên tăng dần: mặc định của core, file cá nhân `~/.orchestra/config.json`, rồi file của repo `.orchestra/orchestra.config.json`. File của repo chỉ được siết chặt quyền, không được nới lỏng, và lệnh khởi chạy agent khai báo trong repo phải được người dùng tin cậy một lần trước khi chạy (mục 13).
@@ -772,13 +778,12 @@ Cấu hình gộp từ ba lớp theo thứ tự ưu tiên tăng dần: mặc đ�
       "maxConcurrent": 2
     },
     "agy": {
-      "transport": "headless",
+      "transport": "acp",
       "command": "agy",
-      "args": ["-p", "{prompt}", "--output-format", "stream-json"],
-      "output": "stream-json",
-      "roles": ["reviewer"],
-      "maxConcurrent": 1,
-      "idleTimeoutSec": 120
+      "args": ["acp"],
+      "roles": ["implementer", "reviewer"],
+      "maxConcurrent": 2,
+      "sessionModes": { "read_only": "plan", "ask": "default", "allow_listed": "default" }
     }
   },
   "roles": {
@@ -903,7 +908,7 @@ Phần lớn kiểm thử chạy với agent giả lập `mock-agent`, không t�
 |---|---|---|
 | Unit | Máy trạng thái, Scheduler và đồ thị phụ thuộc, bộ xét quyền, kiểm schema, gộp cấu hình | Vitest |
 | Hợp đồng ACP | `AcpAdapter` với `mock-agent` chạy theo kịch bản: trả kế hoạch, sửa file, xin quyền, treo, thoát đột ngột, trả sai schema | Vitest + `mock-agent` |
-| Parser headless | `HeadlessAdapter` với output agy thu thập từ phiên bản thật | Snapshot test |
+| Parser headless (P4) | `HeadlessAdapter` với output agy thu thập từ phiên bản thật | Snapshot test |
 | Git | `WorkspaceManager` trên repo tạm: worktree, gộp, xung đột, dọn dẹp | Vitest + repo git tạm |
 | Đầu-cuối core | Task đi trọn vòng với 3 `mock-agent`, gồm vòng sửa và lỗi tích hợp | Vitest |
 | Client VS Code | Lệnh, webview, cầu nối, mở diff | `@vscode/test-electron` |
@@ -918,7 +923,7 @@ Ma trận CI: macOS, Linux, Windows cho core và client VS Code; IntelliJ chạy
 |---|---|---|
 | Core | esbuild gộp mã → Node Single Executable cho darwin-arm64, darwin-x64, linux-x64, linux-arm64, win32-x64; ký số và notarize trên macOS | GitHub Releases kèm checksum SHA-256 |
 | Extension VS Code | VSIX theo từng nền tảng, mỗi gói kèm một binary core | VS Code Marketplace (`vsce`) và Open VSX (`ovsx`), Open VSX là nơi Antigravity IDE cài extension |
-| Plugin IntelliJ | File zip chỉ chứa phần Kotlin và Web UI; tải binary core đúng nền tảng ở lần chạy đầu và kiểm SHA-256 | JetBrains Marketplace |
+| Plugin IntelliJ | File zip chỉ chứa phần Kotlin và Web UI, kèm bảng checksum (URL, SHA-256, kích thước) của 5 binary core; tải binary core đúng nền tảng ở lần chạy đầu và kiểm kích thước và SHA-256 theo bảng đó | GitHub Releases (zip, có trong `SHA256SUMS`); JetBrains Marketplace từ P4 |
 
 Core, extension và plugin dùng chung một số phiên bản semver và phát hành cùng lúc; `protocolVersion` đánh số riêng. Binary core lớn (cỡ hàng chục MB mỗi nền tảng), nên plugin IntelliJ không gói sẵn cả năm bản.
 
@@ -929,12 +934,14 @@ _[Sơ đồ: lộ trình · 5 giai đoạn, 5 cổng nghiệm thu]_
 
 Cổng G1 là mốc quan trọng nhất: nếu hai agent chưa phối hợp trọn vòng bằng dòng lệnh thì làm giao diện sớm chỉ che đi vấn đề. Thời lượng từng giai đoạn phụ thuộc quy mô nhóm (xem câu hỏi mở).
 
+**Cổng G3 (định nghĩa lại ở P3, chi tiết trong `docs/superpowers/specs/2026-11-18-p3-g3-design.md` §5.7):** IntelliJ và VS Code mở cùng một repo, dùng chung một core. Task tạo trong IntelliJ (mode `step`), kế hoạch duyệt trong VS Code, board VS Code cập nhật mà không tải lại. Mọi câu hỏi quyền trả lời trong IntelliJ, không câu nào hết giờ. agy làm việc thật qua ACP ở cả hai vai: implement một subtask (agent đối tác review) và review subtask kia (agent đối tác implement); agent đối tác là 9router. Gộp và verify xanh, không subtask nào bị bỏ qua, `keep_branch` quyết định trong IntelliJ, diff mở bằng `DiffManager`, repo chính sạch. Driver tự động: `scripts/g3/run-g3.mjs`; người dùng xác nhận G3 ngày 2026-11-19 sau lần chạy thật với agy và 9router.
+
 ### Rủi ro
 
 | Rủi ro | Ảnh hưởng | Giảm thiểu |
 |---|---|---|
 | ACP thay đổi (v2 đang là bản nháp) | Adapter ngừng hoạt động sau khi agent cập nhật | Cô lập trong `AcpAdapter`, cố định phiên bản SDK và adapter, test hợp đồng |
-| agy chưa có ACP và chế độ headless chưa ổn định | Agent thứ ba không dùng được | Giới hạn ở vai trò reviewer, timeout, chạy qua pseudo-terminal; chuyển sang ACP khi Google hỗ trợ |
+| agy thay đổi hành vi giữa các phiên bản (đã có ACP từ 1.5.x) | Agent thứ ba không dùng được | Chạy qua `AcpAdapter` với mode cố định, không bao giờ `auto`; review chỉ đọc mà agy dừng không verdict thì core nhắc một lần trong cùng session; kiểm lại bằng G3 khi agy cập nhật |
 | Agent sửa trùng file | Xung đột nhiều, tốn vòng sửa | `paths` trong kế hoạch, cảnh báo chồng lấn, ép phụ thuộc |
 | Chi phí tăng nhanh khi nhiều agent review lẫn nhau | Người dùng bỏ công cụ | Ngân sách mỗi task, `maxReviewRounds`, thống kê hiệu quả theo agent |
 | Điều khoản sử dụng của từng nhà cung cấp về việc tự động hóa CLI | Rủi ro pháp lý khi phát hành | Mỗi CLI dùng đăng nhập của chính người dùng; rà soát điều khoản trước bản 1.0 |

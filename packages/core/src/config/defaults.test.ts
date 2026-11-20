@@ -12,7 +12,7 @@ describe('DEFAULT_CONFIG', () => {
   it('matches spec §12 and §5 defaults', () => {
     expect(DEFAULT_CONFIG.version).toBe(1);
 
-    // Agents: claude and codex with transport acp, agy omitted
+    // Agents: claude, codex and agy (P3), all over ACP
     expect(DEFAULT_CONFIG.agents).toEqual({
       claude: {
         transport: 'acp',
@@ -26,6 +26,13 @@ describe('DEFAULT_CONFIG', () => {
         roles: ['implementer', 'reviewer'],
         maxConcurrent: 2,
         sessionModes: { read_only: 'read-only', ask: 'workspace-write', allow_listed: 'workspace-write' },
+      },
+      agy: {
+        transport: 'acp',
+        command: 'agy',
+        roles: ['implementer', 'reviewer'],
+        maxConcurrent: 2,
+        sessionModes: { read_only: 'plan', ask: 'default', allow_listed: 'default' },
       },
     });
 

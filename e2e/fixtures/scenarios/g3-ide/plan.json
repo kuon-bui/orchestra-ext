@@ -1,0 +1,48 @@
+{
+  "modes": [
+    "default",
+    "plan"
+  ],
+  "prompts": [
+    [
+      {
+        "result": {
+          "summary": "Two independent notes: S1 on agy, S2 on 9router.",
+          "subtasks": [
+            {
+              "key": "S1",
+              "title": "Add note",
+              "description": "Write src/note.txt.",
+              "paths": [
+                "src/note.txt"
+              ],
+              "acceptance": [
+                "src/note.txt exists"
+              ],
+              "preferredAgent": "agy",
+              "dependsOn": [],
+              "size": "S"
+            },
+            {
+              "key": "S2",
+              "title": "Add other note",
+              "description": "Write src/other.txt.",
+              "paths": [
+                "src/other.txt"
+              ],
+              "acceptance": [
+                "src/other.txt exists"
+              ],
+              "preferredAgent": "9router",
+              "dependsOn": [],
+              "size": "S"
+            }
+          ],
+          "verify": [
+            "node --test"
+          ]
+        }
+      }
+    ]
+  ]
+}

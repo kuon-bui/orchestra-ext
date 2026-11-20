@@ -82,6 +82,11 @@ export type EngineModules = {
    * Whoever got the slot releases it exactly once.
    */
   acquireSlot: (agentId: string, taskId: string, stillWanted?: () => boolean) => Promise<boolean>;
+  /**
+   * True for a run the engine cancelled because its task paused (a budget pause): the run was cut short, it
+   * did not fail, whatever state the task is in by the time its outcome is looked at.
+   */
+  cancelledByPause: (runId: string) => boolean;
 };
 
 export type EngineOptions = {
@@ -185,6 +190,13 @@ export class Engine {
   private readonly conflictRounds = new Map<string, number>();
   private readonly excluded = new Map<string, Set<string>>();
   private readonly timeoutReassigned = new Set<string>();
+  /** Runs cancelled by a budget pause (see `EngineModules.cancelledByPause`), by task. */
+  private readonly pauseCancelledRuns = new Map<string, Set<string>>();
+  /**
+   * Subtasks a resume left alone because a flow of theirs was still winding down: that flow may have seen
+   * the task paused and stopped, so the subtask is taken up when its last flow ends (`endFlow`).
+   */
+  private readonly resumeWhenFree = new Set<string>();
   private readonly decideMutex = createKeyedMutex();
 
   constructor(options: EngineOptions) {
@@ -284,6 +296,7 @@ export class Engine {
       signalWhile: (taskId, state) => this.signalWhile(taskId, state),
       guardMainRepo: (taskId) => this.guardMainRepo(taskId),
       acquireSlot: (agentId, taskId, stillWanted) => this.acquireSlot(agentId, taskId, stillWanted),
+      cancelledByPause: (runId) => this.cancelledByPause(runId),
     };
     this.reviewEngine = (options.reviewEngine ?? createReviewEngine)(modules);
     this.integrator = (options.integrator ?? createIntegrator)(modules);
@@ -377,6 +390,7 @@ export class Engine {
         registry: this.registry,
         taskModels: (id) => this.store.tasks.get(id)?.models,
         mainRepoUnchanged: (id) => this.mainRepoUnchanged(id),
+        cancelledByPause: (runId) => this.cancelledByPause(runId),
         sleep: (ms) => this.sleepWhileRunning(taskId, ms),
         rateLimitDelaysMs: this.options.rateLimitDelaysMs,
         logger: this.logger,
@@ -410,10 +424,7 @@ export class Engine {
         );
       })()
         .catch((error: unknown) => this.failStranded(taskId, subtaskId, error))
-        .finally(() => {
-          this.disengage(taskId, subtaskId);
-          this.tick(taskId);
-        }),
+        .finally(() => this.endFlow(taskId, subtaskId)),
     );
   }
 
@@ -525,6 +536,7 @@ export class Engine {
     if (TERMINAL_TASK_STATES.includes(to as TaskState)) {
       this.snapshots.delete(taskId);
       this.forgetSubtasks(taskId);
+      this.pauseCancelledRuns.delete(taskId);
       const config = this.options.configService.get().config;
       this.track(
         (async () => {
@@ -542,7 +554,7 @@ export class Engine {
       const isBudgetPause =
         metric !== undefined || (typeof reason === 'string' && reason.startsWith('budget_exceeded'));
       if (isBudgetPause) {
-        this.track(this.cancelActiveRuns(taskId));
+        this.track(this.cancelActiveRuns(taskId, { forPause: true }));
       }
       return;
     }
@@ -777,23 +789,49 @@ export class Engine {
     const baseline = this.retakeSnapshot(taskId, 'resumed').catch(() => undefined);
     const engaged = this.engaged.get(taskId);
     for (const subtask of this.taskService.getTask(taskId).subtasks) {
-      if (engaged?.has(subtask.id)) continue;
-      if (RESUMABLE_SUBTASK_STATES.includes(subtask.state)) {
-        this.engage(taskId, subtask.id);
-        this.track(
-          baseline
-            .then(() => this.reviewAndMerge(taskId, subtask.id))
-            .catch((error: unknown) => this.failStranded(taskId, subtask.id, error))
-            .finally(() => {
-              this.disengage(taskId, subtask.id);
-              this.tick(taskId);
-            }),
-        );
+      if (engaged?.has(subtask.id)) {
+        // Its flow may already have seen the pause and be on its way out without acting: see `endFlow`.
+        this.resumeWhenFree.add(subtask.id);
+        continue;
       }
+      if (RESUMABLE_SUBTASK_STATES.includes(subtask.state)) this.takeUp(taskId, subtask.id, baseline);
     }
     this.tick(taskId);
     // Paused during an integrate_fix run, or with every subtask already merged.
     this.integrate(taskId);
+  }
+
+  /** Review and merge (or a fix run for) a subtask whose next step a pause cut short. */
+  private takeUp(taskId: string, subtaskId: string, before: Promise<unknown> = Promise.resolve()): void {
+    this.engage(taskId, subtaskId);
+    this.track(
+      before
+        .then(() => this.reviewAndMerge(taskId, subtaskId))
+        .catch((error: unknown) => this.failStranded(taskId, subtaskId, error))
+        .finally(() => this.endFlow(taskId, subtaskId)),
+    );
+  }
+
+  /**
+   * One flow of the subtask has ended. When a resume came while it was winding down and it was the last
+   * flow, the subtask is taken up now if it still waits in a step the pause cut short; then the scheduler
+   * ticks (a `ready` subtask, a freed slot).
+   */
+  private endFlow(taskId: string, subtaskId: string): void {
+    this.disengage(taskId, subtaskId);
+    if (!this.engaged.get(taskId)?.has(subtaskId) && this.resumeWhenFree.delete(subtaskId)) {
+      const state = this.store.subtasks.get(subtaskId)?.state;
+      const running = this.store.tasks.get(taskId)?.state === 'running';
+      if (running && state !== undefined && RESUMABLE_SUBTASK_STATES.includes(state)) {
+        this.takeUp(taskId, subtaskId);
+      }
+    }
+    this.tick(taskId);
+  }
+
+  private cancelledByPause(runId: string): boolean {
+    for (const runs of this.pauseCancelledRuns.values()) if (runs.has(runId)) return true;
+    return false;
   }
 
   /** Hands the task to the integrator, which starts only once every subtask is merged or skipped. */
@@ -1055,8 +1093,13 @@ export class Engine {
     }
   }
 
-  private async cancelActiveRuns(taskId: string): Promise<void> {
+  private async cancelActiveRuns(taskId: string, options: { forPause?: boolean } = {}): Promise<void> {
     const active = this.store.runs.listByTask(taskId).filter((r) => ACTIVE_RUN_STATES.includes(r.state));
+    if (options.forPause && active.length > 0) {
+      let runs = this.pauseCancelledRuns.get(taskId);
+      if (!runs) this.pauseCancelledRuns.set(taskId, (runs = new Set()));
+      for (const r of active) runs.add(r.id);
+    }
     await Promise.all(
       active.map(async (r) => {
         if (this.runManager.isActive(r.id)) {
@@ -1150,6 +1193,7 @@ export class Engine {
       this.excluded.delete(subtask.id);
       this.timeoutReassigned.delete(subtask.id);
       this.conflictRounds.delete(subtask.id);
+      this.resumeWhenFree.delete(subtask.id);
     }
   }
 

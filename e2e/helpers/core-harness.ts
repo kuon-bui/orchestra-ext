@@ -75,6 +75,15 @@ export function mockAgent(
   };
 }
 
+function absentAgy(home: string): Record<string, unknown> {
+  return {
+    transport: 'acp',
+    command: path.join(home, 'agy-not-installed'),
+    roles: ['implementer', 'reviewer'],
+    maxConcurrent: 1,
+  };
+}
+
 export function writeCoreConfig(repoPath: string, home: string, opts: HarnessOptions): void {
   const dir = path.join(repoPath, '.orchestra');
   mkdirSync(dir, { recursive: true });
@@ -102,7 +111,9 @@ export function writeCoreConfig(repoPath: string, home: string, opts: HarnessOpt
     `${JSON.stringify(
       {
         version: 1,
-        agents: configuredAgents,
+        // The built-in agy is the user's real Antigravity CLI (P3.2): its health probe would launch it, so e2e
+        // cores see it as not installed unless a case configures agy itself.
+        agents: { agy: absentAgy(home), ...configuredAgents },
         roles: opts.roles ?? {
           planner: 'mock-claude',
           implementers: opts.implementers ?? ['mock-claude', 'mock-codex'],
@@ -158,7 +169,8 @@ export async function startCoreHarness(opts: HarnessOptions): Promise<CoreHarnes
 
   const client = await connectOrSpawn(repo.path, {
     clientName: 'e2e-core',
-    timeoutMs: 30_000,
+    // 30 s was not always enough on a busy Windows runner (P3.13); the test timeout is 120 s.
+    timeoutMs: 60_000,
     spawnCommand: {
       command: process.execPath,
       args: [

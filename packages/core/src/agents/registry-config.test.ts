@@ -10,7 +10,9 @@ import { createEventPublisher } from '../store/event-publisher.ts';
 import { createEventBus } from '../util/event-bus.ts';
 import { createConfiguredRegistry } from './from-config.ts';
 import { buildRegistryAgentConfigs } from '../config/load.ts';
-import { AgentRegistry } from './registry.ts';
+import { DEFAULT_CONFIG } from '../config/defaults.ts';
+import { AGY_HINT } from './agy-executable.ts';
+import { AgentRegistry, builtinAgents } from './registry.ts';
 import type { AgentConfig } from './registry.ts';
 
 const cfg = (id: string, patch: Partial<AgentConfig> = {}): AgentConfig => ({
@@ -386,7 +388,7 @@ describe('createConfiguredRegistry', () => {
   it('builds the registry from the config and follows reloads', () => {
     service = new ConfigService({ homeDir: tmp });
     const { registry, dispose } = createConfiguredRegistry(service);
-    expect(registry.ids()).toEqual(['claude', 'codex']);
+    expect(registry.ids()).toEqual(['claude', 'codex', 'agy']);
     // The pinned adapter shipped with core wins over the bare default command.
     expect(registry.config('claude')?.command.replaceAll(path.sep, '/')).toContain('/node_modules/.bin/');
 
@@ -396,7 +398,7 @@ describe('createConfiguredRegistry', () => {
       codex: { transport: 'acp', command: 'codex-acp', roles: ['implementer'], maxConcurrent: 4 },
     });
     service.reload();
-    expect(registry.ids().sort()).toEqual(['claude', 'codex', 'mine', 'old']);
+    expect(registry.ids().sort()).toEqual(['agy', 'claude', 'codex', 'mine', 'old']);
     expect(registry.config('mine')).toMatchObject({ command: 'my-agent', roles: ['reviewer'] });
     expect(registry.config('old')?.transport).toBe('headless');
     expect(registry.config('codex')).toMatchObject({ maxConcurrent: 4, roles: ['implementer'] });
@@ -404,12 +406,12 @@ describe('createConfiguredRegistry', () => {
 
     writeHome({});
     service.reload();
-    expect(registry.ids()).toEqual(['claude', 'codex']);
+    expect(registry.ids()).toEqual(['claude', 'codex', 'agy']);
 
     dispose();
     writeHome({ mine: { transport: 'acp', command: 'my-agent', roles: ['reviewer'], maxConcurrent: 1 } });
     service.reload();
-    expect(registry.ids()).toEqual(['claude', 'codex']);
+    expect(registry.ids()).toEqual(['claude', 'codex', 'agy']);
   });
 
   it('buildRegistryAgentConfigs copies model, modelTiers, and modelByKind to AgentConfig', () => {
@@ -447,5 +449,60 @@ describe('createConfiguredRegistry', () => {
     expect(custom?.modelByKind).toEqual({
       plan: 'cx/gpt-6-luna',
     });
+  });
+});
+
+describe('built-in agy', () => {
+  const loaded = (agents: Record<string, unknown>) => ({
+    config: { ...DEFAULT_CONFIG, agents: { ...DEFAULT_CONFIG.agents, ...agents } } as never,
+    errors: [],
+    warnings: [],
+    sources: [],
+    untrustedAgents: [],
+    untrustedVerify: false,
+  });
+
+  it('built-in agy launches <resolved> acp exactly once', () => {
+    const agy = buildRegistryAgentConfigs(loaded({})).find((c) => c.id === 'agy');
+    const builtin = builtinAgents().find((b) => b.id === 'agy');
+    expect(agy).toMatchObject({ transport: 'acp', command: builtin?.command, args: ['acp'], hint: AGY_HINT });
+    expect(agy?.sessionModes).toEqual(builtin?.sessionModes);
+  });
+
+  it('user-configured agy command keeps the user args only', () => {
+    const agy = buildRegistryAgentConfigs(
+      loaded({
+        agy: {
+          transport: 'acp',
+          command: 'C:/x/agy.exe',
+          args: ['--foo'],
+          roles: ['reviewer'],
+          maxConcurrent: 1,
+        },
+      }),
+    ).find((c) => c.id === 'agy');
+    expect(agy).toMatchObject({ command: 'C:/x/agy.exe', args: ['--foo'] });
+  });
+
+  it('a headless agy keeps its own command and args', () => {
+    const agy = buildRegistryAgentConfigs(
+      loaded({
+        agy: {
+          transport: 'headless',
+          command: 'agy',
+          args: ['-p', '{prompt}'],
+          roles: ['reviewer'],
+          maxConcurrent: 1,
+        },
+      }),
+    ).find((c) => c.id === 'agy');
+    expect(agy).toMatchObject({ transport: 'headless', command: 'agy', args: ['-p', '{prompt}'] });
+  });
+
+  it('default roles do not include agy', () => {
+    const roles = DEFAULT_CONFIG.roles;
+    expect(roles?.planner).not.toBe('agy');
+    expect(roles?.implementers).not.toContain('agy');
+    expect(roles?.reviewers).not.toContain('agy');
   });
 });

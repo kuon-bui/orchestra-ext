@@ -589,6 +589,36 @@ describe('task controls mid-flight', () => {
     expectSlotsBalanced(h, task.id);
   });
 
+  it.each([
+    ['after the cancelled run settled', true],
+    ['before the cancelled run settled', false],
+  ])('runs a subtask again whose run a budget pause cancelled, resumed %s', async (_label, settleFirst) => {
+    // The first run hangs until the budget pause cancels it; the run after the resume implements at once.
+    const scenario = {
+      prompts: [
+        [{ sleep: 30_000 }],
+        [
+          { writeFile: { path: 'src/{{subtaskKey}}.txt', content: '{{subtaskKey}} done\n', via: 'direct' } },
+          { result: { status: 'done', summary: 'done', changedFiles: ['src'] } },
+        ],
+      ],
+    };
+    const h = start({ agents: { alpha: { scenario, stateful: true } }, plan: planOf(subtask('S1')) });
+    const task = await newTask(h);
+    await waitFor(() => runsOf(task.id).some((r) => r.state === 'running'));
+    await h.engine.taskService.transitionTask(task.id, 'paused', 'budget_exceeded: usd', { metric: 'usd' });
+    if (settleFirst) {
+      await h.engine.settled();
+      expect(subtaskOf(task.id, 'S1').state).toBe('ready');
+    }
+    await h.engine.taskService.transitionTask(task.id, 'running', 'resumed');
+    await h.engine.settled();
+
+    expect(runsOf(task.id).map((r) => r.state)).toEqual(['cancelled', 'succeeded']);
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    expectSlotsBalanced(h, task.id);
+  });
+
   it('cancels the runs in flight when the task is cancelled and starts nothing new', async () => {
     const h = start({
       agents: { alpha: { scenario: sleepThenImplement(20_000) } },

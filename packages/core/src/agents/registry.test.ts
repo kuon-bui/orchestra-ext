@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CoreEvent } from '@orchestra/protocol';
 import type { NewEvent } from '../store/index.ts';
 import { recordingHooks } from '../../test/helpers/mock-adapter.ts';
+import { DEFAULT_CONFIG } from '../config/defaults.ts';
+import { AGY_HINT } from './agy-executable.ts';
 import { AgentRegistry, builtinAgents, resolveBundledBin } from './registry.ts';
 import type { AgentConfig } from './registry.ts';
 import type { InstallStatus, PrepareMode } from './types.ts';
@@ -95,10 +97,32 @@ describe('builtin agents', () => {
   });
 
   it("resolves the adapters' bins from core's node_modules/.bin", () => {
-    for (const agent of builtinAgents()) {
+    // agy is not a bundled adapter: it is the user's Antigravity CLI.
+    for (const agent of builtinAgents().filter((a) => a.id !== 'agy')) {
       expect(path.isAbsolute(agent.command)).toBe(true);
       expect(agent.command.replaceAll(path.sep, '/')).toContain('/node_modules/.bin/');
     }
+  });
+
+  it('agy sessionModes map ask and allow_listed to default', () => {
+    const agy = builtinAgents().find((a) => a.id === 'agy');
+    expect(agy).toMatchObject({
+      id: 'agy',
+      transport: 'acp',
+      roles: ['implementer', 'reviewer'],
+      maxConcurrent: 2,
+      sessionModes: { read_only: 'plan', ask: 'default', allow_listed: 'default' },
+      hint: AGY_HINT,
+    });
+  });
+
+  it('agy is never launched with auto or --dangerously-skip-permissions', () => {
+    const agy = builtinAgents().find((a) => a.id === 'agy');
+    expect(agy?.args).toEqual(['acp']);
+    expect(agy?.args).not.toContain('--dangerously-skip-permissions');
+    expect(Object.values(agy?.sessionModes ?? {})).not.toContain('auto');
+    expect(Object.values(DEFAULT_CONFIG.agents?.agy?.sessionModes ?? {})).not.toContain('auto');
+    expect(DEFAULT_CONFIG.agents?.agy?.args).toBeUndefined();
   });
 
   it('runs claude through the core binary itself inside a SEA', () => {

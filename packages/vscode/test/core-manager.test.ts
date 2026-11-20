@@ -40,6 +40,44 @@ function autoOpeningFactory(ws: MockWebSocket) {
   }) as unknown as (url: string) => never;
 }
 
+describe('CoreManager core version (P3.6)', () => {
+  async function connectWith(coreVersion: string, onOlderCore?: (notice: string) => void) {
+    const ws = new MockWebSocket();
+    const manager = new CoreManager({
+      workspaceRoot: '/test/repo',
+      wsFactory: (() => ws) as unknown as (url: string) => never,
+      ...(onOlderCore ? { onOlderCore } : {}),
+    });
+    const connecting = manager.connect(1, 't');
+    ws.emit('open');
+    const helloReq = JSON.parse(ws.sent[0]!);
+    ws.simulateServerMessage({ jsonrpc: '2.0', id: helloReq.id, result: { coreVersion, protocolVersion: 1 } });
+    await connecting;
+    return manager;
+  }
+
+  it('remembers the core version from hello', async () => {
+    const manager = await connectWith('9.9.9');
+    expect(manager.getCoreVersion()).toBe('9.9.9');
+    manager.dispose();
+  });
+
+  it('reports an older core once per version', async () => {
+    const notices: string[] = [];
+    const manager = await connectWith('0.0.1', (n) => notices.push(n));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('Orchestra core v0.0.1 is older than this extension');
+    manager.dispose();
+  });
+
+  it('does not report an equal or newer core', async () => {
+    const notices: string[] = [];
+    const manager = await connectWith('99.0.0', (n) => notices.push(n));
+    expect(notices).toEqual([]);
+    manager.dispose();
+  });
+});
+
 describe('CoreManager', () => {
   it('connects to core, handshakes with hello and ide clientKind, and calls RPC methods', async () => {
     const ws = new MockWebSocket();

@@ -8,6 +8,11 @@ export default tseslint.config(
       '**/coverage/**',
       '.superpowers/**',
       '**/.vscode-test/**',
+      // IntelliJ build output, Gradle caches and the runIde sandbox (its JCEF cache holds minified scripts).
+      'intellij/build/**',
+      'intellij/.gradle/**',
+      'intellij/.intellijPlatform/**',
+      'intellij/.kotlin/**',
     ],
   },
   ...tseslint.configs.recommended,

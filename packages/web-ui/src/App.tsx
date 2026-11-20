@@ -200,6 +200,8 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
 
         {state.currentScreen === 'create' && (
           <TaskCreateScreen
+            key={state.taskPrefill?.key ?? 0}
+            initialDescription={state.taskPrefill?.description}
             onSubmit={async (input) => {
               await store.getState().createTask(input);
             }}

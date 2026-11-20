@@ -51,6 +51,12 @@ export type StartRunInput = {
   fallbackFrom?: string;
   ignoredPreferredModel?: string;
   timeouts?: { idleTimeoutMs?: number; hardTimeoutMs?: number };
+  /**
+   * Called with the final text when the turn ends normally (`end_turn`). A returned prompt is sent once more in the
+   * same session, so the agent keeps what it has read; the run's outcome is that second turn. At most one follow-up.
+   * The hard timeout applies per prompt, so a run with a follow-up can take up to twice `hardTimeoutMs`.
+   */
+  followUp?: (finalText: string) => string | undefined;
 };
 
 export type RunHandle = {
@@ -211,13 +217,27 @@ export class RunManager {
       if (active.cancelRequested) {
         done = { kind: 'done', stopReason: 'cancelled', finalText: '' };
       } else {
-        note({ dir: 'in', data: { kind: 'prompt', text: input.prompt } });
-        // Iterate to the end even after `done`: a timeout is thrown after it.
-        for await (const event of session.prompt({ text: input.prompt }, active.controller.signal)) {
-          note({ dir: 'event', data: event });
-          if (event.kind === 'done') done = event;
-          else if (event.kind === 'message' && event.channel === 'answer') partialText += event.text;
-          out.push(event);
+        const turn = async (text: string): Promise<void> => {
+          done = undefined;
+          partialText = '';
+          note({ dir: 'in', data: { kind: 'prompt', text } });
+          // Iterate to the end even after `done`: a timeout is thrown after it.
+          for await (const event of session!.prompt({ text }, active.controller.signal)) {
+            note({ dir: 'event', data: event });
+            if (event.kind === 'done') done = event;
+            else if (event.kind === 'message' && event.channel === 'answer') partialText += event.text;
+            out.push(event);
+          }
+        };
+        await turn(input.prompt);
+        const ended = done as DoneEvent | undefined;
+        const next =
+          ended?.stopReason === 'end_turn' && !active.cancelRequested && !active.controller.signal.aborted
+            ? input.followUp?.(ended.finalText)
+            : undefined;
+        if (next !== undefined) {
+          log.info('run: follow-up prompt in the same session');
+          await turn(next);
         }
       }
     } catch (e) {

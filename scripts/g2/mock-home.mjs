@@ -75,7 +75,7 @@ export function g2MockAgents(scenario, stateDir) {
 /**
  * Writes a throwaway ORCHESTRA_HOME for `run-g2.mjs --mock`: its config.json declares the agents `claude` and
  * `9router` as the mock agent (the SEA core does not bundle @orchestra/mock-agent, so they are external
- * `node <main.ts>` commands). Nothing else goes in it, except the `limits` of a scenario that sets them
+ * `node <main.ts>` commands), and the built-in `agy` as not installed. Nothing else goes in it, except the `limits` of a scenario that sets them
  * (g2-ide-budget): roles, verify and the narrowed allowlist come from the sample repo config, exactly as in a real
  * G2 run.
  *
@@ -87,7 +87,44 @@ export function writeMockHome(dir, options = {}) {
   mkdirSync(dir, { recursive: true });
   const scenario = options.scenario ?? G2_DEFAULT_SCENARIO;
   const limits = G2_SCENARIOS[scenario]?.limits;
-  const config = { version: 1, agents: g2MockAgents(scenario, dir), ...(limits ? { limits } : {}) };
+  // The built-in agy is the user's real Antigravity CLI (P3.2): its health probe would launch it, so a mock run
+  // points it at a file that does not exist and it shows as not installed.
+  const agy = {
+    transport: 'acp',
+    command: path.join(dir, 'agy-not-installed'),
+    roles: ['implementer', 'reviewer'],
+    maxConcurrent: 1,
+  };
+  const config = { version: 1, agents: { ...g2MockAgents(scenario, dir), agy }, ...(limits ? { limits } : {}) };
+  writeFileSync(path.join(dir, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+  return { home: dir };
+}
+
+/**
+ * Scenario folder of `run-g3.mjs --mock` (e2e/fixtures/scenarios/g3-ide, shared by both mock agents): the planner
+ * (9router) puts S1 on agy and S2 on 9router; agy asks for `npm test` while implementing S1, which IntelliJ answers;
+ * 9router reviews S1 and agy reviews S2, both approve. Every file offers the session modes `default` and `plan`,
+ * because the mock `agy` keeps the built-in agy's `sessionModes` and the core switches to one of them.
+ */
+export const G3_MOCK_SCENARIO_DIR = path.join(SCENARIOS_ROOT, 'g3-ide');
+
+/**
+ * Writes a throwaway ORCHESTRA_HOME for `run-g3.mjs --mock`: its config.json declares exactly the two G3 agents,
+ * `9router` (the partner of agy, G3_PARTNER in e2e/helpers/g3-task.ts) and `agy`, as the mock agent. `agy` replaces the built-in Antigravity CLI command, so a mock run never
+ * launches the real one. Roles, verify and the narrowed allowlist come from the sample repo config (g3-task.ts).
+ *
+ * @param {string} dir
+ * @returns {{ home: string }}
+ */
+export function writeG3MockHome(dir) {
+  mkdirSync(dir, { recursive: true });
+  const config = {
+    version: 1,
+    agents: {
+      '9router': mockAgent(G3_MOCK_SCENARIO_DIR, ['planner', 'implementer', 'reviewer']),
+      agy: mockAgent(G3_MOCK_SCENARIO_DIR, ['implementer', 'reviewer']),
+    },
+  };
   writeFileSync(path.join(dir, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
   return { home: dir };
 }

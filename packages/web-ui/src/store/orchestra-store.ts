@@ -102,6 +102,8 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
    * answer, and the answer's `lastSeq` says which of them are history (at or below it) and which are live (P2.19 R1).
    */
   let replayBuffer: CoreEvent[] | undefined;
+  /** Key of the latest task prefill; never reused, so each prefill remounts the create form. */
+  let prefillSeq = 0;
   /** Seqs a replay found live although they are at or below its baseline (see requestPauseReplay). */
   const forcedLive = new Set<number>();
 
@@ -176,6 +178,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     language: 'en',
     theme: 'dark',
     currentScreen: 'board',
+    taskPrefill: null,
     loading: false,
     error: null,
 
@@ -194,7 +197,9 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     },
     setLanguage: (lang) => set({ language: lang }),
     setTheme: (theme) => set({ theme }),
-    navigate: (screen) => set({ currentScreen: screen }),
+    navigate: (screen) => set({ currentScreen: screen, taskPrefill: null }),
+    prefillTask: (description) =>
+      set({ currentScreen: 'create', taskPrefill: { description, key: ++prefillSeq } }),
     dismissNotice: (seq) => set((s) => ({ notices: s.notices.filter((n) => n.seq !== seq) })),
     pushNotice: (kind, text) =>
       set((s) => ({ notices: [...s.notices, { kind, text, at: Date.now(), seq: --localNoticeSeq }] })),
@@ -657,6 +662,14 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
   // Auto attach to event listener on client
   client.onEvent((event) => {
     void store.getState().handleEvent(event);
+  });
+
+  // Host notifications that are not core traffic (both IDE hosts send these).
+  bridge.onMessage((data: unknown) => {
+    const msg = data as { method?: unknown; params?: { description?: unknown } } | null;
+    if (msg?.method === 'host.prefillTask' && typeof msg.params?.description === 'string') {
+      store.getState().prefillTask(msg.params.description);
+    }
   });
 
   // The host says whether the core is reachable. After a reconnect the board refetches what it shows.

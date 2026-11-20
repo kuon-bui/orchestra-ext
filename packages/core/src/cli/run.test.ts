@@ -40,6 +40,13 @@ function writeMockConfig(repoPath: string): void {
           'mock-planner': mock('plan-ok', ['planner']),
           'mock-impl': mock('implement-per-subtask', ['implementer']),
           'mock-reviewer': mock('review-approve', ['reviewer']),
+          // The built-in agy is the user's real Antigravity CLI: its health probe must not launch it.
+          agy: {
+            transport: 'acp',
+            command: path.join(dir, 'agy-not-installed'),
+            roles: ['implementer', 'reviewer'],
+            maxConcurrent: 1,
+          },
         },
         roles: {
           planner: 'mock-planner',

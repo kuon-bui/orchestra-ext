@@ -695,6 +695,25 @@ describe('Web UI 7 Canonical Screens', () => {
       expect(html).not.toContain(translations.vi.coreCrashing);
     });
 
+    it('create screen shows prefilled description in taskDescriptionInput test id (P3.5)', () => {
+      // App reads the store with useStore, which renders the initial state on the server, so the screen is rendered
+      // directly with what App passes it (state.taskPrefill.description); the store test covers host.prefillTask.
+      const html = renderToString(
+        <TaskCreateScreen
+          onSubmit={() => Promise.resolve()}
+          onCancel={() => {}}
+          initialDescription={'Refactor <this> & that\n\nsrc/a.ts:12'}
+          t={translations.en}
+        />,
+      );
+      const textarea = new RegExp(
+        `<textarea[^>]*data-testid="${TESTIDS.taskDescriptionInput}"[^>]*>([^<]*)</textarea>`,
+      ).exec(html);
+      expect(textarea?.[1]).toBe('Refactor &lt;this&gt; &amp; that\n\nsrc/a.ts:12');
+      const title = new RegExp(`<input[^>]*data-testid="${TESTIDS.taskTitleInput}"[^>]*>`).exec(html)?.[0] ?? '';
+      expect(title).toContain('value=""');
+    });
+
     it('lets the header nav wrap in a narrow sidebar instead of scrolling sideways (M6)', () => {
       const html = renderToString(<App store={appStore()} />);
       const header = /<header class="([^"]*)"/.exec(html)?.[1] ?? '';

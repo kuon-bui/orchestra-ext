@@ -509,6 +509,59 @@ describe('RunManager with a scripted adapter', () => {
     },
   );
 
+  describe('follow-up prompt', () => {
+    async function runWithFollowUp(
+      followUp: StartRunInput['followUp'],
+      script: (adapter: ScriptedAdapter) => Promise<void>,
+    ) {
+      const adapter = new ScriptedAdapter();
+      const rm = manager(adapter, clock);
+      const handle = rm.start(input(adapter, { followUp }));
+      await script(adapter);
+      return { adapter, ...handle, outcome: await handle.done };
+    }
+    const needsJson = (finalText: string) => (finalText.includes('{') ? undefined : 'reply with the JSON');
+
+    it('sends one follow-up in the same session when the turn ends without what the caller needs', async () => {
+      const { adapter, runId, outcome } = await runWithFollowUp(needsJson, async (a) => {
+        await finish(a, '');
+        await a.send(msg('{"ok":true}'));
+        await finish(a, '{"ok":true}');
+      });
+      expect(adapter.prompts).toEqual(['do it', 'reply with the JSON']);
+      expect(outcome).toMatchObject({ state: 'succeeded', stopReason: 'end_turn', finalText: '{"ok":true}' });
+      expect(adapter.closed).toEqual(['closed']);
+      const prompts = readTranscript(fx.repoPath, runId)
+        .filter((r) => r.dir === 'in')
+        .map((r) => (r.data as { text?: string }).text);
+      expect(prompts).toEqual(['do it', 'reply with the JSON']);
+    });
+
+    it('sends no follow-up when the turn already has what the caller needs', async () => {
+      const { adapter, outcome } = await runWithFollowUp(needsJson, async (a) => finish(a, '{"ok":true}'));
+      expect(adapter.prompts).toEqual(['do it']);
+      expect(outcome.finalText).toBe('{"ok":true}');
+    });
+
+    it('sends at most one follow-up', async () => {
+      const { adapter, outcome } = await runWithFollowUp(needsJson, async (a) => {
+        await finish(a, '');
+        await finish(a, 'still nothing');
+      });
+      expect(adapter.prompts).toHaveLength(2);
+      expect(outcome).toMatchObject({ state: 'succeeded', finalText: 'still nothing' });
+    });
+
+    it('sends no follow-up after a turn that did not end normally', async () => {
+      const { adapter, outcome } = await runWithFollowUp(needsJson, async (a) => {
+        await a.send({ kind: 'done', stopReason: 'max_tokens', finalText: '' });
+        a.end();
+      });
+      expect(adapter.prompts).toEqual(['do it']);
+      expect(outcome.stopReason).toBe('max_tokens');
+    });
+  });
+
   it('closes the session on every path', async () => {
     const { adapter } = await runScripted(async (a) => finish(a));
     expect(adapter.closed).toEqual(['closed']);

@@ -18,6 +18,8 @@ export class ScriptedAdapter implements AgentAdapter {
   readonly id = 'scripted';
   readonly capabilities = { loadSession: false, permissions: true, usage: true, streaming: true };
   readonly closed: string[] = [];
+  /** The text of every prompt sent to the session, in order (a follow-up is a second prompt in the session). */
+  readonly prompts: string[] = [];
   hooks: SessionHooks | undefined;
   startOptions: StartSessionOptions | undefined;
   cancelled = false;
@@ -48,7 +50,10 @@ export class ScriptedAdapter implements AgentAdapter {
     return {
       sessionId: 'scripted-session',
       pid: 4242,
-      prompt: (_input, signal) => this.run(signal),
+      prompt: (input, signal) => {
+        this.prompts.push(input.text);
+        return this.run(signal);
+      },
       cancel: async () => {
         this.cancelled = true;
         this.push({ kind: 'event', event: { kind: 'done', stopReason: 'cancelled', finalText: '' } });

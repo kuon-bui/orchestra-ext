@@ -103,6 +103,110 @@ describe('Extension Activation', () => {
     ...extra,
   });
 
+  it('newTaskFromSelection posts host.prefillTask with the selection and file:line (P3.6)', async () => {
+    const vsc = createMockVscode() as ReturnType<typeof createMockVscode> & Record<string, unknown>;
+    type Provider = { resolveWebviewView: (view: unknown) => void };
+    let provider: Provider | undefined;
+    (vsc.window as Record<string, unknown>)['registerWebviewViewProvider'] = (_id: string, p: unknown) => {
+      provider = p as Provider;
+      return { dispose: () => {} };
+    };
+    (vsc.workspace as Record<string, unknown>)['asRelativePath'] = () => 'src/a.ts';
+    (vsc.window as Record<string, unknown>)['activeTextEditor'] = {
+      document: {
+        uri: MockUri.file('/repo/src/a.ts'),
+        languageId: 'typescript',
+        getText: (range?: unknown) => (range ? 'const a = 1;\nconst b = 2;' : 'WHOLE FILE'),
+      },
+      selection: { isEmpty: false, start: { line: 11 }, end: { line: 12 } },
+    };
+    await activate(contextOf() as unknown as vscode.ExtensionContext, {
+      vscode: vsc as unknown as typeof vscode,
+      coreManager: quietCore() as unknown as CoreManager,
+    });
+
+    // Before the board exists: the container is opened and the prefill waits.
+    await vsc.commands.executeCommand('orchestra.newTaskFromSelection');
+    expect(vsc.commands.getExecuted().map((e) => e.command)).toContain('workbench.view.extension.orchestra');
+
+    const posted: unknown[] = [];
+    let onMessage: ((m: unknown) => Promise<void>) | undefined;
+    provider!.resolveWebviewView({
+      visible: true,
+      show: () => {},
+      onDidDispose: () => ({ dispose: () => {} }),
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'vscode-resource:',
+        asWebviewUri: (u: unknown) => u,
+        postMessage: async (m: unknown) => {
+          posted.push(m);
+          return true;
+        },
+        onDidReceiveMessage: (cb: (m: unknown) => Promise<void>) => {
+          onMessage = cb;
+          return { dispose: () => {} };
+        },
+      },
+    });
+    const prefills = () => posted.filter((m) => (m as { method?: string }).method === 'host.prefillTask');
+    expect(prefills()).toEqual([]);
+
+    // The board's first message shows its script runs: the prefill goes out.
+    await onMessage!({ jsonrpc: '2.0', id: 1, method: 'task.list', params: {} });
+    const description = 'src/a.ts:12-13\n\n```typescript\nconst a = 1;\nconst b = 2;\n```';
+    expect(prefills()).toEqual([{ jsonrpc: '2.0', method: 'host.prefillTask', params: { description } }]);
+
+    // Once loaded, the next one is posted at once.
+    await vsc.commands.executeCommand('orchestra.newTaskFromSelection');
+    expect(prefills()).toHaveLength(2);
+    deactivate();
+  });
+
+  it('newTaskFromSelection without a selection prefills only the file and line', async () => {
+    const vsc = createMockVscode();
+    (vsc.workspace as Record<string, unknown>)['asRelativePath'] = () => 'src/a.ts';
+    let provider: { resolveWebviewView: (view: unknown) => void } | undefined;
+    (vsc.window as Record<string, unknown>)['registerWebviewViewProvider'] = (_id: string, p: unknown) => {
+      provider = p as typeof provider;
+      return { dispose: () => {} };
+    };
+    (vsc.window as Record<string, unknown>)['activeTextEditor'] = {
+      document: { uri: MockUri.file('/repo/src/a.ts'), languageId: 'typescript', getText: () => 'WHOLE FILE' },
+      selection: { isEmpty: true, start: { line: 4 }, end: { line: 4 } },
+    };
+    await activate(contextOf() as unknown as vscode.ExtensionContext, {
+      vscode: vsc as unknown as typeof vscode,
+      coreManager: quietCore() as unknown as CoreManager,
+    });
+    const posted: unknown[] = [];
+    let onMessage: ((m: unknown) => Promise<void>) | undefined;
+    provider!.resolveWebviewView({
+      visible: true,
+      show: () => {},
+      onDidDispose: () => ({ dispose: () => {} }),
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'x',
+        asWebviewUri: (u: unknown) => u,
+        postMessage: async (m: unknown) => {
+          posted.push(m);
+          return true;
+        },
+        onDidReceiveMessage: (cb: (m: unknown) => Promise<void>) => {
+          onMessage = cb;
+          return { dispose: () => {} };
+        },
+      },
+    });
+    await onMessage!({ jsonrpc: '2.0', id: 1, method: 'task.list', params: {} });
+    await vsc.commands.executeCommand('orchestra.newTaskFromSelection');
+    expect(posted).toContainEqual({ jsonrpc: '2.0', method: 'host.prefillTask', params: { description: 'src/a.ts:5' } });
+    deactivate();
+  });
+
   it('activates on a host without the MCP provider API (engines ^1.90, P2.19 R3)', async () => {
     for (const lm of [undefined, {}, { registerMcpServerDefinitionProvider: 'not a function' }]) {
       const vsc = createMockVscode() as ReturnType<typeof createMockVscode> & { lm?: unknown };

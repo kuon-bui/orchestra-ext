@@ -58,3 +58,12 @@ describe('extension manifest for the Marketplace (P2.19 R3)', () => {
     expect((pkg['engines'] as Record<string, string>)['vscode']).toBe('^1.90.0');
   });
 });
+
+describe('chat assistant commands (P3.6)', () => {
+  it('contributes orchestra.disconnectChatHosts', () => {
+    const contributes = pkg['contributes'] as { commands: { command: string; title: string }[] };
+    const ids = contributes.commands.map((c) => c.command);
+    expect(ids).toEqual(expect.arrayContaining(['orchestra.connectChatHosts', 'orchestra.disconnectChatHosts']));
+    expect(pkg['activationEvents']).toEqual(expect.arrayContaining(['onCommand:orchestra.disconnectChatHosts']));
+  });
+});

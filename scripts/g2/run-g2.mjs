@@ -19,13 +19,12 @@
 // A task paused on its budget is resumed from the board's Resume button with the raised budget the board pre-fills,
 // at most twice per run (user decision 2026-11-18, docs/decisions.md P2.17); each resume is logged and recorded as
 // `budgetResumes` in run.json. Any other pause, or a third budget pause, is a driver failure.
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
 import { repoHash } from '../../packages/core/src/util/paths.ts';
 import { TESTIDS } from '../../packages/web-ui/src/testids.ts';
 import { prepareSampleRepo, TASK_DESCRIPTION, TASK_TITLE } from '../g1/task.mjs';
@@ -41,22 +40,12 @@ import {
   retryStep,
 } from './driver-logic.mjs';
 import { G2_DEFAULT_SCENARIO, G2_SCENARIOS, writeMockHome } from './mock-home.mjs';
+import { IDES, killTree, launchVsCode, SEA_CORE, vscodeWindow } from './vscode-launch.mjs';
 import { describeEditors, openBoard, tid, waitForOrchestraGitTab } from './webview.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const USAGE =
   'Usage: node scripts/g2/run-g2.mjs --ide vscode|antigravity [--mock [--scenario <name>]] [--ide-path <exe>] [--vsix <file> | --dev]';
-
-const IDES = {
-  vscode: {
-    appName: 'Visual Studio Code',
-    exe: path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Microsoft VS Code', 'Code.exe'),
-  },
-  antigravity: {
-    appName: 'Antigravity IDE',
-    exe: path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Antigravity IDE', 'Antigravity IDE.exe'),
-  },
-};
 
 /** The repo narrows the allowlist so that `npm test` always has to ask (a repo config can only tighten). */
 const REPO_PERMISSIONS = { network: 'deny', allowCommands: ['git status', 'git diff *'] };
@@ -119,45 +108,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const startedAt = Date.now();
 const log = (msg) => console.log(`[g2 +${((Date.now() - startedAt) / 1000).toFixed(1)}s] ${msg}`);
 
-/**
- * Environment for the IDE and its CLI without the variables of the IDE this script may be running in
- * (ELECTRON_RUN_AS_NODE, VSCODE_IPC_HOOK, VSCODE_ESM_ENTRYPOINT... would turn the launch into a Node process or
- * hand it to the running instance).
- */
-function cleanEnv(extra = {}) {
-  const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined || /^(VSCODE_|ELECTRON_)/i.test(k) || k === 'CHROME_CRASHPAD_PIPE_NAME') continue;
-    env[k] = v;
-  }
-  return { ...env, ...extra };
-}
-
-/** `resources/app/out/cli.js` next to the IDE executable (VS Code keeps it under a commit-hash folder). */
-function findCliJs(exe) {
-  const dir = path.dirname(exe);
-  const direct = path.join(dir, 'resources', 'app', 'out', 'cli.js');
-  if (existsSync(direct)) return direct;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const nested = path.join(dir, entry.name, 'resources', 'app', 'out', 'cli.js');
-    if (entry.isDirectory() && existsSync(nested)) return nested;
-  }
-  throw new Error(`cli.js not found next to ${exe}`);
-}
-
-function killTree(pid) {
-  if (!pid) return;
-  try {
-    if (process.platform === 'win32') {
-      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
-    } else {
-      process.kill(pid, 'SIGKILL');
-    }
-  } catch {
-    // already gone
-  }
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // 1. Sample repo, data dir, IDE profile
 // ---------------------------------------------------------------------------------------------------------------
@@ -165,10 +115,6 @@ const stamp = `${values.ide}-${Date.now()}`;
 const resultsDir = path.join(root, 'dist', 'g2-results', stamp);
 mkdirSync(resultsDir, { recursive: true });
 const tmpRoot = path.join(os.tmpdir(), `orchestra-g2-${stamp}`);
-const userDataDir = path.join(tmpRoot, 'user-data');
-const extensionsDir = path.join(tmpRoot, 'extensions');
-mkdirSync(path.join(userDataDir, 'User'), { recursive: true });
-mkdirSync(extensionsDir, { recursive: true });
 
 let mockHome;
 if (values.mock) {
@@ -185,66 +131,25 @@ const hash = repoHash(repo.path);
 const dbPath = path.join(dataHome, 'repos', hash, 'orchestra.db');
 log(`Sample repo: ${repo.path} (hash ${hash})`);
 
-const corePath = values.dev ? path.join(root, 'dist', 'sea', process.platform === 'win32' ? 'orchestra-core.exe' : 'orchestra-core') : undefined;
+const corePath = values.dev ? SEA_CORE : undefined;
 if (corePath && !existsSync(corePath)) {
   console.error(`--dev needs the SEA core at ${corePath} (pnpm run build:sea)`);
   process.exit(1);
 }
 
-const settings = {
-  'workbench.startupEditor': 'none',
-  'workbench.welcomePage.experimentalOnboarding': false,
-  'workbench.welcomePage.walkthroughs.openOnInstall': false,
-  'workbench.tips.enabled': false,
-  'workbench.secondarySideBar.defaultVisibility': 'hidden',
-  'chat.commandCenter.enabled': false,
-  'chat.disableAIFeatures': true,
-  'security.workspace.trust.enabled': false,
-  'window.restoreWindows': 'none',
-  'telemetry.telemetryLevel': 'off',
-  'update.mode': 'none',
-  'extensions.autoUpdate': false,
-  'extensions.autoCheckUpdates': false,
-  'git.openRepositoryInParentFolders': 'never',
-  ...(corePath ? { 'orchestra.corePath': corePath } : {}),
-  ...(mockHome ? { 'orchestra.coreEnv': { ORCHESTRA_HOME: mockHome } } : {}),
-};
-writeFileSync(path.join(userDataDir, 'User', 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
-
-const extensionArgs = [];
-if (vsix) {
-  log(`Installing ${vsix} into ${extensionsDir}`);
-  execFileSync(
-    ideExe,
-    [findCliJs(ideExe), '--user-data-dir', userDataDir, '--extensions-dir', extensionsDir, '--install-extension', vsix, '--force'],
-    { stdio: 'inherit', env: cleanEnv({ ELECTRON_RUN_AS_NODE: '1' }) },
-  );
-} else {
-  extensionArgs.push(`--extensionDevelopmentPath=${path.join(root, 'packages', 'vscode')}`);
-}
-
 // ---------------------------------------------------------------------------------------------------------------
-// 2. Launch the IDE
+// 2. Launch the IDE (temp profile in tmpRoot; scripts/g2/vscode-launch.mjs)
 // ---------------------------------------------------------------------------------------------------------------
-const launchArgs = [
-  ...extensionArgs,
-  `--user-data-dir=${userDataDir}`,
-  `--extensions-dir=${extensionsDir}`,
-  '--skip-welcome',
-  '--skip-release-notes',
-  '--disable-workspace-trust',
-  '--new-window',
-  repo.path,
-];
-// ORCHESTRA_HOME also goes to the IDE itself as a safety net: if `orchestra.coreEnv` were ignored, the core
-// would still never see the user's real ~/.orchestra (and its real agents) in a mock run.
-const launchEnv = cleanEnv(mockHome ? { ORCHESTRA_HOME: mockHome } : {});
-
-log(`Launching ${ide.appName}: ${ideExe}`);
-const app = await electron.launch({ executablePath: ideExe, args: launchArgs, env: launchEnv, timeout: 120_000 });
-// The IDE's Electron main process. On Windows `app.process()` can be a short-lived launcher wrapper, so ask the
-// main process itself; that is the pid to kill (with its tree) or to print in the cleanup hint.
-const idePid = await app.evaluate(() => process.pid).catch(() => app.process().pid);
+log(`Launching ${ide.appName}`);
+const { app, idePid } = await launchVsCode({
+  ideExe,
+  profileDir: tmpRoot,
+  repoPath: repo.path,
+  vsix,
+  corePath,
+  orchestraHome: mockHome,
+  log,
+});
 
 let shot = 0;
 let page;
@@ -263,13 +168,7 @@ const budgetResumes = [];
 let failure;
 
 try {
-  page = await app.firstWindow({ timeout: 120_000 });
-  const consoleLog = path.join(resultsDir, 'console.log');
-  const appendConsole = (line) => writeFileSync(consoleLog, `${line}\n`, { flag: 'a' });
-  page.on('console', (m) => appendConsole(`[${m.type()}] ${m.location().url?.slice(0, 80) ?? ''} ${m.text()}`));
-  page.on('pageerror', (err) => appendConsole(`[pageerror] ${err.message}`));
-  await page.waitForLoadState('domcontentloaded');
-  await page.locator('.monaco-workbench').waitFor({ state: 'visible', timeout: 120_000 });
+  page = await vscodeWindow(app, path.join(resultsDir, 'console.log'));
   log(`Window: ${await page.title()}`);
   await sleep(3_000);
   await screenshot('window');

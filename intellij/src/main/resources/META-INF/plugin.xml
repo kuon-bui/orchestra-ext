@@ -1,0 +1,50 @@
+<idea-plugin>
+    <id>io.github.kuonbui.orchestra</id>
+    <name>Orchestra</name>
+    <vendor url="https://github.com/kuon-bui/orchestra-ext">Kuon</vendor>
+    <description><![CDATA[
+    Coordinates several coding agents (Claude Code, Codex, Antigravity CLI and others) on one repository:
+    plan a task, run subtasks in parallel worktrees, review and merge. Shares one task board with VS Code.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="Orchestra"
+                    anchor="right"
+                    factoryClass="io.github.kuonbui.orchestra.ui.OrchestraToolWindowFactory"/>
+        <notificationGroup id="Orchestra" displayType="BALLOON"/>
+        <postStartupActivity implementation="io.github.kuonbui.orchestra.ui.OpenBoardOnStartup"/>
+        <applicationConfigurable
+                parentId="tools"
+                instance="io.github.kuonbui.orchestra.settings.OrchestraConfigurable"
+                id="io.github.kuonbui.orchestra.settings"
+                displayName="Orchestra"/>
+        <postStartupActivity implementation="io.github.kuonbui.orchestra.ui.OrchestraStartup"/>
+        <statusBarWidgetFactory id="io.github.kuonbui.orchestra.status"
+                                implementation="io.github.kuonbui.orchestra.ui.OrchestraStatusBarWidgetFactory"/>
+    </extensions>
+
+    <actions>
+        <group id="Orchestra.Menu" text="Orchestra" popup="true">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <action id="Orchestra.OpenBoard" class="io.github.kuonbui.orchestra.actions.OpenBoardAction"
+                    text="Open Board" description="Open the Orchestra task board"/>
+            <action id="Orchestra.NewTask" class="io.github.kuonbui.orchestra.actions.NewTaskAction"
+                    text="New Task" description="Open the Orchestra board on a new task"/>
+            <action id="Orchestra.NewTaskFromSelection" class="io.github.kuonbui.orchestra.actions.NewTaskFromSelectionAction"
+                    text="New Task from Selection" description="Start an Orchestra task from the selected code"/>
+            <action id="Orchestra.CheckAgents" class="io.github.kuonbui.orchestra.actions.CheckAgentsAction"
+                    text="Check Agents" description="Check that the configured agents are installed and signed in"/>
+            <separator/>
+            <action id="Orchestra.ConnectChatAssistants" class="io.github.kuonbui.orchestra.actions.ConnectChatAssistantsAction"
+                    text="Connect Chat Assistants..." description="Let Claude Code, Codex and Copilot use Orchestra in this repository"/>
+            <action id="Orchestra.DisconnectChatAssistants" class="io.github.kuonbui.orchestra.actions.DisconnectChatAssistantsAction"
+                    text="Disconnect Chat Assistants..." description="Remove Orchestra from the chat assistants' files"/>
+        </group>
+        <group id="Orchestra.EditorPopup" text="Orchestra" popup="true">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <reference ref="Orchestra.NewTaskFromSelection"/>
+        </group>
+    </actions>
+</idea-plugin>

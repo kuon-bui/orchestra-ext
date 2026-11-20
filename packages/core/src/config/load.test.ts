@@ -525,6 +525,8 @@ describe('loadConfig', () => {
           roles: ['reviewer'],
           maxConcurrent: 1,
           idleTimeoutSec: 120,
+          // Deep-merged from the built-in agy default (P3.2); unused while the agent is headless.
+          sessionModes: { read_only: 'plan', ask: 'default', allow_listed: 'default' },
         },
       },
       roles: {

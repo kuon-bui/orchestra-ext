@@ -16,6 +16,8 @@ import {
   buildCorrectionPrompt,
   extractResult,
   findJsonInText,
+  hasNoResult,
+  missingResultPrompt,
   resultSchemaFor,
 } from './result-extractor.ts';
 
@@ -256,5 +258,31 @@ describe('buildCorrectionPrompt', () => {
     expect(prompt).toContain('- error 19');
     expect(prompt).not.toContain('- error 20');
     expect(prompt).toContain('... and 10 more');
+  });
+});
+
+describe('hasNoResult', () => {
+  it('is true when there is neither a result file nor a JSON object in the text', () => {
+    expect(hasNoResult(worktree, '')).toBe(true);
+    expect(hasNoResult(worktree, 'I looked at the diff.')).toBe(true);
+  });
+
+  it('is false with a JSON object in the text, even one that fails the schema', () => {
+    expect(hasNoResult(worktree, '```json\n{"verdict":"nope"}\n```')).toBe(false);
+  });
+
+  it('is false with a result file, and leaves the file in place', () => {
+    writeFileSync(resultPath(), JSON.stringify(report));
+    expect(hasNoResult(worktree, '')).toBe(false);
+    expect(existsSync(resultPath())).toBe(true);
+  });
+});
+
+describe('missingResultPrompt', () => {
+  it('asks a read-only run for the JSON in its final message and tells it not to run commands', () => {
+    const prompt = missingResultPrompt('review.v1');
+    expect(prompt).toContain('orchestra/review.v1');
+    expect(prompt).toContain('```json');
+    expect(prompt).toMatch(/do not run any/i);
   });
 });

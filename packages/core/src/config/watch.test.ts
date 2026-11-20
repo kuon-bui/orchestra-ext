@@ -172,6 +172,10 @@ describe('ConfigService', () => {
         notified = true;
       });
 
+      // macOS FSEvents can drop an event in the first moments of a new watcher (this test failed on macOS CI on main
+      // and on PR #5 that way); let the watcher settle before the write.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
       // Now create orchestra.config.json in the created .orchestra directory
       writeFileSync(
         path.join(freshRepo, '.orchestra', 'orchestra.config.json'),

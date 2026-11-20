@@ -11,6 +11,7 @@ interface Step {
   uses?: string;
   run?: string;
   if?: string;
+  'continue-on-error'?: boolean;
   env?: Record<string, string>;
   with?: Record<string, unknown>;
 }
@@ -283,5 +284,98 @@ describe('GitHub workflows', () => {
     expect(job.steps?.some((s) => s.run?.includes('pnpm run package:vsix'))).toBe(true);
     const upload = job.steps?.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
     expect(upload?.with?.path).toContain('dist/vsix');
+  });
+
+  it('ci has an intellij job running gradle test, buildPlugin and verifyPlugin (P3.10)', () => {
+    const job = jobOf(ci.wf, 'intellij');
+    expect(job['runs-on']).toBe('ubuntu-latest');
+    const steps = job.steps ?? [];
+    expect(steps.some((s) => s.run?.includes('pnpm run build:web'))).toBe(true);
+    const java = steps.find((s) => s.uses?.startsWith('actions/setup-java@'));
+    expect(String(java?.with?.['java-version'])).toBe('21');
+    const gradle = steps.find((s) => s.run?.includes('./gradlew'));
+    expect(gradle?.run).toMatch(/\.\/gradlew .*test.*buildPlugin.*verifyPlugin/);
+    expect(JSON.stringify(gradle)).toContain('intellij');
+    // PRs verify against the build IDE only (already downloaded): recommended() fetched 4 IDEs and filled the disk.
+    expect(gradle?.run).not.toContain('verifyRecommended');
+  });
+
+  it('verifyPlugin adds the newest IDEs only with -PverifyRecommended=true (P3.13)', () => {
+    const gradle = readFileSync(path.join(rootDir, 'intellij/build.gradle.kts'), 'utf8');
+    expect(gradle).toMatch(/gradleProperty\("verifyRecommended"\)[\s\S]*recommended\(\)/);
+    expect(gradle).not.toMatch(/^\s*recommended\(\)\s*$/m);
+  });
+
+  it('release builds the plugin zip with the checksum table after build (P3.10)', () => {
+    const job = jobOf(release.wf, 'intellij');
+    expect(job.needs).toEqual(['release-please', 'build']);
+    expect(job.if).toMatch(/needs\.release-please\.outputs\.release_created\s*==\s*'true'/);
+    const steps = job.steps ?? [];
+    const download = steps.find((s) => s.uses?.startsWith('actions/download-artifact@'));
+    expect(download?.with?.pattern).toBe('release-*');
+    const text = steps.map((s) => s.run ?? '').join('\n');
+    expect(text).toContain('scripts/core-checksums.mjs');
+    expect(text).toMatch(/buildPlugin .*-PcoreChecksums=/);
+    const upload = steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
+    expect(upload?.with?.name).toBe('release-intellij');
+    // The upload job attaches the zip and lists it in SHA256SUMS.
+    expect(jobOf(release.wf, 'upload').needs).toContain('intellij');
+    const uploadRun = (jobOf(release.wf, 'upload').steps ?? []).map((s) => s.run ?? '').join('\n');
+    expect(uploadRun).toMatch(/sha256sum .*orchestra-intellij-\*\.zip/);
+  });
+
+  it('intellij jobs pin actions by sha and request no id-token (P3.10)', () => {
+    for (const job of [jobOf(ci.wf, 'intellij'), jobOf(release.wf, 'intellij')]) {
+      for (const s of job.steps ?? []) {
+        if (s.uses) expect(s.uses).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/);
+      }
+      expect(job.permissions?.['id-token']).toBeUndefined();
+      expect(JSON.stringify(job)).not.toMatch(/secrets\./);
+    }
+    expect(jobOf(release.wf, 'intellij').permissions).toEqual({ contents: 'read' });
+    const checkouts = (jobOf(release.wf, 'intellij').steps ?? []).filter((s) => s.uses?.startsWith('actions/checkout@'));
+    for (const c of checkouts) expect(c.with?.['persist-credentials']).toBe(false);
+  });
+
+  it('windows tests run in 3 shards; typecheck and lint once per OS (P3.13)', () => {
+    // A 4-vCPU Windows runner took 13-20 min for `pnpm test` (git and process spawns are slow there).
+    const job = jobOf(ci.wf, 'check');
+    const include = (job.strategy?.matrix?.include ?? []) as unknown as { os: string; shard: string }[];
+    expect(include).toEqual([
+      { os: 'ubuntu-latest', shard: '1/1' },
+      { os: 'macos-latest', shard: '1/1' },
+      { os: 'windows-latest', shard: '1/3' },
+      { os: 'windows-latest', shard: '2/3' },
+      { os: 'windows-latest', shard: '3/3' },
+    ]);
+    const steps = job.steps ?? [];
+    expect(steps.find((s) => s.run?.includes('vitest run'))?.run).toContain('--shard=${{ matrix.shard }}');
+    for (const run of ['pnpm typecheck', 'pnpm lint']) {
+      expect(steps.find((s) => s.run === run)?.if).toMatch(/startsWith\(matrix\.shard, '1\/'\)/);
+    }
+    expect(JSON.stringify(job)).not.toContain('Set-MpPreference');
+  });
+
+  it('ci verifies the plugin against IntelliJ 2026.2 too, and fails on its problems (P3.13)', () => {
+    const steps = jobOf(ci.wf, 'intellij').steps ?? [];
+    const newer = steps.find((s) => /verifyPlugin .*-PverifyIdes=262\./.test(s.run ?? ''));
+    expect(newer).toBeDefined();
+    expect(newer?.['continue-on-error']).toBeUndefined();
+    const report = steps.find((s) => s.uses?.startsWith('actions/upload-artifact@'));
+    expect(report?.if).toBe('always()');
+    expect(String(report?.with?.path)).toContain('intellij/build/reports/pluginVerifier');
+    const gradle = readFileSync(path.join(rootDir, 'intellij/build.gradle.kts'), 'utf8');
+    expect(gradle).toContain('gradleProperty("verifyIdes")');
+  });
+
+  it('intellij jobs free runner disk before the IDE downloads (P3.13)', () => {
+    // The first CI run failed with "No space left on device" while verifyPlugin downloaded the IDE.
+    for (const job of [jobOf(ci.wf, 'intellij'), jobOf(release.wf, 'intellij')]) {
+      const steps = job.steps ?? [];
+      const free = steps.findIndex((s) => /rm -rf .*\/usr\/local\/lib\/android/.test(s.run ?? ''));
+      const java = steps.findIndex((s) => s.uses?.startsWith('actions/setup-java@'));
+      expect(free).toBeGreaterThanOrEqual(0);
+      expect(free).toBeLessThan(java);
+    }
   });
 });

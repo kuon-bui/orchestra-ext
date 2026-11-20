@@ -9,6 +9,7 @@ import type {
 } from '@orchestra/protocol';
 import { ErrorCodes, OrchestraError, PROTOCOL_VERSION } from '@orchestra/protocol';
 import type { ResolveResult } from './core-path.ts';
+import { olderCoreNotice } from './core-version.ts';
 import type { CoreLockData } from './lock.ts';
 import { readCoreLock } from './lock.ts';
 
@@ -50,6 +51,8 @@ export type CoreManagerOptions = {
   lockTimeoutMs?: number;
   readLock?: (repoPath: string) => CoreLockData | undefined;
   reconnectDelaysMs?: number[];
+  /** Called once per core version when the connected core is older than this extension (P3.6). */
+  onOlderCore?: (notice: string) => void;
 };
 
 export class CoreManager {
@@ -87,6 +90,10 @@ export class CoreManager {
   private lastError?: string;
   /** The respawn cap was hit: no reconnect until `retry()`. */
   private crashed = false;
+  private coreVersion?: string;
+  private readonly onOlderCore?: (notice: string) => void;
+  /** Core versions already reported as older, so a reconnect to the same core does not repeat the notice. */
+  private readonly reportedOlder = new Set<string>();
 
   constructor(options: CoreManagerOptions) {
     this.workspaceRoot = options.workspaceRoot;
@@ -99,10 +106,30 @@ export class CoreManager {
     this.lockTimeoutMs = options.lockTimeoutMs;
     this.readLock = options.readLock;
     this.reconnectDelaysMs = options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
+    this.onOlderCore = options.onOlderCore;
   }
 
   isConnected(): boolean {
     return this.connected;
+  }
+
+  /** The version the core reported in its last `hello`; undefined before the first connection. */
+  getCoreVersion(): string | undefined {
+    return this.coreVersion;
+  }
+
+  private noteCoreVersion(version: unknown): void {
+    if (typeof version !== 'string' || version === '') return;
+    this.coreVersion = version;
+    const notice = olderCoreNotice(version, CLIENT_VERSION);
+    if (notice && !this.reportedOlder.has(version)) {
+      this.reportedOlder.add(version);
+      try {
+        this.onOlderCore?.(notice);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   async connect(port: number, token: string): Promise<void> {
@@ -137,7 +164,7 @@ export class CoreManager {
           return;
         }
         try {
-          await this.callInternal('hello', {
+          const hello = await this.callInternal('hello', {
             token,
             clientName: this.clientName,
             clientVersion: CLIENT_VERSION,
@@ -145,6 +172,7 @@ export class CoreManager {
             protocolVersion: PROTOCOL_VERSION,
             workspaceRoot: this.workspaceRoot,
           });
+          this.noteCoreVersion(hello?.coreVersion);
           // The core pushes events only to connections that subscribed. Without this the board and the status
           // bar never see a state change or a permission request.
           await this.callInternal('events.subscribe', {});

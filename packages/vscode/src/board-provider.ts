@@ -22,6 +22,10 @@ export class BoardViewProvider {
   private view?: vscode.WebviewView;
   /** A reveal asked for before the board had loaded; it is delivered once the board talks to us. */
   private pendingReveal?: RevealPayload;
+  /** Host notifications (e.g. `host.prefillTask`) waiting for the board to load, in order. */
+  private pendingHost: { jsonrpc: '2.0'; method: string; params: unknown }[] = [];
+  /** The current view's board script has sent a message, so it can take notifications. */
+  private boardReady = false;
 
   constructor(options: BoardViewProviderOptions) {
     this.extensionUri = options.extensionUri;
@@ -32,6 +36,7 @@ export class BoardViewProvider {
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
+    this.boardReady = false;
 
     webviewView.webview.options = {
       enableScripts: true,
@@ -44,7 +49,9 @@ export class BoardViewProvider {
     webviewView.webview.onDidReceiveMessage(async (message: unknown) => {
       if (typeof message !== 'object' || message === null) return;
       // The first message proves the board's script is running and can take events.
+      if (this.view === webviewView) this.boardReady = true;
       this.flushPendingReveal();
+      this.flushPendingHost();
       const msg = message as {
         jsonrpc?: string;
         id?: string | number;
@@ -94,7 +101,10 @@ export class BoardViewProvider {
       unsubEvent();
       unsubReveal();
       unsubConnection();
-      if (this.view === webviewView) this.view = undefined;
+      if (this.view === webviewView) {
+        this.view = undefined;
+        this.boardReady = false;
+      }
     });
   }
 
@@ -116,6 +126,28 @@ export class BoardViewProvider {
     }
     view.show?.(options.preserveFocus ?? true);
     this.postReveal(view, payload);
+  }
+
+  /**
+   * Sends a host notification (a method the board handles, like `host.prefillTask`) and brings the board forward.
+   * Until the board has loaded the notification waits, then goes out in order with the others.
+   */
+  async notifyBoard(method: string, params: unknown): Promise<void> {
+    this.pendingHost.push({ jsonrpc: '2.0', method, params });
+    const view = this.view;
+    if (!view) {
+      await this.vscodeApi.commands.executeCommand('workbench.view.extension.orchestra');
+      return;
+    }
+    view.show?.(false);
+    if (this.boardReady) this.flushPendingHost();
+  }
+
+  private flushPendingHost(): void {
+    if (!this.view || !this.boardReady) return;
+    const pending = this.pendingHost;
+    this.pendingHost = [];
+    for (const message of pending) this.postToWebview(message);
   }
 
   private flushPendingReveal(): void {

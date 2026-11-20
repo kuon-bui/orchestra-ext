@@ -8,6 +8,7 @@ export function TaskCreateScreen({
   onSubmit,
   onCancel,
   agents = [],
+  initialDescription,
   t,
 }: {
   onSubmit: (data: {
@@ -19,10 +20,12 @@ export function TaskCreateScreen({
   }) => Promise<void>;
   onCancel: () => void;
   agents?: AgentInfo[];
+  /** Description filled in by the host (`host.prefillTask`); the title stays empty. */
+  initialDescription?: string;
   t: TranslationDict;
 }): React.ReactElement {
   const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
+  const [description, setDescription] = useState(initialDescription ?? '');
   const [mode, setMode] = useState<TaskMode>('step');
   const [scopeText, setScopeText] = useState('');
   const [planner, setPlanner] = useState('');

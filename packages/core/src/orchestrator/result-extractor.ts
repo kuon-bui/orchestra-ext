@@ -203,6 +203,34 @@ export function extractResult<S extends ResultSchemaId>(
     : { ok: false, errors: result.errors, raw, source };
 }
 
+/**
+ * True when a run left no result at all: no `ORCHESTRA_RESULT.json` and no JSON object in `finalText`. Unlike
+ * `extractResult` it has no side effect (the result file stays), so a caller can ask before extracting.
+ */
+export function hasNoResult(worktree: string, finalText: string): boolean {
+  // lstat, as readResultFile does: a link or a directory in its place also counts as the agent's result.
+  let fileThere = true;
+  try {
+    lstatSync(path.join(worktree, RESULT_FILE));
+  } catch {
+    fileThere = false;
+  }
+  return !fileThere && findJsonInText(finalText) === undefined;
+}
+
+/**
+ * The follow-up sent in the same session to a read-only run (plan, review) whose turn ended without any result.
+ * Seen with agy as a reviewer: a command refused by the read-only policy ends its turn with no text, so it is told
+ * not to run commands and to give the result from what it has already read.
+ */
+export function missingResultPrompt(schema: 'plan.v1' | 'review.v1'): string {
+  return [
+    'Your turn ended without the result.',
+    'This run is read-only and commands are refused, so do not run any: use what you have already read, and say in the result what you could not run.',
+    `End your final message now with a single JSON object in a \`\`\`json block conforming to orchestra/${schema} (the schema is inlined in ORCHESTRA_TASK.md).`,
+  ].join('\n');
+}
+
 const MAX_LISTED_ERRORS = 20;
 
 /** The prompt for the single retry after a result failed validation (spec section 8). */
