@@ -617,6 +617,7 @@ describe('pickReviewer', () => {
   const registryWith = async (agents: AgentConfig[], unhealthy: string[] = []) => {
     const registry = new AgentRegistry(agents, {
       probe: async (c) => ({ ready: !unhealthy.includes(c.id), installed: true, authenticated: 'unknown' }),
+      wanted: () => true,
     });
     await registry.ensureHealth();
     return registry;

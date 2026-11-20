@@ -114,6 +114,12 @@ export function builtinAgents(
   ];
 }
 
+/**
+ * Agents whose health probe is costly (agy: a probe opens a real session, which leaves a conversation behind).
+ * A probe without explicit ids skips them unless `wanted` says something uses them.
+ */
+export const ON_DEMAND_PROBE: ReadonlySet<string> = new Set(['agy']);
+
 export type AgentRegistryOptions = {
   healthTimeoutMs?: number;
   /** Makes `agent.health_changed` durable (appended in a transaction, emitted after commit). */
@@ -123,6 +129,8 @@ export type AgentRegistryOptions = {
   logger?: Pick<Logger, 'warn'> & Partial<Pick<Logger, 'info'>>;
   /** Replaces the real adapter probe (tests must never spawn real agents for health). */
   probe?: (config: AgentConfig) => Promise<HealthStatus>;
+  /** Whether an `ON_DEMAND_PROBE` agent is in use or configured; without it such agents are not probed by default. */
+  wanted?: (id: string) => boolean;
 };
 
 type HealthEntry = {
@@ -170,6 +178,7 @@ export class AgentRegistry {
   private readonly clock: Pick<Clock, 'now'>;
   private readonly logger?: Pick<Logger, 'warn'> & Partial<Pick<Logger, 'info'>>;
   private readonly probeOverride?: AgentRegistryOptions['probe'];
+  private readonly wanted?: AgentRegistryOptions['wanted'];
   private readonly entries = new Map<string, HealthEntry>();
   private readonly probing = new Map<string, Promise<HealthStatus>>();
   /** Bumped when an agent's config changes so a probe of the old config cannot fill the cache. */
@@ -183,6 +192,7 @@ export class AgentRegistry {
     this.clock = options.clock ?? systemClock;
     this.logger = options.logger;
     this.probeOverride = options.probe;
+    this.wanted = options.wanted;
     assertUniqueIds(configs);
     for (const config of configs) this.install(config);
   }
@@ -263,18 +273,26 @@ export class AgentRegistry {
     return this.healthState(id) === 'healthy';
   }
 
-  /** Probes the given agents (default: all) that have no current cached health; others are not touched. */
-  async ensureHealth(ids: string[] = this.ids()): Promise<void> {
+  /** The agents a probe without explicit ids covers: all, except on-demand agents nothing wants. */
+  private defaultProbeIds(): string[] {
+    return this.ids().filter((id) => !ON_DEMAND_PROBE.has(id) || this.wanted?.(id) === true);
+  }
+
+  /**
+   * Probes the given agents (default: all but unwanted on-demand ones) that have no current cached health; others
+   * are not touched.
+   */
+  async ensureHealth(ids: string[] = this.defaultProbeIds()): Promise<void> {
     const missing = ids.filter((id) => this.configs.has(id) && !this.cachedHealth(id));
     await Promise.all(missing.map((id) => this.probe(id)));
   }
 
   /**
-   * Probes the given agents (default: all) again and publishes `agent.health_changed` for any change. `check` is an
+   * Probes the given agents (default: all but unwanted on-demand ones) again and publishes `agent.health_changed` for any change. `check` is an
    * explicit check by the user (agents.check): it may start a missing install (the Claude Code download) in the
    * background, which a plain probe never does.
    */
-  async refreshHealth(ids: string[] = this.ids(), mode: Exclude<PrepareMode, 'launch'> = 'probe'): Promise<void> {
+  async refreshHealth(ids: string[] = this.defaultProbeIds(), mode: Exclude<PrepareMode, 'launch'> = 'probe'): Promise<void> {
     await Promise.all(ids.filter((id) => this.configs.has(id)).map((id) => this.probe(id, mode)));
   }
 

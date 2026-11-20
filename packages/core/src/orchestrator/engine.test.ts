@@ -214,6 +214,8 @@ function start(opts: {
     reviewEngine: opts.reviewEngine ?? autoApprove,
     integrator: opts.integrator ?? fakeMerge,
     registryOptions: {
+      // Tests use `agy` as the id of a mock agent: probe every agent by default.
+      wanted: () => true,
       probe: opts.probe ?? (async (c) => {
         const ready = health.get(c.id) ?? true;
         return { ready, installed: true, authenticated: 'unknown', detail: ready ? 'ok' : 'down' };

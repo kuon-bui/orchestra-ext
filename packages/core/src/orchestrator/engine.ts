@@ -120,7 +120,7 @@ export type EngineOptions = {
   /** Defaults to the real Integrator; tests may stand in for it. */
   integrator?: (modules: EngineModules) => Integrator;
   /** Health probing of the agents; tests replace the probe so that no real agent is spawned for it. */
-  registryOptions?: Pick<AgentRegistryOptions, 'probe' | 'healthTimeoutMs'>;
+  registryOptions?: Pick<AgentRegistryOptions, 'probe' | 'healthTimeoutMs' | 'wanted'>;
   /** Spec section 13 waits before retrying a rate-limited agent (default 30, 60, 120 s). */
   rateLimitDelaysMs?: readonly number[];
   /** Waits `ms`; must resolve early once `signal` aborts (the task stopped running). */

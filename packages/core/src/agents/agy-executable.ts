@@ -6,10 +6,11 @@ import { which } from '../util/which.ts';
 export const AGY_HINT = 'Install Antigravity CLI and sign in: run `agy acp --login` (or open `agy` once)';
 
 /**
- * agy's `plan` mode only steers it to plan first; the PermissionBroker still rejects writes of read-only
- * runs (decisions.md, P3.1). `auto` would approve commands without asking and is never used.
+ * Read-only runs use `default` too: agy's `plan` mode injects `/plan` into the prompt, which confused it (G3
+ * run 3), and the PermissionBroker already rejects writes of read-only runs (decisions.md, P3.1, P4.7).
+ * `auto` would approve commands without asking and is never used.
  */
-export const AGY_SESSION_MODES = { read_only: 'plan', ask: 'default', allow_listed: 'default' } as const;
+export const AGY_SESSION_MODES = { read_only: 'default', ask: 'default', allow_listed: 'default' } as const;
 
 const SERVICE_MESSAGE_PATTERNS: readonly RegExp[] = [
   /service has been disabled/i,

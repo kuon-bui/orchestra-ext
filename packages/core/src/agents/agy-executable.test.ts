@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   AGY_HINT,
+  AGY_SESSION_MODES,
   SERVICE_MESSAGE_DETECTORS,
   detectAgyServiceMessage,
   resolveAgyCommand,
@@ -107,5 +108,11 @@ describe('detectAgyServiceMessage', () => {
   it('is registered for agy only', () => {
     expect(SERVICE_MESSAGE_DETECTORS.agy).toBe(detectAgyServiceMessage);
     expect(Object.keys(SERVICE_MESSAGE_DETECTORS)).toEqual(['agy']);
+  });
+});
+
+describe('AGY_SESSION_MODES', () => {
+  it('read_only maps to default (plan mode injects /plan into the prompt)', () => {
+    expect(AGY_SESSION_MODES).toEqual({ read_only: 'default', ask: 'default', allow_listed: 'default' });
   });
 });
