@@ -169,7 +169,7 @@ describe('createTask', () => {
       createdAt: clock.now(),
     });
     expect(repo.git(['rev-parse', task.integrationBranch])).toBe(head);
-    expect(service.getTask(task.id).task).toEqual(task);
+    expect(service.getTask(task.id).task).toEqual({ ...task, progress: { step: 'plan', subtasks: [] } });
 
     const [created, ...rest] = stored(task.id);
     expect(rest).toEqual([]);

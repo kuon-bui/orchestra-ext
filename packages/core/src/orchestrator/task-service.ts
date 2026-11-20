@@ -37,6 +37,7 @@ import {
   canTransitionTask,
   interruptedReason,
 } from './state-machine.ts';
+import { computeProgress } from './task-progress.ts';
 
 export type TaskServiceOptions = {
   store: Store;
@@ -439,15 +440,27 @@ export class TaskService {
     return rows.map((r) => (JSON.parse(r.payload_json) ?? {}) as Record<string, unknown>);
   }
 
-  /** The RPC record of a row; a failed task carries `failedFrom`/`failedReason` whenever they are known. */
-  private record(row: TaskRow): TaskRecord {
+  /**
+   * The RPC record of a row; a failed task carries `failedFrom`/`failedReason` whenever they are known.
+   * Only reads (`getTask`, `listTasks`) ask for `withProgress`: the summary is computed, never stored,
+   * and the records returned by mutations stay as light as before.
+   */
+  private record(row: TaskRow, withProgress?: { subtasks: SubtaskRecord[] }): TaskRecord {
     const record = toTaskRecord(row);
-    if (row.state !== 'failed') return record;
-    const failure = this.failureOf(row);
-    delete record.failedFrom;
-    delete record.failedReason;
-    if (failure.from !== undefined) record.failedFrom = failure.from;
-    if (failure.reason !== undefined) record.failedReason = failure.reason;
+    if (row.state === 'failed') {
+      const failure = this.failureOf(row);
+      delete record.failedFrom;
+      delete record.failedReason;
+      if (failure.from !== undefined) record.failedFrom = failure.from;
+      if (failure.reason !== undefined) record.failedReason = failure.reason;
+    }
+    if (withProgress) {
+      // `pausedFrom` is a row-only field, so progress is computed from the row (with the resolved failedFrom).
+      const resolved: TaskRow = { ...row };
+      delete resolved.failedFrom;
+      if (record.failedFrom !== undefined) resolved.failedFrom = record.failedFrom;
+      record.progress = computeProgress(this.store, resolved, withProgress.subtasks);
+    }
     return record;
   }
 
@@ -761,10 +774,11 @@ export class TaskService {
   getTask(taskId: string): TaskDetail {
     const task = this.store.tasks.get(taskId);
     if (!task) throw notFound('task', taskId);
+    const subtasks = this.store.subtasks.listByTask(taskId);
     return {
-      task: this.record(task),
+      task: this.record(task, { subtasks }),
       plans: this.store.plans.listByTask(taskId),
-      subtasks: this.store.subtasks.listByTask(taskId),
+      subtasks,
       runs: this.store.runs.listByTask(taskId).map(toRunRecord),
       reviews: this.store.reviews.listByTask(taskId),
     };
@@ -776,7 +790,7 @@ export class TaskService {
     const rows = this.store.tasks.list({ state: input.state, limit: limit + 1, before: input.cursor });
     const page = rows.slice(0, limit);
     return {
-      items: page.map((row) => this.record(row)),
+      items: page.map((row) => this.record(row, { subtasks: this.store.subtasks.listByTask(row.id) })),
       nextCursor: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
     };
   }

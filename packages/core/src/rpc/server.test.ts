@@ -1275,4 +1275,111 @@ describe('RpcServer', () => {
       },
     ]);
   });
+  async function eventsServer(): Promise<WebSocket> {
+    const bus = createEventBus();
+    const taskService = new TaskService({
+      store: fx.store,
+      bus,
+      clock: systemClock,
+      workspace: new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) }),
+    });
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      logger: createTestLogger(),
+    });
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'test-cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+    return ws;
+  }
+
+  it("task.events pages through a task's events", async () => {
+    const ws = await eventsServer();
+    const publisher = createEventPublisher(fx.store, createEventBus());
+    publisher.transact((append) => {
+      for (let i = 0; i < 1200; i++) {
+        append({ taskId: fx.taskId, type: 'run.output', ts: i, payload: { kind: 'usage', inputTokens: i } });
+      }
+    });
+    // Another task's events must not show up.
+    publisher.transact((append) => {
+      append({ taskId: 'other-task', type: 'task.created', ts: 1, payload: {} });
+    });
+
+    type Page = { events: CoreEvent[]; nextSeq: number | null };
+    const seen: number[] = [];
+    let afterSeq: number | undefined;
+    const sizes: number[] = [];
+    for (let id = 10; ; id++) {
+      const page: Page = await callRpc<Page>(ws, id, 'task.events', { taskId: fx.taskId, afterSeq, limit: 500 });
+      sizes.push(page.events.length);
+      seen.push(...page.events.map((e) => e.seq));
+      expect(page.events.every((e) => e.taskId === fx.taskId)).toBe(true);
+      if (page.nextSeq === null) break;
+      expect(page.nextSeq).toBe(page.events.at(-1)!.seq);
+      afterSeq = page.nextSeq;
+    }
+    expect(sizes).toEqual([500, 500, 200]);
+    expect(seen).toHaveLength(1200);
+    expect([...seen].sort((a, b) => a - b)).toEqual(seen);
+  });
+
+  it('task.events clamps limit to 2000 and defaults it to 500', async () => {
+    const ws = await eventsServer();
+    createEventPublisher(fx.store, createEventBus()).transact((append) => {
+      for (let i = 0; i < 2100; i++) append({ taskId: fx.taskId, type: 'run.output', ts: i, payload: null });
+    });
+    const dflt = await callRpc<{ events: CoreEvent[]; nextSeq: number | null }>(ws, 2, 'task.events', {
+      taskId: fx.taskId,
+    });
+    expect(dflt.events).toHaveLength(500);
+    const big = await callRpc<{ events: CoreEvent[]; nextSeq: number | null }>(ws, 3, 'task.events', {
+      taskId: fx.taskId,
+      limit: 100000,
+    });
+    expect(big.events).toHaveLength(2000);
+    expect(big.nextSeq).not.toBeNull();
+  });
+
+  it('task.events answers NotFound for an unknown task', async () => {
+    const ws = await eventsServer();
+    await expect(callRpc(ws, 2, 'task.events', { taskId: 'nope' })).rejects.toMatchObject({
+      code: ErrorCodes.NotFound,
+    });
+  });
+
+  it('task.list carries a progress summary and stays fast for 50 tasks', async () => {
+    const ws = await eventsServer();
+    for (let i = 0; i < 49; i++) {
+      fx.store.tasks.insert({
+        id: `01TASK${String(i).padStart(20, '0')}`,
+        title: `t${i}`,
+        description: 'd',
+        state: 'running',
+        mode: 'auto',
+        baseCommit: 'abc',
+        integrationBranch: `orchestra/${i}`,
+        createdAt: 1,
+        updatedAt: 1,
+      });
+    }
+    const started = performance.now();
+    const res = await callRpc<{ items: { state: string; progress?: { step: string } }[] }>(ws, 2, 'task.list', {
+      limit: 50,
+    });
+    const elapsed = performance.now() - started;
+    expect(res.items).toHaveLength(50);
+    expect(res.items.every((t) => t.progress?.step === 'implement')).toBe(true);
+    expect(elapsed).toBeLessThan(50);
+  });
 });

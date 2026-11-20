@@ -103,6 +103,9 @@ function clientRefOf(conn: ClientConnection): ClientRef {
   };
 }
 
+const TASK_EVENTS_DEFAULT_LIMIT = 500;
+const TASK_EVENTS_MAX_LIMIT = 2000;
+
 export async function createRpcServer(options: RpcServerOptions): Promise<RpcServer> {
   const {
     repoPath,
@@ -482,6 +485,18 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
         const taskId = String(params['taskId']);
         if (!taskService) throw new OrchestraError(ErrorCodes.NotFound, `Task ${taskId} not found`);
         return taskService.getTask(taskId);
+      }
+
+      case 'task.events': {
+        const taskId = String(params['taskId']);
+        if (!store.tasks.get(taskId)) throw new OrchestraError(ErrorCodes.NotFound, `Task ${taskId} not found`);
+        const afterSeq = typeof params['afterSeq'] === 'number' ? Math.max(0, params['afterSeq']) : 0;
+        const asked = typeof params['limit'] === 'number' ? Math.trunc(params['limit']) : TASK_EVENTS_DEFAULT_LIMIT;
+        const limit = Math.min(Math.max(asked, 1), TASK_EVENTS_MAX_LIMIT);
+        // One extra row tells whether more remain.
+        const rows = store.events.since(afterSeq, taskId, limit + 1);
+        const events = rows.slice(0, limit);
+        return { events, nextSeq: rows.length > limit ? (events.at(-1)?.seq ?? null) : null };
       }
 
       case 'task.pause': {
