@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0](https://github.com/kuon-bui/orchestra-ext/compare/orchestra-v0.2.0...orchestra-v0.3.0) (2026-11-20)
+
+
+### Features
+
+* Ci/separate publish workflow ([b4fa4c2](https://github.com/kuon-bui/orchestra-ext/commit/b4fa4c2f7413a9c51394211e36de64a63a65c918))
+* IntelliJ plugin, agy agent and G3 acceptance (P3) ([#5](https://github.com/kuon-bui/orchestra-ext/issues/5)) ([4315334](https://github.com/kuon-bui/orchestra-ext/commit/4315334f37ee1384285b5efa05305b9f50213ef3))
+
 ## [0.2.0](https://github.com/kuon-bui/orchestra-ext/compare/orchestra-v0.1.0...orchestra-v0.2.0) (2026-11-18)
 
 
