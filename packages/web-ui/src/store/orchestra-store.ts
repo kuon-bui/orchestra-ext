@@ -27,6 +27,7 @@ import type {
   ContinueResult,
   OrchestraState,
   PauseInfo,
+  PendingPermission,
   ScreenType,
   TaskDetailView,
 } from './types.ts';
@@ -80,6 +81,21 @@ function permissionTarget(payload: Record<string, unknown>): { command?: string;
   return {
     command: text(detail['command']) ?? text(raw['command']) ?? text(payload['command']),
     path: text(detail['path']) ?? text(asRecord(locations[0])['path']) ?? text(payload['path']),
+  };
+}
+
+/** How long the core waits for an answer by default (permission broker `askTimeoutSec`, 120 s). */
+const PERMISSION_PROMPT_MS = 120_000;
+
+/** The prompt of a `permission.requested` payload; it expires `PERMISSION_PROMPT_MS` after `askedAt`. */
+function pendingPermissionOf(payload: Record<string, unknown>, askedAt: number): PendingPermission {
+  const options = Array.isArray(payload['options']) ? (payload['options'] as PendingPermission['options']) : [];
+  return {
+    requestId: String(payload['requestId'] ?? payload['id'] ?? ''),
+    tool: String(payload['tool'] ?? ''),
+    ...permissionTarget(payload),
+    options,
+    expiresAt: askedAt + PERMISSION_PROMPT_MS,
   };
 }
 
@@ -365,8 +381,13 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
           plannerAgent: input.plannerAgent,
         });
         await get().fetchTasks();
-        await get().selectTask(res.taskId);
-        set({ currentScreen: input.mode === 'step' ? 'plan' : 'task', loading: false });
+        if (input.mode === 'step') {
+          await get().selectTask(res.taskId);
+          set({ currentScreen: 'plan' });
+        } else {
+          await showTask(res.taskId);
+        }
+        set({ loading: false });
         return res.taskId;
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err), loading: false });
@@ -391,8 +412,8 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       set({ loading: true, error: null });
       try {
         await client.call('plan.approve', { taskId, version });
-        await get().selectTask(taskId);
-        set({ currentScreen: 'task', loading: false });
+        await showTask(taskId);
+        set({ loading: false });
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err), loading: false });
         throw err;
@@ -466,6 +487,18 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
         set({ error: err instanceof Error ? err.message : String(err) });
         throw err;
       }
+    },
+
+    showPermission: (requestId: string) => {
+      const asked = get().detail?.events.find(
+        (e) =>
+          e.type === 'permission.requested' &&
+          (e.payload as { requestId?: unknown } | null)?.requestId === requestId,
+      );
+      // Counted from now, as a live prompt is: the core still waits (an expired request is resolved in the log), and a
+      // countdown already at zero would deny it at once.
+      if (!asked) return;
+      set({ pendingPermissionRequest: pendingPermissionOf(asked.payload as Record<string, unknown>, Date.now()) });
     },
 
     respondPermission: async (requestId: string, optionId: string) => {
@@ -609,27 +642,8 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
         }
 
         case 'permission.requested': {
-          const payload = event.payload as {
-            requestId?: string;
-            id?: string;
-            tool: string;
-            detail?: { command?: string; path?: string; cwd?: string };
-            command?: string;
-            path?: string;
-            options: Array<{ optionId: string; name: string; kind: string; duration: string }>;
-          };
-          const requestId = String(payload.requestId ?? payload.id ?? '');
-          const { command, path } = permissionTarget(event.payload as Record<string, unknown>);
-          set({
-            pendingPermissionRequest: {
-              requestId,
-              tool: payload.tool,
-              command,
-              path,
-              options: payload.options ?? [],
-              expiresAt: Date.now() + 120_000,
-            },
-          });
+          const payload = (event.payload ?? {}) as Record<string, unknown>;
+          set({ pendingPermissionRequest: pendingPermissionOf(payload, Date.now()) });
           break;
         }
 
@@ -709,8 +723,13 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
             timeline: 'task',
             diff: 'result',
           };
-          await get().selectTask(payload.taskId);
-          set({ currentScreen: screenMap[payload.view] ?? 'board' });
+          const screen = screenMap[payload.view] ?? 'board';
+          if (screen === 'task') {
+            await showTask(payload.taskId);
+          } else {
+            await get().selectTask(payload.taskId);
+            set({ currentScreen: screen });
+          }
           break;
         }
 
@@ -719,6 +738,17 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       }
     },
   }));
+
+  /**
+   * Opens the task screen with the log of the task: every way onto that screen goes through `openTask`. A failure is
+   * already in `error`, and the screen then shows what `task.get` gave.
+   */
+  async function showTask(taskId: string): Promise<void> {
+    await store
+      .getState()
+      .openTask(taskId)
+      .catch(() => {});
+  }
 
   function takeReplayBuffer(): CoreEvent[] {
     const held = replayBuffer ?? [];

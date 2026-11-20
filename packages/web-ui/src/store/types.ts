@@ -137,6 +137,11 @@ export type OrchestraState = {
   skipSubtask: (subtaskId: string, reason?: string) => Promise<void>;
   reassignSubtask: (subtaskId: string, agentId: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
+  /**
+   * Puts up the prompt of a permission request in the open task's log: one asked before this board saw it live (the
+   * task screen was opened later) has no prompt otherwise. Does nothing for a request the log does not have.
+   */
+  showPermission: (requestId: string) => void;
   respondPermission: (requestId: string, optionId: string) => Promise<void>;
   fetchAgents: () => Promise<void>;
   checkAgents: () => Promise<void>;

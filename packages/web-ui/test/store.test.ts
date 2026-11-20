@@ -1164,6 +1164,60 @@ describe('task screen, live progress and continue (P4.9)', () => {
     expect(store.getState().detail).toBeNull();
   });
 
+  it('every way onto the task screen loads the log of the active task (P4.11)', async () => {
+    const page = { events: [ev(1, 'run.started', { kind: 'plan', agentId: 'claude' }, { runId: 'r-p' })], nextSeq: null };
+    const created = setup({ 'task.create': () => ({ taskId: 't-1' }), 'task.events': () => page });
+    await created.store.getState().createTask({ title: 'T', description: 'd', mode: 'auto' });
+    expect(created.store.getState().currentScreen).toBe('task');
+    expect(created.store.getState().detail).toMatchObject({ taskId: 't-1', loading: false, events: page.events });
+
+    // A step-mode task opens the plan screen: no log is loaded for it.
+    const stepped = setup({ 'task.create': () => ({ taskId: 't-1' }), 'task.events': () => page });
+    await stepped.store.getState().createTask({ title: 'T', description: 'd', mode: 'step' });
+    expect(stepped.store.getState().currentScreen).toBe('plan');
+    expect(stepped.store.getState().detail).toBeNull();
+
+    const approved = setup({ 'plan.approve': () => ({}), 'task.events': () => page });
+    await approved.store.getState().approvePlan('t-1', 1);
+    expect(approved.store.getState().currentScreen).toBe('task');
+    expect(approved.store.getState().detail).toMatchObject({ taskId: 't-1', events: page.events });
+
+    const revealed = setup({ 'task.events': () => page });
+    await revealed.store.getState().handleEvent({
+      seq: 0,
+      taskId: 't-1',
+      type: 'ui.reveal_requested',
+      ts: 1,
+      payload: { taskId: 't-1', view: 'timeline' },
+    });
+    expect(revealed.store.getState().currentScreen).toBe('task');
+    expect(revealed.store.getState().detail).toMatchObject({ taskId: 't-1', events: page.events });
+  });
+
+  it('showPermission brings back the prompt of a request found in the log (P4.11)', async () => {
+    const options = [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }];
+    const requested = ev(
+      1,
+      'permission.requested',
+      { requestId: 'q-1', tool: 'terminal', detail: { command: 'npm install' }, options },
+      { runId: 'r-1' },
+    );
+    const { store } = setup({ 'task.events': () => ({ events: [requested], nextSeq: null }) });
+    await store.getState().openTask('t-1');
+    // The board missed the live event (the screen was opened later), so no prompt is up.
+    expect(store.getState().pendingPermissionRequest).toBeNull();
+    store.getState().showPermission('q-1');
+    expect(store.getState().pendingPermissionRequest).toMatchObject({
+      requestId: 'q-1',
+      tool: 'terminal',
+      command: 'npm install',
+      options,
+    });
+    store.setState({ pendingPermissionRequest: null });
+    store.getState().showPermission('q-unknown');
+    expect(store.getState().pendingPermissionRequest).toBeNull();
+  });
+
   it("run.output updates the card's last activity", async () => {
     const { bridge, store } = setup({ 'task.list': () => ({ items: [task], nextCursor: null }) });
     await store.getState().fetchTasks();

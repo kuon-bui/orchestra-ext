@@ -9,7 +9,7 @@ import type { TranslationDict } from './store/i18n.ts';
 import { TaskBoardScreen } from './screens/TaskBoardScreen.tsx';
 import { TaskCreateScreen } from './screens/TaskCreateScreen.tsx';
 import { PlanApprovalScreen } from './screens/PlanApprovalScreen.tsx';
-import { ActivityFeedScreen } from './screens/ActivityFeedScreen.tsx';
+import { detailTask, TaskDetailScreen } from './screens/TaskDetailScreen.tsx';
 import { PermissionScreen } from './screens/PermissionScreen.tsx';
 import { ResultReviewScreen } from './screens/ResultReviewScreen.tsx';
 import { AgentsScreen } from './screens/AgentsScreen.tsx';
@@ -94,7 +94,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
   const skipSubtask = (id: string, reason?: string) => noticeOnFailure(store, store.getState().skipSubtask(id, reason));
   const reassignSubtask = (id: string, agent: string) =>
     noticeOnFailure(store, store.getState().reassignSubtask(id, agent));
-  // Task 12 puts the Continue dialog in front of this; until then Continue runs straight away.
+  // Task 12 puts the Continue dialog in front of this; until then Continue runs straight away (board and task screen).
   const continueTask = (id: string) => void continueFromBoard(store, id);
   const cancelRun = (id: string) => noticeOnFailure(store, store.getState().cancelRun(id));
 
@@ -102,7 +102,6 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
     { id: 'board', label: t.board },
     { id: 'create', label: t.createTask },
     { id: 'plan', label: t.plan },
-    { id: 'task', label: t.activity },
     { id: 'result', label: t.result },
     { id: 'agents', label: t.agents },
   ];
@@ -247,9 +246,23 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
         )}
 
         {state.currentScreen === 'task' && (
-          <ActivityFeedScreen
-            runs={state.activeTask?.runs ?? []}
+          <TaskDetailScreen
+            detail={state.activeTask}
+            view={state.detail}
+            task={detailTask(state.tasks, state.detail?.taskId, state.activeTask?.task)}
+            pause={state.detail ? state.pauses[state.detail.taskId] : undefined}
+            onBack={() => store.getState().navigate('board')}
+            onPause={pauseTask}
+            onResume={resumeTask}
+            onContinue={continueTask}
+            onCancel={(id) => noticeOnFailure(store, store.getState().controlTask(id, 'cancel'))}
             onCancelRun={cancelRun}
+            onRetrySubtask={retrySubtask}
+            onSkipSubtask={skipSubtask}
+            onReassignSubtask={reassignSubtask}
+            onOpenPermission={(requestId) => store.getState().showPermission(requestId)}
+            onOpenPlan={() => store.getState().navigate('plan')}
+            onOpenResult={() => store.getState().navigate('result')}
             t={t}
           />
         )}

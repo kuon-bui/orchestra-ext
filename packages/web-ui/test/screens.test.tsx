@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { TaskDetail, TaskRecord } from '@orchestra/protocol';
-import { ActivityFeedScreen } from '../src/screens/ActivityFeedScreen.tsx';
+import { detailTask, TaskDetailScreen } from '../src/screens/TaskDetailScreen.tsx';
 import { AgentsScreen } from '../src/screens/AgentsScreen.tsx';
 import { checkFileScopeOverlap, PlanApprovalScreen } from '../src/screens/PlanApprovalScreen.tsx';
 import { PermissionScreen } from '../src/screens/PermissionScreen.tsx';
@@ -328,18 +328,6 @@ describe('Web UI 7 Canonical Screens', () => {
     expect(html).toContain('Approve &amp; Start Execution');
   });
 
-  it('4. ActivityFeedScreen renders active runs with agent and kind', () => {
-    const html = renderToString(
-      <ActivityFeedScreen
-        runs={sampleDetail.runs}
-        t={t}
-      />,
-    );
-    expect(html).toContain('mock-claude');
-    expect(html).toContain('implement');
-    expect(html).toContain('$0.12');
-  });
-
   it('5. PermissionScreen renders tool, command, and choices', () => {
     const html = renderToString(
       <PermissionScreen
@@ -483,34 +471,6 @@ describe('Web UI 7 Canonical Screens', () => {
       }
     });
 
-    it('ActivityFeedScreen renders runCancel for running runs and omits for ended runs', () => {
-      const runningRun = {
-        id: 'r-running',
-        taskId: 't-123',
-        kind: 'implement' as const,
-        agentId: 'claude',
-        state: 'running' as const,
-      };
-      const succeededRun = {
-        id: 'r-succeeded',
-        taskId: 't-123',
-        kind: 'implement' as const,
-        agentId: 'claude',
-        state: 'succeeded' as const,
-      };
-
-      const html = renderToString(
-        <ActivityFeedScreen
-          runs={[runningRun, succeededRun]}
-          onCancelRun={() => {}}
-          t={t}
-        />,
-      );
-
-      expect(html).toContain(`data-testid="${TESTIDS.runCancel('r-running')}"`);
-      expect(html).not.toContain(`data-testid="${TESTIDS.runCancel('r-succeeded')}"`);
-    });
-
     it('TaskCreateScreen renders all testids for task creation', () => {
       const html = renderToString(
         <TaskCreateScreen
@@ -605,6 +565,252 @@ describe('Web UI 7 Canonical Screens', () => {
         />,
       );
       expect(html).toContain(`data-testid="${TESTIDS.agentsCheck}"`);
+    });
+  });
+
+  describe('task detail screen (P4.11)', () => {
+    const MIN = 60_000;
+    const liveTask: TaskRecord = {
+      ...sampleTask,
+      mode: 'auto',
+      budget: { maxUsd: 5 },
+      progress: { step: 'implement', subtasks: [] },
+    };
+    const run = (id: string, over: Partial<TaskDetail['runs'][number]>): TaskDetail['runs'][number] => ({
+      id,
+      taskId: 't-123',
+      kind: 'implement',
+      agentId: 'claude',
+      state: 'succeeded',
+      ...over,
+    });
+    const detail: TaskDetail = {
+      ...sampleDetail,
+      task: liveTask,
+      plans: [{ ...sampleDetail.plans[0]!, status: 'approved', approvedByKind: 'ide', approvedByName: 'VS Code', body: { ...sampleDetail.plans[0]!.body, verify: ['npm test'] } }],
+      subtasks: [{ ...sampleDetail.subtasks[0]!, state: 'in_review', reviewRound: 1 }],
+      runs: [
+        run('r-plan', { kind: 'plan', startedAt: 1_000, costUsd: 0.1 }),
+        run('r-impl', { subtaskId: 's-1', startedAt: 2_000, costUsd: 0.12 }),
+        run('r-rev', { subtaskId: 's-1', kind: 'review', agentId: '9router', state: 'running', startedAt: 3_000, costUsd: 0.25 }),
+      ],
+      reviews: [
+        {
+          id: 'rv-1',
+          subtaskId: 's-1',
+          runId: 'r-rev-0',
+          round: 0,
+          verdict: 'request_changes',
+          body: {
+            verdict: 'request_changes',
+            summary: 'Needs strict parsing',
+            issues: [{ severity: 'major', path: 'src/version.ts', message: 'accepts 1.2' }],
+            acceptanceCheck: [],
+          },
+        },
+      ],
+    };
+    let seq = 0;
+    const out = (runId: string, payload: unknown) => ({
+      seq: ++seq,
+      taskId: 't-123',
+      runId,
+      type: 'run.output' as const,
+      ts: 10_000 + seq,
+      payload,
+    });
+    const longPath = 'packages/web-ui/src/screens/TaskDetailScreenWithAVeryLongName.tsx'.repeat(3);
+    const events = [
+      out('r-plan', { kind: 'tool_call', id: 'p1', title: 'Read', status: 'done', paths: ['src/version.ts'] }),
+      out('r-impl', { kind: 'tool_call', id: 'a', title: 'Edit', status: 'done', paths: [longPath] }),
+      out('r-impl', { kind: 'message', channel: 'thought', text: 'secret musing' }),
+      out('r-impl', { kind: 'message', channel: 'answer', text: 'Added strict semver checks' }),
+      out('r-rev', { kind: 'tool_call', id: 'b', title: 'npm test', status: 'running' }),
+    ];
+    const view = { taskId: 't-123', events, loading: false, legacy: false };
+    const screen = (over: Partial<React.ComponentProps<typeof TaskDetailScreen>> = {}) =>
+      renderToString(
+        <TaskDetailScreen
+          detail={detail}
+          view={view}
+          task={liveTask}
+          now={liveTask.createdAt + 6 * MIN}
+          onBack={() => {}}
+          onPause={() => {}}
+          onResume={() => {}}
+          onContinue={() => {}}
+          onCancel={() => {}}
+          onCancelRun={() => {}}
+          onRetrySubtask={() => {}}
+          onSkipSubtask={() => {}}
+          onReassignSubtask={() => {}}
+          onOpenPermission={() => {}}
+          onOpenPlan={() => {}}
+          onOpenResult={() => {}}
+          t={t}
+          {...over}
+        />,
+      );
+    /** The element with this test id, up to its own closing tag (good enough for unnested blocks). */
+    const tagOf = (html: string, testid: string): string =>
+      new RegExp(`<[^>]*data-testid="${testid}"[^>]*>`).exec(html)?.[0] ?? '';
+    const classesOf = (html: string, testid: string): string[] =>
+      (/class="([^"]*)"/.exec(tagOf(html, testid))?.[1] ?? '').split(' ');
+    const blockOf = (html: string, testid: string, next: string): string => {
+      const start = html.indexOf(`data-testid="${testid}"`);
+      const end = html.indexOf(`data-testid="${next}"`, start);
+      return html.slice(start, end < 0 ? undefined : end);
+    };
+
+    it('detail screen renders header, steps, subtask logs', () => {
+      const html = screen();
+      expect(html).toContain(`data-testid="${TESTIDS.detailBack}"`);
+      expect(html).toContain('Implement Search Feature');
+      expect(html).toContain('orchestra/t-123');
+      // $0.10 + $0.12 + $0.25 of a $5 budget, six minutes in.
+      expect(html).toContain('$0.47 / $5.00');
+      expect(html).toContain('6 min');
+      expect(tagOf(html, TESTIDS.taskStep('t-123', 'implement'))).toContain('data-status="current"');
+      expect(html).toContain(`data-testid="${TESTIDS.taskPause}"`);
+      expect(html).toContain(`data-testid="${TESTIDS.taskCancel}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.taskContinue('t-123')}"`);
+
+      // Past the plan step the planning block is the approved plan, collapsed, with who approved it.
+      const planning = blockOf(html, TESTIDS.planningBlock, TESTIDS.subtaskBlock('S1'));
+      expect(planning).toMatch(/^data-testid="planningBlock"/);
+      expect(planning).toContain(t.approvedPlan);
+      expect(planning).toContain('VS Code');
+      expect(planning).toContain('npm test');
+      expect(/<details[^>]*>/.exec(planning)?.[0]).not.toContain('open');
+
+      const s1 = blockOf(html, TESTIDS.subtaskBlock('S1'), TESTIDS.integrationBlock);
+      expect(s1).toContain('Search Index API');
+      expect(s1).toContain('in_review');
+      expect(s1).toContain('implement: claude');
+      expect(s1).toContain('review: 9router');
+      expect(s1).toContain('round 2');
+      expect(s1).toContain('Edit');
+      expect(s1).toContain(longPath);
+      expect(s1).toContain('Added strict semver checks');
+      expect(s1).toContain('npm test');
+      // The review decision and its key points.
+      expect(s1).toContain('request_changes');
+      expect(s1).toContain('Needs strict parsing');
+      expect(s1).toContain('accepts 1.2');
+      // No integration yet.
+      expect(html).not.toContain(`data-testid="${TESTIDS.integrationBlock}"`);
+    });
+
+    it('keeps long paths and text inside a narrow sidebar', () => {
+      const html = screen({
+        task: { ...liveTask, state: 'failed', failedFrom: 'running', failedReason: 'y'.repeat(200) },
+      });
+      expect(classesOf(html, TESTIDS.taskDetail)).toContain('min-w-0');
+      expect(classesOf(html, TESTIDS.subtaskBlock('S1'))).toContain('min-w-0');
+      expect(classesOf(html, TESTIDS.detailTitle)).toContain('[overflow-wrap:anywhere]');
+      expect(classesOf(html, TESTIDS.taskFailedReason('t-123'))).toContain('[overflow-wrap:anywhere]');
+      const items = html.match(/<[^>]*data-testid="activityItem"[^>]*>/g) ?? [];
+      expect(items.length).toBeGreaterThan(0);
+      for (const item of items) {
+        const classes = /class="([^"]*)"/.exec(item)?.[1]?.split(' ') ?? [];
+        expect(classes).toEqual(expect.arrayContaining(['min-w-0', '[overflow-wrap:anywhere]']));
+      }
+    });
+
+    it('thoughts are collapsed', () => {
+      const html = screen();
+      const thought = /<details[^>]*data-testid="activityThought"[^>]*>[\s\S]*?<\/details>/.exec(html)?.[0] ?? '';
+      expect(thought).toContain('secret musing');
+      expect(/<details[^>]*>/.exec(thought)?.[0]).not.toContain('open');
+    });
+
+    it('running run has Stop', () => {
+      const html = screen({
+        detail: {
+          ...detail,
+          task: { ...liveTask, state: 'integrating' },
+          runs: [...detail.runs, run('r-fix', { kind: 'integrate_fix', state: 'running', startedAt: 4_000 }), run('r-plan2', { kind: 'plan', state: 'starting' })],
+        },
+        task: { ...liveTask, state: 'integrating', progress: { step: 'integrate', subtasks: [] } },
+      });
+      expect(html).toContain(`data-testid="${TESTIDS.runCancel('r-rev')}"`);
+      expect(html).toContain(`data-testid="${TESTIDS.runCancel('r-fix')}"`);
+      expect(html).toContain(`data-testid="${TESTIDS.runCancel('r-plan2')}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.runCancel('r-impl')}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.runCancel('r-plan')}"`);
+      expect(blockOf(html, TESTIDS.integrationBlock, 'none')).toContain(TESTIDS.runCancel('r-fix'));
+    });
+
+    it('failed task detail has Continue', () => {
+      // task.get answered while the task ran; the board card (tasks[]) has seen it fail since.
+      const failed: TaskRecord = {
+        ...liveTask,
+        state: 'failed',
+        failedFrom: 'running',
+        failedReason: 'orchestrator_error: boom',
+        progress: { step: 'implement', subtasks: [] },
+      };
+      const task = detailTask([failed], 't-123', detail.task);
+      expect(task).toBe(failed);
+      const html = screen({ task });
+      expect(html).toContain(`data-testid="${TESTIDS.taskContinue('t-123')}"`);
+      expect(html).toContain('Internal error: boom');
+      expect(tagOf(html, TESTIDS.taskStep('t-123', 'implement'))).toContain('data-status="failed"');
+      expect(html).not.toContain(`data-testid="${TESTIDS.taskPause}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.taskCancel}"`);
+      // An older core: no failedFrom, no Continue.
+      const old = screen({ task: { ...failed, failedFrom: undefined } });
+      expect(old).not.toContain(`data-testid="${TESTIDS.taskContinue('t-123')}"`);
+      // Without a card the fetched task is used, and only when it is the one shown.
+      expect(detailTask([], 't-123', detail.task)).toBe(detail.task);
+      expect(detailTask([], 't-other', detail.task)).toBeUndefined();
+    });
+
+    it('integration block shows the verify result, the failing command and its log, and links to the result', () => {
+      const integration = [
+        { seq: 90, taskId: 't-123', type: 'integration.result' as const, ts: 20_000, payload: { scope: 'command', ok: false, attempt: 1, command: 'npm test', exitCode: 1, logPath: '/data/logs/verify-1.log' } },
+        { seq: 91, taskId: 't-123', type: 'integration.result' as const, ts: 20_001, payload: { scope: 'attempt', ok: false, attempt: 1, commands: ['npm test'], failed: 'npm test' } },
+      ];
+      const review = { ...liveTask, state: 'awaiting_user_review' as const, progress: { step: 'result' as const, subtasks: [] } };
+      const html = screen({
+        detail: { ...detail, runs: [...detail.runs, run('r-fix', { kind: 'integrate_fix', startedAt: 4_000 })] },
+        view: { ...view, events: [...events, ...integration] },
+        task: review,
+      });
+      const block = blockOf(html, TESTIDS.integrationBlock, 'none');
+      expect(block).toContain(t.verifyFailedText);
+      expect(block).toContain('npm test');
+      expect(block).toContain('/data/logs/verify-1.log');
+      expect(block).toContain('integrate_fix: 1');
+      expect(block).toContain(`data-testid="${TESTIDS.openResult}"`);
+    });
+
+    it('a pending permission has a button to answer it', () => {
+      const requested = { seq: 80, taskId: 't-123', runId: 'r-rev', type: 'permission.requested' as const, ts: 1, payload: { requestId: 'q-1', tool: 'terminal', options: [] } };
+      const html = screen({ view: { ...view, events: [...events, requested] } });
+      expect(html).toContain(`data-testid="${TESTIDS.permissionOpen('q-1')}"`);
+      const resolved = { seq: 81, taskId: 't-123', runId: 'r-rev', type: 'permission.resolved' as const, ts: 2, payload: { requestId: 'q-1', tool: 'terminal', decision: 'allow_once', decidedBy: 'user', clientName: 'IntelliJ' } };
+      const done = screen({ view: { ...view, events: [...events, requested, resolved] } });
+      expect(done).not.toContain(`data-testid="${TESTIDS.permissionOpen('q-1')}"`);
+      expect(done).toContain('IntelliJ');
+    });
+
+    it('an older core shows each run’s final answer; nothing loaded yet shows loading', () => {
+      const legacy = screen({
+        detail: { ...detail, runs: [run('r-impl', { subtaskId: 's-1', finalText: 'final words' })] },
+        view: { ...view, events: [], legacy: true },
+      });
+      expect(legacy).toContain('final words');
+      expect(legacy).toContain(t.legacyLog);
+      expect(screen({ detail: null })).toContain(t.detailLoading);
+      expect(screen({ view: null })).toContain(t.detailLoading);
+    });
+
+    it('the Activity tab is gone from the nav', () => {
+      const bridge = createMockBridge();
+      const html = renderToString(<App store={createOrchestraStore({ client: new WebUiRpcClient(bridge), bridge })} />);
+      expect(html).toContain(`data-testid="${TESTIDS.navTab('board')}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.navTab('task')}"`);
     });
   });
 
