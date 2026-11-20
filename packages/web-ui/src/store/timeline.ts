@@ -22,6 +22,8 @@ export type ActivityItem = { seq: number; ts: number } & (
       requestId: string;
     }
   | { kind: 'model_changed'; from?: string; to: string; reason?: string }
+  /** The agent's own to-do list (ACP `plan`); ACP sends the whole list each time, so a run keeps only the latest. */
+  | { kind: 'agent_plan'; entries: { content: string; status: string }[] }
 );
 
 export type RunBlock = { run: RunRecord; items: ActivityItem[] };
@@ -34,6 +36,7 @@ export type TaskTimeline = {
 
 type ToolItem = Extract<ActivityItem, { kind: 'tool' }>;
 type PermissionItem = Extract<ActivityItem, { kind: 'permission' }>;
+type AgentPlanItem = Extract<ActivityItem, { kind: 'agent_plan' }>;
 
 const TOOL_STATUSES: readonly string[] = ['pending', 'running', 'done', 'failed'];
 
@@ -55,11 +58,13 @@ const strings = (v: unknown): string[] | undefined =>
  * - a permission joins the log of its run, its answer (`permission.resolved`) the item of its request;
  * - a `review.completed` that `detail` does not have yet becomes a review without a body (decision only);
  * - `integration.result` is the latest verify attempt; a failed one also gets the `logPath`/`exitCode` of the
- *   command that failed in it.
- * Without events (an older core) each run's `finalText` is its one answer. A run of a subtask that `detail` does not
- * list is left out.
+ *   command that failed in it;
+ * - an agent `plan` replaces the run's earlier one, and shows where it was last sent.
+ * On an older core (`legacy`: it has no `task.events`, so `events` holds at most the live events since the screen
+ * opened), or without any event, a run whose log has no answer gets its `finalText` as its first line. A run of a
+ * subtask that `detail` does not list is left out.
  */
-export function buildTaskTimeline(detail: TaskDetail, events: CoreEvent[]): TaskTimeline {
+export function buildTaskTimeline(detail: TaskDetail, events: CoreEvent[], legacy = false): TaskTimeline {
   const runs = new Map<string, RunRecord>(detail.runs.map((r) => [r.id, { ...r }]));
   const logs = new Map<string, ActivityItem[]>();
   const logOf = (runId: string): ActivityItem[] => {
@@ -73,13 +78,7 @@ export function buildTaskTimeline(detail: TaskDetail, events: CoreEvent[]): Task
   let attempt: Record<string, unknown> | undefined;
   const failedCommands = new Map<unknown, Record<string, unknown>>();
 
-  if (events.length === 0) {
-    for (const r of detail.runs) {
-      if (r.finalText)
-        logOf(r.id).push({ seq: 0, ts: r.endedAt ?? r.startedAt ?? 0, kind: 'answer', text: r.finalText });
-    }
-  }
-
+  const agentPlans = new Map<string, AgentPlanItem>();
   for (const e of events) {
     const p = asRecord(e.payload);
     const runId = e.runId;
@@ -160,6 +159,17 @@ export function buildTaskTimeline(detail: TaskDetail, events: CoreEvent[]): Task
             tools.set(key, item);
             logOf(runId).push(item);
           }
+        } else if (p['kind'] === 'plan') {
+          const entries = (Array.isArray(p['entries']) ? p['entries'] : []).map((x) => {
+            const entry = asRecord(x);
+            return { content: text(entry['content']) ?? '', status: text(entry['status']) ?? 'pending' };
+          });
+          const log = logOf(runId);
+          const previous = agentPlans.get(runId);
+          if (previous) log.splice(log.indexOf(previous), 1);
+          const item: AgentPlanItem = { ...at, kind: 'agent_plan', entries };
+          agentPlans.set(runId, item);
+          log.push(item);
         } else if (p['kind'] === 'usage') {
           const known = runs.get(runId);
           if (!known) break;
@@ -245,6 +255,15 @@ export function buildTaskTimeline(detail: TaskDetail, events: CoreEvent[]): Task
       }
       default:
         break;
+    }
+  }
+
+  if (legacy || events.length === 0) {
+    for (const r of detail.runs) {
+      const log = logOf(r.id);
+      if (r.finalText && !log.some((i) => i.kind === 'answer')) {
+        log.unshift({ seq: 0, ts: r.endedAt ?? r.startedAt ?? 0, kind: 'answer', text: r.finalText });
+      }
     }
   }
 

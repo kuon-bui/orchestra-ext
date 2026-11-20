@@ -258,5 +258,61 @@ describe('buildTaskTimeline', () => {
       expect.objectContaining({ kind: 'answer', text: 'implemented' }),
     ]);
     expect(tl.subtasks[1]!.runs[0]!.items).toEqual([]);
+
+    // On an older core the live events since the screen opened join the log; the final answers stay.
+    const live = buildTaskTimeline(
+      detail,
+      [
+        ev('task.state_changed', { from: 'running', to: 'integrating' }),
+        out('r-2', { kind: 'tool_call', id: 'x', title: 'Edit', status: 'done' }),
+      ],
+      true,
+    );
+    expect(live.planning[0]!.items).toEqual([{ seq: 0, ts: 5, kind: 'answer', text: 'planned' }]);
+    expect(live.subtasks[0]!.runs[0]!.items).toEqual([
+      expect.objectContaining({ kind: 'answer', text: 'implemented' }),
+    ]);
+    expect(live.subtasks[1]!.runs[0]!.items).toEqual([
+      expect.objectContaining({ kind: 'tool', title: 'Edit' }),
+    ]);
+    // A run that streamed its answer live does not get it twice.
+    const streamed = buildTaskTimeline(
+      detail,
+      [out('r-impl', { kind: 'message', channel: 'answer', text: 'implemented' })],
+      true,
+    );
+    expect(streamed.subtasks[0]!.runs[0]!.items.filter((i) => i.kind === 'answer')).toHaveLength(1);
+  });
+
+  it("keeps only the latest of a run's agent plans, where it was last sent", () => {
+    const detail = detailOf({ runs: [run('r-1', 'implement', { subtaskId: 's-1', state: 'running' })] });
+    const first = out('r-1', {
+      kind: 'plan',
+      entries: [
+        { content: 'Read the parser', status: 'in_progress' },
+        { content: 'Add strict mode', status: 'pending' },
+      ],
+    });
+    const answer = out('r-1', { kind: 'message', channel: 'answer', text: 'reading' });
+    const second = out('r-1', {
+      kind: 'plan',
+      entries: [
+        { content: 'Read the parser', status: 'completed' },
+        { content: 'Add strict mode', status: 'in_progress' },
+      ],
+    });
+    const items = buildTaskTimeline(detail, [first, answer, second]).subtasks[0]!.runs[0]!.items;
+    expect(items).toEqual([
+      expect.objectContaining({ kind: 'answer', text: 'reading' }),
+      {
+        seq: second.seq,
+        ts: second.ts,
+        kind: 'agent_plan',
+        entries: [
+          { content: 'Read the parser', status: 'completed' },
+          { content: 'Add strict mode', status: 'in_progress' },
+        ],
+      },
+    ]);
   });
 });

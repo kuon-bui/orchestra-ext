@@ -1218,6 +1218,38 @@ describe('task screen, live progress and continue (P4.9)', () => {
     expect(store.getState().pendingPermissionRequest).toBeNull();
   });
 
+  it('a review or a fix round of the open task fetches it again, once, and only that task (fix round 1, I3)', async () => {
+    const { bridge, store, calls } = setup({ 'task.events': () => ({ events: [], nextSeq: null }) });
+    const gets = () => calls.filter((c) => c.method === 'task.get').length;
+    const review = (seq: number, taskId: string) =>
+      ev(seq, 'review.completed', { reviewId: `rv-${seq}`, subtaskId: 's-1', round: 0, verdict: 'request_changes', issues: 2 }, { taskId, runId: 'r-1' });
+    const moved = (seq: number, to: string) => ev(seq, 'subtask.state_changed', { subtaskId: 's-1', from: 'in_review', to });
+
+    // Off the task screen nothing is fetched.
+    send(bridge, review(1, 't-1'));
+    await expect.poll(() => store.getState().lastSeq).toBe(1);
+    expect(gets()).toBe(0);
+
+    await store.getState().openTask('t-1');
+    expect(gets()).toBe(1);
+    send(bridge, review(2, 't-1'));
+    await expect.poll(gets).toBe(2);
+    send(bridge, moved(3, 'changes_requested'));
+    await expect.poll(gets).toBe(3);
+    // Another task, or any other subtask move, fetches nothing.
+    send(bridge, review(4, 't-other'));
+    send(bridge, moved(5, 'in_progress'));
+    await expect.poll(() => store.getState().lastSeq).toBe(5);
+    // A review and its fix round in one burst: one fetch in flight, one more after it.
+    send(bridge, review(6, 't-1'));
+    send(bridge, moved(7, 'changes_requested'));
+    send(bridge, moved(8, 'changes_requested'));
+    await expect.poll(gets).toBe(5);
+    // The refetch does not feed itself.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(gets()).toBe(5);
+  });
+
   it("run.output updates the card's last activity", async () => {
     const { bridge, store } = setup({ 'task.list': () => ({ items: [task], nextCursor: null }) });
     await store.getState().fetchTasks();

@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React from 'react';
 import type { RunBrief, SubtaskRecord, TaskBudget, TaskRecord } from '@orchestra/protocol';
 import { Badge } from '../components/Badge.tsx';
 import { Button } from '../components/Button.tsx';
-import { Modal } from '../components/Modal.tsx';
 import { StepBar } from '../components/StepBar.tsx';
+import { SubtaskActions } from '../components/SubtaskActions.tsx';
 import { failReasonText, stateBadgeVariant } from '../components/task-status.ts';
 import { PAUSABLE_STATES, TaskControls } from '../components/TaskControls.tsx';
 import { TESTIDS } from '../testids.ts';
@@ -97,10 +97,6 @@ export function TaskBoardScreen({
   onResumeTask?: (taskId: string, budget?: TaskBudget) => void;
   t: TranslationDict;
 }): React.ReactElement {
-  const [skipConfirmSubtask, setSkipConfirmSubtask] = useState<SubtaskRecord | null>(null);
-  const [reassignSubtask, setReassignSubtask] = useState<SubtaskRecord | null>(null);
-  const [reassignAgent, setReassignAgent] = useState('');
-
   return (
     <div className="flex flex-col h-full space-y-4">
       <div className="flex items-center justify-between pb-2 border-b border-neutral-800">
@@ -215,7 +211,6 @@ export function TaskBoardScreen({
                   <div className="mt-3 space-y-2 pt-2 border-t border-neutral-800/60">
                     {lines.map((l) => {
                       const s = l.record;
-                      const canAct = s !== undefined && (s.state === 'failed' || s.state === 'blocked');
                       return (
                         <div
                           key={l.id}
@@ -240,42 +235,15 @@ export function TaskBoardScreen({
                               {l.last}
                             </p>
                           )}
-                          {s && canAct && (
-                            <div className="mt-2 flex flex-wrap items-center gap-2">
-                              {onRetrySubtask && (
-                                <Button
-                                  size="sm"
-                                  variant="primary"
-                                  data-testid={TESTIDS.subtaskRetry(l.key)}
-                                  onClick={() => onRetrySubtask(s.id)}
-                                >
-                                  {t.retry}
-                                </Button>
-                              )}
-                              {onSkipSubtask && (
-                                <Button
-                                  size="sm"
-                                  variant="danger"
-                                  data-testid={TESTIDS.subtaskSkip(l.key)}
-                                  onClick={() => setSkipConfirmSubtask(s)}
-                                >
-                                  {t.skip}
-                                </Button>
-                              )}
-                              {onReassignSubtask && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  data-testid={TESTIDS.subtaskReassign(l.key)}
-                                  onClick={() => {
-                                    setReassignSubtask(s);
-                                    setReassignAgent(s.assignedAgent ?? '');
-                                  }}
-                                >
-                                  {t.reassign}
-                                </Button>
-                              )}
-                            </div>
+                          {s && (
+                            <SubtaskActions
+                              subtask={s}
+                              onRetry={onRetrySubtask}
+                              onSkip={onSkipSubtask}
+                              onReassign={onReassignSubtask}
+                              className="mt-2 flex flex-wrap items-center gap-2"
+                              t={t}
+                            />
                           )}
                         </div>
                       );
@@ -287,70 +255,6 @@ export function TaskBoardScreen({
           })}
         </div>
       )}
-
-      {/* Skip confirmation modal */}
-      <Modal
-        title={t.skipConfirmTitle}
-        isOpen={skipConfirmSubtask !== null}
-        onClose={() => setSkipConfirmSubtask(null)}
-      >
-        <div className="space-y-4 text-xs">
-          <p className="text-neutral-300">{t.skipConfirmMessage}</p>
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-800">
-            <Button variant="ghost" onClick={() => setSkipConfirmSubtask(null)}>
-              {t.cancel}
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                if (skipConfirmSubtask && onSkipSubtask) {
-                  onSkipSubtask(skipConfirmSubtask.id);
-                  setSkipConfirmSubtask(null);
-                }
-              }}
-            >
-              {t.skip}
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Reassign modal */}
-      <Modal
-        title={t.reassign}
-        isOpen={reassignSubtask !== null}
-        onClose={() => setReassignSubtask(null)}
-      >
-        <div className="space-y-4 text-xs">
-          <div className="space-y-1.5">
-            <label className="block text-neutral-300 font-medium">{t.reassignTo}:</label>
-            <input
-              type="text"
-              value={reassignAgent}
-              onChange={(e) => setReassignAgent(e.target.value)}
-              placeholder="agent-id"
-              className="w-full px-3 py-1.5 bg-neutral-900 border border-neutral-800 rounded text-neutral-100"
-            />
-          </div>
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-800">
-            <Button variant="ghost" onClick={() => setReassignSubtask(null)}>
-              {t.cancel}
-            </Button>
-            <Button
-              variant="primary"
-              disabled={!reassignAgent.trim()}
-              onClick={() => {
-                if (reassignSubtask && onReassignSubtask && reassignAgent.trim()) {
-                  onReassignSubtask(reassignSubtask.id, reassignAgent.trim());
-                  setReassignSubtask(null);
-                }
-              }}
-            >
-              {t.reassign}
-            </Button>
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 }

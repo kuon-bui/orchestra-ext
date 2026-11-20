@@ -126,6 +126,24 @@ function ActivityLine({
         </div>
       );
     }
+    case 'agent_plan': {
+      // Folded to one line (done/total); the list opens on click.
+      const done = item.entries.filter((e) => e.status === 'completed').length;
+      return (
+        <details data-testid={TESTIDS.activityAgentPlan} className={`${LINE} text-neutral-300`}>
+          <summary className="cursor-pointer select-none">
+            {stamp}📋 {fill(t.agentPlan, { done: String(done), total: String(item.entries.length) })}
+          </summary>
+          <ul className="mt-1 space-y-0.5">
+            {item.entries.map((e, i) => (
+              <li key={i} className="min-w-0 [overflow-wrap:anywhere]">
+                {e.status === 'completed' ? '☑' : e.status === 'in_progress' ? '▸' : '☐'} {e.content}
+              </li>
+            ))}
+          </ul>
+        </details>
+      );
+    }
     case 'model_changed':
       return (
         <div
@@ -163,7 +181,7 @@ export function ActivityLog({
   const atBottom = useRef(true);
   // Changes whenever a line is added or a streamed message grows.
   const last = blocks.at(-1)?.items.at(-1);
-  const growth = `${blocks.reduce((n, b) => n + b.items.length, 0)}:${last && 'text' in last ? last.text.length : ''}:${last && last.kind === 'tool' ? last.status : ''}`;
+  const growth = `${blocks.reduce((n, b) => n + b.items.length, 0)}:${last?.seq ?? ''}:${last && 'text' in last ? last.text.length : ''}:${last && last.kind === 'tool' ? last.status : ''}`;
   useEffect(() => {
     const el = box.current;
     if (el && atBottom.current) el.scrollTop = el.scrollHeight;

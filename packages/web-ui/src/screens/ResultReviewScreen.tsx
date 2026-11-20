@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import type { DiffEntry, ReviewDecision, SubtaskRecord, TaskBudget, TaskDetail } from '@orchestra/protocol';
+import type { DiffEntry, ReviewDecision, TaskBudget, TaskDetail } from '@orchestra/protocol';
 import { Badge } from '../components/Badge.tsx';
 import { Button } from '../components/Button.tsx';
-import { Modal } from '../components/Modal.tsx';
+import { SubtaskActions } from '../components/SubtaskActions.tsx';
 import { TaskControls } from '../components/TaskControls.tsx';
 import { TESTIDS } from '../testids.ts';
 import type { TranslationDict } from '../store/i18n.ts';
@@ -40,9 +40,6 @@ export function ResultReviewScreen({
   const [deciding, setDeciding] = useState(false);
   const [showFeedbackInput, setShowFeedbackInput] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [skipConfirmSubtask, setSkipConfirmSubtask] = useState<SubtaskRecord | null>(null);
-  const [reassignSubtask, setReassignSubtask] = useState<SubtaskRecord | null>(null);
-  const [reassignAgent, setReassignAgent] = useState('');
 
   const { task, subtasks, reviews } = detail;
 
@@ -139,7 +136,6 @@ export function ResultReviewScreen({
         <div className="grid gap-2">
           {subtasks.map((s) => {
             const rev = reviews.filter((r) => r.subtaskId === s.id).at(-1);
-            const canAct = s.state === 'failed' || s.state === 'blocked';
             return (
               <div
                 key={s.id}
@@ -157,43 +153,14 @@ export function ResultReviewScreen({
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
-                    {canAct && (
-                      <>
-                        {onRetrySubtask && (
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            data-testid={TESTIDS.subtaskRetry(s.key)}
-                            onClick={() => onRetrySubtask(s.id)}
-                          >
-                            {t.retry}
-                          </Button>
-                        )}
-                        {onSkipSubtask && (
-                          <Button
-                            size="sm"
-                            variant="danger"
-                            data-testid={TESTIDS.subtaskSkip(s.key)}
-                            onClick={() => setSkipConfirmSubtask(s)}
-                          >
-                            {t.skip}
-                          </Button>
-                        )}
-                        {onReassignSubtask && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            data-testid={TESTIDS.subtaskReassign(s.key)}
-                            onClick={() => {
-                              setReassignSubtask(s);
-                              setReassignAgent(s.assignedAgent ?? '');
-                            }}
-                          >
-                            {t.reassign}
-                          </Button>
-                        )}
-                      </>
-                    )}
+                    <SubtaskActions
+                      subtask={s}
+                      onRetry={onRetrySubtask}
+                      onSkip={onSkipSubtask}
+                      onReassign={onReassignSubtask}
+                      className="flex items-center gap-2"
+                      t={t}
+                    />
                     {rev && (
                       <Badge variant={rev.verdict === 'approve' ? 'success' : 'error'}>
                         review: {rev.verdict}
@@ -295,70 +262,6 @@ export function ResultReviewScreen({
           </div>
         </div>
       </div>
-
-      {/* Skip confirmation modal */}
-      <Modal
-        title={t.skipConfirmTitle}
-        isOpen={skipConfirmSubtask !== null}
-        onClose={() => setSkipConfirmSubtask(null)}
-      >
-        <div className="space-y-4 text-xs">
-          <p className="text-neutral-300">{t.skipConfirmMessage}</p>
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-800">
-            <Button variant="ghost" onClick={() => setSkipConfirmSubtask(null)}>
-              {t.cancel}
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                if (skipConfirmSubtask && onSkipSubtask) {
-                  onSkipSubtask(skipConfirmSubtask.id);
-                  setSkipConfirmSubtask(null);
-                }
-              }}
-            >
-              {t.skip}
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Reassign modal */}
-      <Modal
-        title={t.reassign}
-        isOpen={reassignSubtask !== null}
-        onClose={() => setReassignSubtask(null)}
-      >
-        <div className="space-y-4 text-xs">
-          <div className="space-y-1.5">
-            <label className="block text-neutral-300 font-medium">{t.reassignTo}:</label>
-            <input
-              type="text"
-              value={reassignAgent}
-              onChange={(e) => setReassignAgent(e.target.value)}
-              placeholder="agent-id"
-              className="w-full px-3 py-1.5 bg-neutral-900 border border-neutral-800 rounded text-neutral-100"
-            />
-          </div>
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-800">
-            <Button variant="ghost" onClick={() => setReassignSubtask(null)}>
-              {t.cancel}
-            </Button>
-            <Button
-              variant="primary"
-              disabled={!reassignAgent.trim()}
-              onClick={() => {
-                if (reassignSubtask && onReassignSubtask && reassignAgent.trim()) {
-                  onReassignSubtask(reassignSubtask.id, reassignAgent.trim());
-                  setReassignSubtask(null);
-                }
-              }}
-            >
-              {t.reassign}
-            </Button>
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 }

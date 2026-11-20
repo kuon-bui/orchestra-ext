@@ -6,52 +6,62 @@ import { TESTIDS } from '../testids.ts';
 import type { TranslationDict } from '../store/i18n.ts';
 
 /**
- * Retry/Skip/Reassign of a `failed` or `blocked` subtask (nothing otherwise). Skip asks first; Reassign asks for the
- * agent. Same buttons and dialogs as the board's subtask rows.
+ * Retry/Skip/Reassign of a `failed` or `blocked` subtask (nothing otherwise), each shown when its handler is given.
+ * Skip asks first; Reassign asks for the agent. The board, the result screen and the task screen all use it.
  */
 export function SubtaskActions({
   subtask,
   onRetry,
   onSkip,
   onReassign,
+  className = 'flex flex-wrap items-center gap-2',
   t,
 }: {
   subtask: SubtaskRecord;
-  onRetry: (subtaskId: string) => void;
-  onSkip: (subtaskId: string, reason?: string) => void;
-  onReassign: (subtaskId: string, agentId: string) => void;
+  onRetry?: (subtaskId: string) => void;
+  onSkip?: (subtaskId: string, reason?: string) => void;
+  onReassign?: (subtaskId: string, agentId: string) => void;
+  /** Classes of the button row. */
+  className?: string;
   t: TranslationDict;
 }): React.ReactElement | null {
   const [confirmSkip, setConfirmSkip] = useState(false);
   const [agent, setAgent] = useState<string | null>(null);
   if (subtask.state !== 'failed' && subtask.state !== 'blocked') return null;
+  if (!onRetry && !onSkip && !onReassign) return null;
   const key = subtask.key;
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Button
-        size="sm"
-        variant="primary"
-        data-testid={TESTIDS.subtaskRetry(key)}
-        onClick={() => onRetry(subtask.id)}
-      >
-        {t.retry}
-      </Button>
-      <Button
-        size="sm"
-        variant="danger"
-        data-testid={TESTIDS.subtaskSkip(key)}
-        onClick={() => setConfirmSkip(true)}
-      >
-        {t.skip}
-      </Button>
-      <Button
-        size="sm"
-        variant="outline"
-        data-testid={TESTIDS.subtaskReassign(key)}
-        onClick={() => setAgent(subtask.assignedAgent ?? '')}
-      >
-        {t.reassign}
-      </Button>
+    <div className={className}>
+      {onRetry && (
+        <Button
+          size="sm"
+          variant="primary"
+          data-testid={TESTIDS.subtaskRetry(key)}
+          onClick={() => onRetry(subtask.id)}
+        >
+          {t.retry}
+        </Button>
+      )}
+      {onSkip && (
+        <Button
+          size="sm"
+          variant="danger"
+          data-testid={TESTIDS.subtaskSkip(key)}
+          onClick={() => setConfirmSkip(true)}
+        >
+          {t.skip}
+        </Button>
+      )}
+      {onReassign && (
+        <Button
+          size="sm"
+          variant="outline"
+          data-testid={TESTIDS.subtaskReassign(key)}
+          onClick={() => setAgent(subtask.assignedAgent ?? '')}
+        >
+          {t.reassign}
+        </Button>
+      )}
 
       <Modal title={t.skipConfirmTitle} isOpen={confirmSkip} onClose={() => setConfirmSkip(false)}>
         <div className="space-y-4 text-xs">
@@ -63,7 +73,7 @@ export function SubtaskActions({
             <Button
               variant="danger"
               onClick={() => {
-                onSkip(subtask.id);
+                onSkip?.(subtask.id);
                 setConfirmSkip(false);
               }}
             >
@@ -94,7 +104,7 @@ export function SubtaskActions({
               disabled={!agent?.trim()}
               onClick={() => {
                 const id = agent?.trim();
-                if (id) onReassign(subtask.id, id);
+                if (id) onReassign?.(subtask.id, id);
                 setAgent(null);
               }}
             >

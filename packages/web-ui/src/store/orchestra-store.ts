@@ -638,6 +638,14 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
                 : null,
             }));
           }
+          // A fix round starts: the task screen needs the new round (and the review that asked for it).
+          if (payload.to === 'changes_requested' && taskId) refreshDetail(taskId);
+          break;
+        }
+
+        case 'review.completed': {
+          // The event carries only the decision and an issue count; the review itself comes with task.get.
+          if (event.taskId) refreshDetail(event.taskId);
           break;
         }
 
@@ -748,6 +756,33 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       .getState()
       .openTask(taskId)
       .catch(() => {});
+  }
+
+  /** A task.get of the task on the task screen is under way, and whether another one was asked for meanwhile. */
+  let refreshing = false;
+  let refreshAgain = false;
+
+  /**
+   * Fetches the task on the task screen again (task.get), for what its events do not carry: the review body and the
+   * subtask's review round. Nothing for another task or off that screen; asks made while one runs are folded into one
+   * more fetch after it. selectTask publishes no event, so this cannot feed itself.
+   */
+  function refreshDetail(taskId: string): void {
+    if (store.getState().detail?.taskId !== taskId) return;
+    if (refreshing) {
+      refreshAgain = true;
+      return;
+    }
+    refreshing = true;
+    void store
+      .getState()
+      .selectTask(taskId)
+      .finally(() => {
+        refreshing = false;
+        if (!refreshAgain) return;
+        refreshAgain = false;
+        refreshDetail(taskId);
+      });
   }
 
   function takeReplayBuffer(): CoreEvent[] {

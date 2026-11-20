@@ -802,8 +802,46 @@ describe('Web UI 7 Canonical Screens', () => {
       });
       expect(legacy).toContain('final words');
       expect(legacy).toContain(t.legacyLog);
+      // A live event after the screen opened on an older core keeps the final answers (fix round 1, I1).
+      const live = screen({
+        detail: { ...detail, runs: [run('r-impl', { subtaskId: 's-1', finalText: 'final words' })] },
+        view: {
+          ...view,
+          legacy: true,
+          events: [{ seq: 99, taskId: 't-123', type: 'task.state_changed' as const, ts: 1, payload: { to: 'paused' } }],
+        },
+      });
+      expect(live).toContain('final words');
       expect(screen({ detail: null })).toContain(t.detailLoading);
       expect(screen({ view: null })).toContain(t.detailLoading);
+    });
+
+    it("an agent's own plan is a folded checklist (fix round 1, I2)", () => {
+      const html = screen({
+        view: {
+          ...view,
+          events: [
+            ...events,
+            out('r-impl', {
+              kind: 'plan',
+              entries: [
+                { content: `Rewrite ${longPath}`, status: 'completed' },
+                { content: 'Run the tests', status: 'pending' },
+              ],
+            }),
+          ],
+        },
+      });
+      const plan = /<details[^>]*data-testid="activityAgentPlan"[^>]*>[\s\S]*?<\/details>/.exec(html)?.[0] ?? '';
+      expect(plan).toContain('Agent plan: 1/2 done');
+      expect(plan).toContain('Run the tests');
+      expect(plan).toContain(longPath);
+      const tag = /<details[^>]*>/.exec(plan)?.[0] ?? '';
+      expect(tag).not.toContain('open');
+      expect(/class="([^"]*)"/.exec(tag)?.[1]?.split(' ')).toEqual(
+        expect.arrayContaining(['min-w-0', '[overflow-wrap:anywhere]']),
+      );
+      expect(translations.vi.agentPlan).toContain('{done}');
     });
 
     it('the Activity tab is gone from the nav', () => {

@@ -138,8 +138,8 @@ export function TaskDetailScreen({
   const now = fixedNow ?? clock;
   // Rebuilt only when the task's runs or events change, not on every store update the screen sees.
   const timeline = useMemo(
-    () => (ready ? buildTaskTimeline(detail, view.events) : null),
-    [ready, detail, view?.events],
+    () => (ready ? buildTaskTimeline(detail, view.events, view.legacy) : null),
+    [ready, detail, view?.events, view?.legacy],
   );
 
   const back = (

@@ -46,6 +46,7 @@ export const TESTIDS = {
   subtaskReview: (key: string) => `subtaskReview-${key}`,
   activityItem: 'activityItem',
   activityThought: 'activityThought',
+  activityAgentPlan: 'activityAgentPlan',
   permissionOpen: (requestId: string) => `permissionOpen-${requestId}`,
   integrationBlock: 'integrationBlock',
   openResult: 'openResult',
