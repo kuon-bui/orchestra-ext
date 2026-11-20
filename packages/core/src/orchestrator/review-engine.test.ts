@@ -1077,6 +1077,25 @@ describe('a task that stops mid-review', () => {
     expectSlotsBalanced(h);
   });
 
+  it('reviews again after a budget pause cut the review short and the resume came before the review noticed', async () => {
+    // First review run hangs until the budget pause cancels it; the one after the resume approves at once.
+    const slowThenApprove = { prompts: [[{ sleep: 30_000 }, { result: review('approve') }], [{ result: review('approve') }]] };
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT }, rev: { scenario: slowThenApprove, stateful: true } },
+      reviewers: ['rev'],
+      plan: planOf(subtask('S1')),
+    });
+    const created = await h.engine.taskService.createTask({ title: 'T', description: 'D', mode: 'auto' });
+    await waitFor(() => reviewRunsActive(created.id));
+    await h.engine.taskService.transitionTask(created.id, 'paused', 'budget_exceeded: usd', { metric: 'usd' });
+    // The user resumes straight away, while the cancelled review run is still winding down.
+    await h.engine.taskService.transitionTask(created.id, 'running', 'resumed');
+    await h.engine.settled();
+
+    expect(subtaskOf(created.id, 'S1').state).toBe('merged');
+    expectSlotsBalanced(h);
+  });
+
   it('stops quietly when the task is cancelled: no review, no failed subtask, the slot is back', async () => {
     const h = start({
       agents: { alpha: { scenario: IMPLEMENT }, rev: { scenario: slowApprove(30_000) } },

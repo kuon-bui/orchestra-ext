@@ -206,6 +206,9 @@ class DefaultReviewEngine implements ReviewEngine {
         await this.settle(subtaskId, 'failed', 'main_repo_modified');
         return { kind: 'stopped' };
       }
+      // A budget pause cut the review short: not the reviewer's failure. The subtask stays in review and is
+      // reviewed again after the resume (`Engine.endFlow` when the resume came before this point).
+      if (outcome.state === 'cancelled' && this.modules.cancelledByPause(handle.runId)) return { kind: 'stopped' };
       if (outcome.state !== 'succeeded') {
         return this.failed(reviewer, handle.runId, outcome, subtaskId, implementer, tried);
       }

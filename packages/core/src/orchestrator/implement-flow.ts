@@ -42,6 +42,8 @@ export type ImplementFlowDeps = {
   taskModels?: (taskId: string) => ModelPins | undefined;
   /** Whether the main repo still matches the snapshot taken when the task started. */
   mainRepoUnchanged: (taskId: string) => Promise<boolean>;
+  /** True for a run the engine cancelled because the task paused: the flow is interrupted, not failed. */
+  cancelledByPause?: (runId: string) => boolean;
   sleep: (ms: number) => Promise<void>;
   rateLimitDelaysMs?: readonly number[];
   logger?: Logger;
@@ -183,6 +185,9 @@ export class ImplementFlow {
     const unsaved = await this.saveChanges(runId);
     // Whoever runs next (a retry, another agent, a resume) would commit the failed run's partial files.
     if (unsaved) return { kind: 'failed', reason: `workspace_dirty: ${unsaved}` };
+    // A budget pause cut the run short: the subtask runs again after the resume, even if the resume came
+    // before this outcome was looked at (the task is then running again).
+    if (outcome.state === 'cancelled' && this.deps.cancelledByPause?.(runId)) return { kind: 'interrupted' };
     const failure = classifyFailure(outcome);
     const switchKey = { taskId: this.taskId, subtaskId: this.input.subtaskId, kind: this.kind };
     const { selector, registry } = this.deps;
