@@ -116,6 +116,8 @@ const ACTIVE_RUN_STATES = ['queued', 'starting', 'running'];
 /** How often a run that needs a busy agent looks for a free slot. */
 const SLOT_POLL_MS = 250;
 const MAIN_REPO_MODIFIED = 'main_repo_modified';
+/** Most changed paths a `main_repo_modified` failure event carries. */
+const MAX_CHANGED_FILES = 50;
 /** Blocked subtask reason: the implementer's fix runs did not resolve its merge conflicts. */
 export const MERGE_CONFLICT_REASON = 'merge_conflict';
 /** Fix runs a subtask gets for merge conflicts before it is blocked. */
@@ -435,7 +437,7 @@ export class Engine {
    */
   async guardMainRepo(taskId: string): Promise<boolean> {
     if (await this.mainRepoUnchanged(taskId).catch(() => false)) return true;
-    await this.failTask(taskId, MAIN_REPO_MODIFIED);
+    await this.failMainRepoModified(taskId);
     return false;
   }
 
@@ -890,7 +892,7 @@ export class Engine {
         return;
       }
       case 'main_repo_modified':
-        await this.failTask(taskId, MAIN_REPO_MODIFIED);
+        await this.failMainRepoModified(taskId);
         await settle('failed', MAIN_REPO_MODIFIED);
         return;
       case 'unresolved_conflicts':
@@ -1055,9 +1057,23 @@ export class Engine {
     await this.settleSubtask(subtaskId, 'ready', `waiting for ${agentId} to be signed in`, payload);
   }
 
-  private async failTask(taskId: string, reason: string): Promise<void> {
+  /** Fails the task with `main_repo_modified`, listing the changed files while the snapshot is still held. */
+  private async failMainRepoModified(taskId: string): Promise<void> {
+    let changedFiles: string[] = [];
     try {
-      await this.taskService.transitionTask(taskId, 'failed', reason);
+      changedFiles = (await this.options.workspace.changedSince(await this.snapshotOf(taskId))).slice(
+        0,
+        MAX_CHANGED_FILES,
+      );
+    } catch (error) {
+      this.logger.warn('engine: could not list the changed files', { taskId, error: messageOf(error) });
+    }
+    await this.failTask(taskId, MAIN_REPO_MODIFIED, { changedFiles });
+  }
+
+  private async failTask(taskId: string, reason: string, payload?: Record<string, unknown>): Promise<void> {
+    try {
+      await this.taskService.transitionTask(taskId, 'failed', reason, payload);
     } catch (error) {
       if (!isInvalidState(error)) throw error;
     }

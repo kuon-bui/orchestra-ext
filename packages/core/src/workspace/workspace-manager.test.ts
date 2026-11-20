@@ -565,6 +565,31 @@ describe('main repo snapshot', () => {
     expect(await wm.mainRepoUnchanged(before)).toBe(false);
   });
 
+  it('changedSince lists a modified tracked file and a new untracked file', async () => {
+    const before = await wm.statusSnapshot();
+    expect(await wm.changedSince(before)).toEqual([]);
+    writeFileSync(path.join(repo.path, 'README.md'), 'tampered\n');
+    repo.write('sub/new.txt', 'n');
+    repo.write('.orchestra/core.lock', '{}');
+    expect(await wm.changedSince(before)).toEqual(['README.md', 'sub/new.txt']);
+  });
+
+  it('changedSince lists files of a new commit', async () => {
+    const before = await wm.statusSnapshot();
+    repo.write('committed.txt', 'c');
+    repo.git(['add', '-A']);
+    repo.git(['commit', '-q', '-m', 'move']);
+    repo.write('dirty.txt', 'd');
+    expect(await wm.changedSince(before)).toEqual(['committed.txt', 'dirty.txt']);
+  });
+
+  it('changedSince lists both paths of a rename and skips what was already dirty', async () => {
+    repo.write('dirty-before.txt', 'x');
+    const before = await wm.statusSnapshot();
+    repo.git(['mv', 'README.md', 'MOVED.md']);
+    expect(await wm.changedSince(before)).toEqual(['MOVED.md', 'README.md']);
+  });
+
   it('returns an empty head for a repo without commits', async () => {
     repo.cleanup();
     repo = createTempRepo();

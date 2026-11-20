@@ -557,6 +557,30 @@ describe('main-repo guard', () => {
     expect(Date.now() - startedAt).toBeLessThan(15_000);
     expectSlotsBalanced(h, task.id);
   });
+
+  it('main_repo_modified failure event carries changedFiles', async () => {
+    const h = start({
+      agents: {
+        alpha: {
+          scenario: {
+            prompts: [
+              [
+                { writeFile: { path: path.join(repo.path, 'src', 'a.ts'), content: 'x', via: 'direct' } },
+                { result: { status: 'done', summary: 'wrote outside', changedFiles: [] } },
+              ],
+            ],
+          },
+        },
+      },
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    const failed = events(task.id, 'task.state_changed').find(
+      (e) => (e.payload as { to: string }).to === 'failed',
+    );
+    expect(failed?.payload).toMatchObject({ reason: 'main_repo_modified', changedFiles: ['src/a.ts'] });
+  });
 });
 
 describe('task controls mid-flight', () => {

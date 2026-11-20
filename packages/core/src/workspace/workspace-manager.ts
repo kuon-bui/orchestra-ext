@@ -117,6 +117,22 @@ function withoutOrchestraDir(status: string): string {
   return kept.map((part) => `${part}\0`).join('');
 }
 
+/** Path to porcelain `XY` code of every `-z` v1 entry; a rename or copy contributes both of its paths. */
+function statusEntries(status: string): Map<string, string> {
+  const parts = splitNul(status);
+  const entries = new Map<string, string>();
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i] as string;
+    const xy = entry.slice(0, 2);
+    entries.set(entry.slice(3), xy);
+    if (xy.includes('R') || xy.includes('C')) {
+      const from = parts[++i];
+      if (from !== undefined) entries.set(from, xy);
+    }
+  }
+  return entries;
+}
+
 function splitNul(output: string): string[] {
   return output.split('\0').filter((part) => part !== '');
 }
@@ -562,13 +578,38 @@ export class WorkspaceManager {
     // Optional locks off: a read-only status must not fight the user's own git for index.lock.
     const env = { GIT_OPTIONAL_LOCKS: '0' };
     const head = await this.git.run(['rev-parse', '--verify', '-q', 'HEAD'], { allowFail: true });
-    const status = await this.git.run(['status', '--porcelain=v1', '-z'], { env });
+    const status = await this.git.run(['status', '--porcelain=v1', '-z', '--untracked-files=all'], { env });
     return { head: head.stdout.trim(), status: withoutOrchestraDir(status.stdout) };
   }
 
   async mainRepoUnchanged(before: StatusSnapshot): Promise<boolean> {
     const now = await this.statusSnapshot();
     return now.head === before.head && now.status === before.status;
+  }
+
+  /**
+   * Paths that changed in the main repo since `before`: the files of commits made after it (when HEAD
+   * moved) plus the paths whose porcelain status differs from the one in `before`. Sorted, de-duplicated,
+   * `.orchestra/` left out. A file that was already dirty at `before` and was edited again is not listed
+   * (its status code is the same).
+   */
+  async changedSince(before: StatusSnapshot): Promise<string[]> {
+    const now = await this.statusSnapshot();
+    const changed = new Set<string>();
+    if (now.head !== before.head && now.head !== '') {
+      // Without a first commit at `before`, every file of the new HEAD is new.
+      const args =
+        before.head === ''
+          ? ['ls-tree', '-r', '--name-only', '-z', now.head]
+          : ['diff', '--name-only', '-z', before.head, now.head];
+      const diff = await this.git.run(args, { allowFail: true });
+      for (const file of splitNul(diff.stdout)) changed.add(file);
+    }
+    const was = statusEntries(before.status);
+    const is = statusEntries(now.status);
+    for (const [file, xy] of is) if (was.get(file) !== xy) changed.add(file);
+    for (const file of was.keys()) if (!is.has(file)) changed.add(file);
+    return [...changed].filter((file) => !file.startsWith(ORCHESTRA_DIR)).sort();
   }
 
   private worktreesRoot(): string {
