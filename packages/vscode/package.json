@@ -3,7 +3,7 @@
   "displayName": "Orchestra",
   "description": "Multi-agent orchestration in VS Code & Antigravity IDE",
   "version": "0.2.0",
-  "publisher": "orchestra",
+  "publisher": "kuon",
   "license": "MIT",
   "icon": "media/icon.png",
   "repository": {
