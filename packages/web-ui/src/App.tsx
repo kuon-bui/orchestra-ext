@@ -87,7 +87,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
     { id: 'board', label: t.board },
     { id: 'create', label: t.createTask },
     { id: 'plan', label: t.plan },
-    { id: 'activity', label: t.activity },
+    { id: 'task', label: t.activity },
     { id: 'result', label: t.result },
     { id: 'agents', label: t.agents },
   ];
@@ -185,7 +185,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
             subtasks={state.activeTask?.subtasks ?? []}
             onSelectTask={(id) => {
               void store.getState().selectTask(id);
-              store.getState().navigate('activity');
+              store.getState().navigate('task');
             }}
             onNewTask={() => store.getState().navigate('create')}
             onRetrySubtask={retrySubtask}
@@ -233,7 +233,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
           />
         )}
 
-        {state.currentScreen === 'activity' && (
+        {state.currentScreen === 'task' && (
           <ActivityFeedScreen
             runs={state.activeTask?.runs ?? []}
             onCancelRun={cancelRun}

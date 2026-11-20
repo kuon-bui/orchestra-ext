@@ -2,6 +2,7 @@ import type {
   AgentInfo,
   CoreEvent,
   DiffEntry,
+  ModelPins,
   PlanV1,
   ReviewDecision,
   TaskDetail,
@@ -10,7 +11,30 @@ import type {
   TaskRecord,
 } from '@orchestra/protocol';
 
-export type ScreenType = 'board' | 'create' | 'plan' | 'activity' | 'permission' | 'result' | 'agents';
+export type ScreenType = 'board' | 'create' | 'plan' | 'task' | 'permission' | 'result' | 'agents';
+
+/** What the task screen shows: the events of one task, and whether the core could not list them (an older core). */
+export type TaskDetailView = {
+  taskId: string;
+  events: CoreEvent[];
+  loading: boolean;
+  /** The core has no `task.events`: the screen falls back to `activeTask.runs`. */
+  legacy: boolean;
+};
+
+export type ContinueOptions = {
+  plannerAgent?: string;
+  models?: ModelPins;
+  budget?: TaskBudget;
+  confirmMainRepo?: boolean;
+};
+
+/** How `task.continue` ended: done, or what the user has to decide first. */
+export type ContinueResult =
+  | { ok: true }
+  | { ok: false; need: 'confirm_main_repo'; changedFiles: string[]; changedFilesUnknown?: true }
+  | { ok: false; need: 'budget'; metric: BudgetMetric; current: number; limit: number }
+  | { ok: false; need: 'missing_branches'; branches: string[] };
 
 export type PendingPermission = {
   requestId: string;
@@ -70,6 +94,8 @@ export type OrchestraState = {
   language: 'en' | 'vi';
   theme: 'light' | 'dark';
   currentScreen: ScreenType;
+  /** Events of the task on the task screen; null on every other screen. */
+  detail: TaskDetailView | null;
   /**
    * Description the host asked to put in the create form (`host.prefillTask`, e.g. New Task from Selection). `key`
    * changes on every prefill so the form starts over; navigating anywhere clears it.
@@ -91,6 +117,10 @@ export type OrchestraState = {
   pushNotice: (kind: NoticeKind, text: string) => void;
   fetchTasks: () => Promise<void>;
   selectTask: (taskId: string) => Promise<void>;
+  /** Selects the task, opens the task screen and loads its events (`task.events`, page by page). */
+  openTask: (taskId: string) => Promise<void>;
+  /** Continues a failed task. What the user must decide first comes back as `{ ok: false, need }`. */
+  continueTask: (taskId: string, options?: ContinueOptions) => Promise<ContinueResult>;
   createTask: (input: {
     title: string;
     description: string;
