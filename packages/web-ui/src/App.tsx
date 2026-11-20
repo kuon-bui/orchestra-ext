@@ -1,7 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import type { TaskBudget } from '@orchestra/protocol';
-import type { Notice, ScreenType } from './store/types.ts';
+import type { ContinueOptions, ContinueResult, Notice, ScreenType } from './store/types.ts';
 import type { OrchestraStoreInstance } from './store/orchestra-store.ts';
 import { noticeOnFailure } from './store/orchestra-store.ts';
 import { translations } from './store/i18n.ts';
@@ -13,6 +13,8 @@ import { detailTask, TaskDetailScreen } from './screens/TaskDetailScreen.tsx';
 import { PermissionScreen } from './screens/PermissionScreen.tsx';
 import { ResultReviewScreen } from './screens/ResultReviewScreen.tsx';
 import { AgentsScreen } from './screens/AgentsScreen.tsx';
+import { ContinueDialog, needsPlanner } from './components/ContinueDialog.tsx';
+import type { ContinueStep } from './components/ContinueDialog.tsx';
 import { Modal } from './components/Modal.tsx';
 import { TESTIDS } from './testids.ts';
 
@@ -23,15 +25,19 @@ export function noticeText(notice: Notice, t: TranslationDict): string {
 }
 
 /**
- * Continue on a failed card. A failure already raised its notice in the store (which then rethrows), so it is not
- * shown twice; a refusal that needs a decision (main repo, budget, branches) shows as a notice until Task 12's dialog.
+ * One `task.continue` call. A failure already raised its notice in the store (which then rethrows), so it comes back
+ * as undefined and is not shown twice; a success is `{ ok: true }`; a refusal that needs a decision (main repo,
+ * budget, branches) comes back for the Continue dialog to ask about.
  */
-export async function continueFromBoard(store: OrchestraStoreInstance, taskId: string): Promise<void> {
+export async function tryContinue(
+  store: OrchestraStoreInstance,
+  taskId: string,
+  options?: ContinueOptions,
+): Promise<ContinueResult | undefined> {
   try {
-    const res = await store.getState().continueTask(taskId);
-    if (!res.ok) store.getState().pushNotice('action_failed', res.need);
+    return await store.getState().continueTask(taskId, options);
   } catch {
-    // already a notice
+    return undefined;
   }
 }
 
@@ -94,8 +100,23 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
   const skipSubtask = (id: string, reason?: string) => noticeOnFailure(store, store.getState().skipSubtask(id, reason));
   const reassignSubtask = (id: string, agent: string) =>
     noticeOnFailure(store, store.getState().reassignSubtask(id, agent));
-  // Task 12 puts the Continue dialog in front of this; until then Continue runs straight away (board and task screen).
-  const continueTask = (id: string) => void continueFromBoard(store, id);
+  // Continue (board card and task screen): a failure before planning asks for the planner first; any other runs at
+  // once and opens the one dialog only when the core needs a decision. A second click while it runs is ignored.
+  const [continueDialog, setContinueDialog] = useState<{ taskId: string; step: ContinueStep } | null>(null);
+  const continuing = useRef(new Set<string>());
+  const continueTask = (id: string) => {
+    if (continuing.current.has(id)) return;
+    if (needsPlanner(store.getState().tasks.find((task) => task.id === id))) {
+      setContinueDialog({ taskId: id, step: { need: 'planner' } });
+      return;
+    }
+    continuing.current.add(id);
+    void tryContinue(store, id)
+      .then((res) => {
+        if (res && !res.ok) setContinueDialog({ taskId: id, step: res });
+      })
+      .finally(() => continuing.current.delete(id));
+  };
   const cancelRun = (id: string) => noticeOnFailure(store, store.getState().cancelRun(id));
 
   const navItems: Array<{ id: ScreenType; label: string }> = [
@@ -299,6 +320,19 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
           />
         )}
       </main>
+
+      {continueDialog && (
+        <ContinueDialog
+          key={continueDialog.taskId}
+          taskId={continueDialog.taskId}
+          task={state.tasks.find((task) => task.id === continueDialog.taskId)}
+          agents={state.agents}
+          initial={continueDialog.step}
+          onContinue={(id, options) => tryContinue(store, id, options)}
+          onClose={() => setContinueDialog(null)}
+          t={t}
+        />
+      )}
 
       {/* Blocking Permission Modal */}
       <Modal

@@ -19,7 +19,14 @@ import {
 } from '../src/components/TaskControls.tsx';
 import { TESTIDS } from '../src/testids.ts';
 import { translations } from '../src/store/i18n.ts';
-import { App, ConnectionBanner, continueFromBoard, noticeText } from '../src/App.tsx';
+import { App, ConnectionBanner, noticeText, tryContinue } from '../src/App.tsx';
+import {
+  ContinueDialogView,
+  continueOptions,
+  defaultPlanner,
+  needsPlanner,
+} from '../src/components/ContinueDialog.tsx';
+import type { ContinueStep } from '../src/components/ContinueDialog.tsx';
 import { createMockBridge } from '../src/bridge/host-bridge.ts';
 import { WebUiRpcClient } from '../src/bridge/rpc-client.ts';
 import { createOrchestraStore } from '../src/store/orchestra-store.ts';
@@ -1072,18 +1079,141 @@ describe('Web UI 7 Canonical Screens', () => {
     });
   });
 
+  describe('Continue dialog (P4.12)', () => {
+    const agent = (id: string, roles: Array<'planner' | 'implementer'>, ready = true) => ({
+      id,
+      transport: 'acp' as const,
+      roles,
+      health: { ready, installed: true, authenticated: true as const },
+    });
+    const agents = [
+      agent('claude', ['planner']),
+      agent('agy', ['planner', 'implementer'], false),
+      agent('codex', ['implementer']),
+      agent('gemini', ['planner']),
+    ];
+    const view = (step: ContinueStep, extra: { planner?: string; budget?: string; busy?: boolean } = {}) =>
+      renderToString(
+        <ContinueDialogView
+          step={step}
+          task={{ failedReason: 'main_repo_modified', createdAt: 0 }}
+          agents={agents}
+          planner={extra.planner ?? ''}
+          onPlannerChange={() => {}}
+          budget={extra.budget ?? ''}
+          onBudgetChange={() => {}}
+          busy={extra.busy ?? false}
+          onSubmit={() => {}}
+          onClose={() => {}}
+          t={t}
+        />,
+      );
+
+    it('confirm_main_repo shows the reason, every changed file and the new baseline, then confirms', () => {
+      const html = view({
+        ok: false,
+        need: 'confirm_main_repo',
+        changedFiles: ['src/a.ts', 'docs/very/long/path/that/must/wrap/in/a/narrow/sidebar.md'],
+      });
+      expect(html).toContain(`data-testid="${TESTIDS.continueDialog}"`);
+      expect(html).toContain(t.failMainRepoModified);
+      expect(html).toContain(`data-testid="${TESTIDS.continueChangedFile(0)}"`);
+      expect(html).toContain('src/a.ts');
+      expect(html).toContain(`data-testid="${TESTIDS.continueChangedFile(1)}"`);
+      expect(html).toContain('Continue will take the current main repo as the new baseline');
+      expect(html).toContain(`data-testid="${TESTIDS.continueConfirm}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.continuePlanner}"`);
+      // Paths wrap inside a narrow sidebar.
+      expect(html).toContain('min-w-0 [overflow-wrap:anywhere]');
+    });
+
+    it('confirm_main_repo with unknown changed files says so and still needs the confirmation', () => {
+      const html = view({
+        ok: false,
+        need: 'confirm_main_repo',
+        changedFiles: [],
+        changedFilesUnknown: true,
+      });
+      expect(html).toContain(t.continueChangedUnknown);
+      expect(html).not.toContain(`data-testid="${TESTIDS.continueChangedFile(0)}"`);
+      expect(html).toContain(`data-testid="${TESTIDS.continueConfirm}"`);
+    });
+
+    it('confirm sends confirmMainRepo, on top of what was chosen before', () => {
+      const step: ContinueStep = { ok: false, need: 'confirm_main_repo', changedFiles: ['a.ts'] };
+      expect(continueOptions({ plannerAgent: 'claude' }, step, { planner: '', budget: '' })).toEqual({
+        plannerAgent: 'claude',
+        confirmMainRepo: true,
+      });
+    });
+
+    it('budget shows the input prefilled with the raised limit and sends it as the metric budget', () => {
+      const step: ContinueStep = { ok: false, need: 'budget', metric: 'usd', current: 5.88, limit: 5 };
+      const html = view(step, { budget: '11' });
+      expect(html).toContain(`data-testid="${TESTIDS.continueBudgetInput}"`);
+      expect(html).toContain('value="11"');
+      expect(html).toContain('$5.88');
+      expect(html).toContain(t.budgetInputUsd);
+      expect(html).not.toContain(t.budgetInputHint.replace('{current}', '$5.88'));
+      expect(continueOptions({}, step, { planner: '', budget: '11' })).toEqual({ budget: { maxUsd: 11 } });
+      const tokens: ContinueStep = { ok: false, need: 'budget', metric: 'tokens', current: 900, limit: 1000 };
+      expect(continueOptions({}, tokens, { planner: '', budget: '2000' })).toEqual({ budget: { maxTokens: 2000 } });
+      // A limit that does not beat the spend shows the hint and cannot be sent.
+      const low = view(step, { budget: '5' });
+      expect(low).toContain(t.budgetInputHint.replace('{current}', '$5.88'));
+      const submit = /<button[^>]*data-testid="continueSubmit"[^>]*>/.exec(low)?.[0] ?? '';
+      expect(submit).toContain('disabled');
+    });
+
+    it('missing_branches lists the branches and offers only Close', () => {
+      const html = view({ ok: false, need: 'missing_branches', branches: ['orchestra/t-1/s-2', 'orchestra/t-1/s-3'] });
+      expect(html).toContain('orchestra/t-1/s-2');
+      expect(html).toContain('orchestra/t-1/s-3');
+      expect(html).toContain(t.continueMissingBranches);
+      expect(html).toContain(`data-testid="${TESTIDS.continueClose}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.continueSubmit}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.continueConfirm}"`);
+      expect(html).toContain('min-w-0 [overflow-wrap:anywhere]');
+    });
+
+    it('planner step for a planning failure: the select offers ready planners and starts on the task planner', () => {
+      expect(needsPlanner({ failedFrom: 'planning' })).toBe(true);
+      expect(needsPlanner({ failedFrom: 'draft' })).toBe(true);
+      expect(needsPlanner({ failedFrom: 'running' })).toBe(false);
+      expect(needsPlanner({})).toBe(false);
+
+      const html = view({ need: 'planner' }, { planner: 'claude' });
+      expect(html).toContain(`data-testid="${TESTIDS.continuePlanner}"`);
+      expect(html).toContain('<option value="claude" selected');
+      expect(html).toContain('<option value="gemini"');
+      // Not ready (agy) and not a planner (codex): not offered.
+      expect(html).not.toContain('value="agy"');
+      expect(html).not.toContain('value="codex"');
+
+      expect(defaultPlanner({ plannerAgent: 'claude' }, agents)).toBe('claude');
+      expect(defaultPlanner({ plannerAgent: 'agy' }, agents)).toBe('');
+      expect(defaultPlanner({}, agents)).toBe('');
+
+      const step: ContinueStep = { need: 'planner' };
+      expect(continueOptions({}, step, { planner: 'gemini', budget: '' })).toEqual({ plannerAgent: 'gemini' });
+      expect(continueOptions({}, step, { planner: '', budget: '' })).toEqual({});
+    });
+  });
+
   describe('App shell (P2.19)', () => {
     const appStore = () => {
       const bridge = createMockBridge();
       return createOrchestraStore({ client: new WebUiRpcClient(bridge), bridge });
     };
 
-    it('a failed Continue shows one notice, not two; a refusal that needs a decision shows its need', async () => {
+    it('a failed Continue shows one notice, not two; a refusal that needs a decision comes back to the dialog', async () => {
+      const sent: Array<{ method: string; params: unknown }> = [];
       const answer = (reply: (method: string) => unknown) => {
         const bridge = createMockBridge();
         bridge.onHostReceive((raw) => {
-          const msg = raw as { method?: string; id?: string };
+          const msg = raw as { method?: string; id?: string; params?: unknown };
           if (!msg.method) return;
+          sent.push({ method: msg.method, params: msg.params });
           Promise.resolve().then(() => {
             try {
               bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result: reply(msg.method!) });
@@ -1097,18 +1227,31 @@ describe('Web UI 7 Canonical Screens', () => {
       const failing = answer(() => {
         throw { code: -32000, message: 'task is not failed' };
       });
-      await continueFromBoard(failing, 't-1');
+      expect(await tryContinue(failing, 't-1')).toBeUndefined();
       expect(failing.getState().notices.map((n) => n.text)).toEqual(['task is not failed']);
 
       const needy = answer(() => {
         throw { code: -32602, message: 'confirm_main_repo', data: { changedFiles: ['a.ts'] } };
       });
-      await continueFromBoard(needy, 't-1');
-      expect(needy.getState().notices.map((n) => n.text)).toEqual(['confirm_main_repo']);
+      expect(await tryContinue(needy, 't-1')).toEqual({
+        ok: false,
+        need: 'confirm_main_repo',
+        changedFiles: ['a.ts'],
+      });
+      expect(needy.getState().notices).toEqual([]);
 
       const fine = answer(() => ({}));
-      await continueFromBoard(fine, 't-1');
+      expect(await tryContinue(fine, 't-1')).toEqual({ ok: true });
       expect(fine.getState().notices).toEqual([]);
+
+      // The confirmation goes to the core as `confirmMainRepo: true`, next to what the user chose before.
+      sent.length = 0;
+      await tryContinue(fine, 't-1', { confirmMainRepo: true, plannerAgent: 'claude' });
+      expect(sent.find((m) => m.method === 'task.continue')?.params).toEqual({
+        taskId: 't-1',
+        confirmMainRepo: true,
+        plannerAgent: 'claude',
+      });
     });
 
     it('shows a failed action message literally, even with $& or $1 in it (M3)', () => {

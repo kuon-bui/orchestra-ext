@@ -89,7 +89,7 @@ export function resumeBudget(pause: PauseInfo | undefined, value: number): TaskB
 }
 
 /** The text of the budget input as a number; an empty or non-numeric text is NaN. */
-function parseAmount(text: string): number {
+export function parseAmount(text: string): number {
   return text.trim() === '' ? Number.NaN : Number(text);
 }
 

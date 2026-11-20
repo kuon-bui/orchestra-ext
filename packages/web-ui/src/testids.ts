@@ -50,4 +50,11 @@ export const TESTIDS = {
   permissionOpen: (requestId: string) => `permissionOpen-${requestId}`,
   integrationBlock: 'integrationBlock',
   openResult: 'openResult',
+  continueDialog: 'continueDialog',
+  continueConfirm: 'continueConfirm',
+  continueSubmit: 'continueSubmit',
+  continueClose: 'continueClose',
+  continueChangedFile: (i: number) => `continueChangedFile-${i}`,
+  continueBudgetInput: 'continueBudgetInput',
+  continuePlanner: 'continuePlanner',
 } as const;
