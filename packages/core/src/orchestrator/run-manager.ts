@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { AgentEvent, ConfigV1, ModelSource, RunKind, SessionMode } from '@orchestra/protocol';
+import { SERVICE_MESSAGE_DETECTORS } from '../agents/agy-executable.ts';
 import type { AgentAdapter, AgentSession, SessionHooks } from '../agents/types.ts';
 import type { BudgetTracker } from '../policy/budget-tracker.ts';
 import { permissionModeOf } from '../policy/permission-broker.ts';
@@ -71,6 +72,23 @@ export function runTimeouts(config: ConfigV1): NonNullable<StartRunInput['timeou
   return {
     idleTimeoutMs: ms(config.limits?.runIdleTimeoutSec),
     hardTimeoutMs: ms(config.limits?.runHardTimeoutSec),
+  };
+}
+
+/**
+ * An agent can answer a turn with an account notice instead of working (agy: "This service has been disabled
+ * ..."), and still end the turn normally. Such a turn, with no tool call, is the agent being unavailable, not a result.
+ */
+function withServiceMessage(agentId: string, toolCalls: number, outcome: RunOutcome): RunOutcome {
+  if (outcome.state !== 'succeeded' || toolCalls > 0) return outcome;
+  const detect = Object.hasOwn(SERVICE_MESSAGE_DETECTORS, agentId) ? SERVICE_MESSAGE_DETECTORS[agentId] : undefined;
+  const text = detect?.(outcome.finalText);
+  if (text === undefined) return outcome;
+  return {
+    state: 'failed',
+    stopReason: `service_message: ${text}`,
+    finalText: outcome.finalText,
+    error: { kind: 'unavailable', message: 'service_message', detail: { text } },
   };
 }
 
@@ -153,6 +171,7 @@ export class RunManager {
     let done: DoneEvent | undefined;
     let error: unknown;
     let partialText = '';
+    let toolCalls = 0;
 
     const note = (record: Omit<TranscriptRecord, 'ts'>): void => {
       try {
@@ -225,6 +244,7 @@ export class RunManager {
           for await (const event of session!.prompt({ text }, active.controller.signal)) {
             note({ dir: 'event', data: event });
             if (event.kind === 'done') done = event;
+            else if (event.kind === 'tool_call') toolCalls++;
             else if (event.kind === 'message' && event.channel === 'answer') partialText += event.text;
             out.push(event);
           }
@@ -255,7 +275,7 @@ export class RunManager {
       log.warn('closing the agent session failed', { error: String(e) });
     }
 
-    const outcome = classifyRunEnd({ done, error, partialText });
+    const outcome = withServiceMessage(input.agentId, toolCalls, classifyRunEnd({ done, error, partialText }));
     try {
       this.finish(runId, input, outcome);
     } catch (e) {

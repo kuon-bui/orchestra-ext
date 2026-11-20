@@ -19,6 +19,13 @@ export type RunFailure =
   | 'model_failed'
   | 'failed';
 
+/** Why an agent counts as unavailable; a service message carries the agent's own line (`service_message: <line>`). */
+export function unavailableDetail(outcome: RunOutcome): string {
+  const message = outcome.error?.message ?? 'agent unavailable';
+  const text = (outcome.error?.detail as { text?: unknown } | undefined)?.text;
+  return message === 'service_message' && typeof text === 'string' ? `${message}: ${text}` : message;
+}
+
 export function classifyFailure(outcome: RunOutcome): RunFailure {
   if (outcome.error?.kind === 'model') {
     if (outcome.error.message === 'model_unavailable' || outcome.error.message === 'model_mismatch') {
@@ -97,7 +104,7 @@ export function nextStep(
       return { step: { kind: 'pause' }, counters };
     case 'unavailable':
       return {
-        step: { kind: 'unavailable', detail: outcome.error?.message ?? 'agent unavailable' },
+        step: { kind: 'unavailable', detail: unavailableDetail(outcome) },
         counters,
       };
     case 'timed_out':

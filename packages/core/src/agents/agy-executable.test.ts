@@ -2,7 +2,12 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AGY_HINT, resolveAgyCommand } from './agy-executable.ts';
+import {
+  AGY_HINT,
+  SERVICE_MESSAGE_DETECTORS,
+  detectAgyServiceMessage,
+  resolveAgyCommand,
+} from './agy-executable.ts';
 
 const never = (): boolean => false;
 
@@ -70,5 +75,37 @@ describe('resolveAgyCommand (fallbacks)', () => {
 
   it('tells the user how to install and sign in', () => {
     expect(AGY_HINT).toBe('Install Antigravity CLI and sign in: run `agy acp --login` (or open `agy` once)');
+  });
+});
+
+describe('detectAgyServiceMessage', () => {
+  const BAN =
+    '⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal…';
+
+  it('detects the G3 ban text', () => {
+    expect(detectAgyServiceMessage(BAN)).toBe(BAN);
+    expect(detectAgyServiceMessage(`\n  ${BAN}\nMore detail on a second line.\n`)).toBe(BAN);
+  });
+
+  it('matches each of the patterns and cuts the line to 200 characters', () => {
+    expect(detectAgyServiceMessage('Please submit an appeal')).toBe('Please submit an appeal');
+    expect(detectAgyServiceMessage('Blocked for violation of the terms of service')).toBe(
+      'Blocked for violation of the terms of service',
+    );
+    expect(detectAgyServiceMessage(`This service has been disabled ${'x'.repeat(300)}`)).toHaveLength(200);
+  });
+
+  it('ignores an answer that only starts with ⚠', () => {
+    expect(detectAgyServiceMessage('⚠ Careful: this changes the schema. Done.')).toBeUndefined();
+  });
+
+  it('ignores a normal report', () => {
+    expect(detectAgyServiceMessage('Implementation complete. Added src/a.txt and ran the tests.')).toBeUndefined();
+    expect(detectAgyServiceMessage('')).toBeUndefined();
+  });
+
+  it('is registered for agy only', () => {
+    expect(SERVICE_MESSAGE_DETECTORS.agy).toBe(detectAgyServiceMessage);
+    expect(Object.keys(SERVICE_MESSAGE_DETECTORS)).toEqual(['agy']);
   });
 });

@@ -347,6 +347,46 @@ describe('RunManager with the mock agent', () => {
     await rm.cancel(runId);
   });
 
+  const BAN =
+    '⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal…';
+
+  it('an agy turn with only a service message fails as unavailable', async () => {
+    const adapter = mockAdapter({ prompts: [[{ say: BAN }]] }, scratch.path, { id: 'agy' });
+    const { runId, done } = manager(adapter).start(input(adapter));
+    const outcome = await done;
+
+    expect(outcome).toMatchObject({
+      state: 'failed',
+      stopReason: `service_message: ${BAN}`,
+      error: { kind: 'unavailable', message: 'service_message', detail: { text: BAN } },
+    });
+    expect(fx.store.runs.get(runId)).toMatchObject({
+      state: 'failed',
+      stopReason: `service_message: ${BAN}`,
+    });
+    expect(stored().at(-1)?.payload).toMatchObject({
+      state: 'failed',
+      stopReason: `service_message: ${BAN}`,
+      error: { kind: 'unavailable', message: 'service_message' },
+    });
+  });
+
+  it('the same text after a tool call stays succeeded', async () => {
+    const adapter = mockAdapter(
+      { prompts: [[{ tool: { title: 'Read file', status: 'completed' } }, { say: BAN }]] },
+      scratch.path,
+      { id: 'agy' },
+    );
+    const outcome = await manager(adapter).start(input(adapter)).done;
+    expect(outcome).toMatchObject({ state: 'succeeded', stopReason: 'end_turn' });
+  });
+
+  it('the same text from an agent without a detector stays succeeded', async () => {
+    const adapter = mockAdapter({ prompts: [[{ say: BAN }]] }, scratch.path);
+    const outcome = await manager(adapter).start(input(adapter)).done;
+    expect(outcome).toMatchObject({ state: 'succeeded', stopReason: 'end_turn' });
+  });
+
   it('an unknown agent fails the run instead of throwing', async () => {
     const adapter = new ScriptedAdapter();
     const rm = manager(adapter);

@@ -5,7 +5,7 @@ import type { ReviewV1, SubtaskRecord, SubtaskState } from '@orchestra/protocol'
 import { DEFAULT_CONFIG } from '../config/defaults.ts';
 import { TASK_FILE, buildTaskFile } from './context-builder.ts';
 import type { EngineModules, ReviewEngine } from './engine.ts';
-import { classifyFailure, nextStep, NO_RETRIES, RATE_LIMIT_DELAYS_MS } from './failure-policy.ts';
+import { classifyFailure, nextStep, NO_RETRIES, RATE_LIMIT_DELAYS_MS, unavailableDetail } from './failure-policy.ts';
 import { buildPrompt } from './prompts.ts';
 import { RESULT_FILE, buildCorrectionPrompt, extractResult, hasNoResult, missingResultPrompt } from './result-extractor.ts';
 import { runTimeouts } from './run-manager.ts';
@@ -239,7 +239,8 @@ class DefaultReviewEngine implements ReviewEngine {
     const { selector, scheduler, store, registry, logger } = this.modules;
     const subtask = this.subtask(subtaskId);
     const failure = classifyFailure(outcome);
-    const detail = outcome.error?.message ?? outcome.stopReason ?? outcome.state;
+    const detail =
+      failure === 'unavailable' ? unavailableDetail(outcome) : (outcome.error?.message ?? outcome.stopReason ?? outcome.state);
     const failedModel =
       reviewer.model ??
       store.runs.get(runId)?.model ??

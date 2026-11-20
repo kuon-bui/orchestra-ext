@@ -7,7 +7,7 @@ import { newId } from '../util/ids.ts';
 import { createKeyedMutex } from '../util/mutex.ts';
 import { TASK_FILE, buildTaskFile } from './context-builder.ts';
 import type { EngineModules, Integrator, MergeOutcome } from './engine.ts';
-import { classifyFailure, nextStep, NO_RETRIES, RATE_LIMIT_DELAYS_MS } from './failure-policy.ts';
+import { classifyFailure, nextStep, NO_RETRIES, RATE_LIMIT_DELAYS_MS, unavailableDetail } from './failure-policy.ts';
 import { buildPrompt } from './prompts.ts';
 import { RESULT_FILE } from './result-extractor.ts';
 import { runTimeouts } from './run-manager.ts';
@@ -366,7 +366,8 @@ class DefaultIntegrator implements Integrator {
       await this.modules.workspace.commitAll(worktree, `[orchestra] integrate_fix ${round} (${agentId})`);
     } else {
       const failureKind = classifyFailure(outcome);
-      const detail = outcome.error?.message ?? outcome.stopReason ?? outcome.state;
+      const detail =
+        failureKind === 'unavailable' ? unavailableDetail(outcome) : (outcome.error?.message ?? outcome.stopReason ?? outcome.state);
       if (failureKind === 'unavailable') registry.markUnavailable(agentId, detail);
       logger.warn('integrator: integrate_fix run did not succeed', {
         taskId,

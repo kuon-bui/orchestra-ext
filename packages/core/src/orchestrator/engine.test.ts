@@ -787,6 +787,33 @@ describe('fix-round findings', () => {
     expectSlotsBalanced(h, task.id);
   });
 
+  it('a service message reassigns the subtask and marks agy unhealthy', async () => {
+    const ban =
+      '⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal…';
+    // The mock agent stands in for agy; the real command is never launched.
+    const h = start({
+      agents: {
+        agy: { scenario: { prompts: [[{ say: ban }]] } },
+        beta: { scenario: IMPLEMENT },
+      },
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    expect(subtaskOf(task.id, 'S1')).toMatchObject({ state: 'merged', assignedAgent: 'beta' });
+    expect(runsOf(task.id).map((r) => [r.agentId, r.state])).toEqual([
+      ['agy', 'failed'],
+      ['beta', 'succeeded'],
+    ]);
+    expect(runsOf(task.id)[0]?.stopReason).toBe(`service_message: ${ban}`);
+    expect(h.engine.registry.healthState('agy')).toBe('unhealthy');
+    expect(h.engine.registry.cachedHealth('agy')?.detail).toBe(`service_message: ${ban}`);
+    expect(lastReason(task.id, 'subtask.state_changed', 'ready')).toBe(
+      `agy unavailable (service_message: ${ban}); reassigning`,
+    );
+    expectSlotsBalanced(h, task.id);
+  });
+
   it('blocks the subtask with no_agent when no implementer can start', async () => {
     const missing = path.join(home, 'no-such-agent');
     const h = start({
