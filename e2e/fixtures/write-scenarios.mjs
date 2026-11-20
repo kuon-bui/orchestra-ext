@@ -347,11 +347,11 @@ const implementSlow = {
   ],
 };
 
-// Slow enough for the continue test to modify the main repo while it runs.
+// Slow enough for the continue test to wait for S1 to merge and then modify the main repo while this runs.
 const implementOtherSlow = {
   prompts: [
     [
-      { sleep: 3000 },
+      { sleep: 8000 },
       { writeFile: { path: 'src/other.txt', content: 'other\n', via: 'direct' } },
       {
         result: {
@@ -618,7 +618,7 @@ write('budget', 'mock-codex', {
 });
 write('budget', 'mock-reviewer', { 'review.json': reviewApprove });
 
-// S1 and S2 in parallel; S2 sleeps before writing, so the test can modify the main repo meanwhile.
+// S1 and S2 in parallel; S2 sleeps 8 s before writing, so S1 is merged before the test modifies the main repo.
 write('continue', 'mock-claude', {
   'plan.json': planReviewFix2,
   'implement-S1.json': implementNote,

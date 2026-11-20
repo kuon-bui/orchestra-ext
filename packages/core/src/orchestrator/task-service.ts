@@ -196,16 +196,11 @@ export class TaskService {
   /**
    * Validates the pins a user wrote (`task.create`, `task.continue`) and resolves them for storage; a plan
    * pin without an agent takes `plannerAgent`. InvalidParams when a pin is wrong or the plan pin names an
-   * agent other than `plannerAgent`. `stored`: the task's pins the result is merged into (continue), whose
-   * plan pin is checked too when no new one is given, since it would still decide the planner.
+   * agent other than `plannerAgent`.
    */
-  async resolveTaskPins(
-    raw: RawPins | undefined,
-    plannerAgent?: string,
-    stored?: ModelPins,
-  ): Promise<ModelPins | undefined> {
+  async resolveTaskPins(raw: RawPins | undefined, plannerAgent?: string): Promise<ModelPins | undefined> {
     const models = await this.resolveModels(raw, plannerAgent);
-    const pinAgent = (models?.plan ?? stored?.plan)?.agent;
+    const pinAgent = models?.plan?.agent;
     if (plannerAgent && pinAgent && pinAgent !== plannerAgent) {
       throw new OrchestraError(
         ErrorCodes.InvalidParams,
@@ -305,7 +300,8 @@ export class TaskService {
   /**
    * Takes a `failed` task back to the state it failed from (P4 spec §5.3), in one transaction:
    * - InvalidState unless the task is `failed` and its `failedFrom` is known (`failedFromOf`).
-   * - Merges `budget` and `models` into the task's own and replaces `plannerAgent`.
+   * - Merges `budget` and `models` into the task's own and replaces `plannerAgent`; a new `plannerAgent`
+   *   without a new `plan` pin drops a stored `plan` pin of another agent.
    * - Unless the target is `draft`/`planning`, first revives the subtasks the failure interrupted
    *   (`reviveInterrupted`), then moves the task (`reason: 'user continue'`, payload `failedReason` and
    *   the client). Branches, budget limits and the main-repo confirmation are for the engine to check.
@@ -329,7 +325,18 @@ export class TaskService {
         const patch: Partial<TaskRow> = {};
         if (options.budget !== undefined) patch.budget = { ...(task.budget ?? {}), ...options.budget };
         if (options.plannerAgent !== undefined) patch.plannerAgent = options.plannerAgent;
-        if (options.models !== undefined) patch.models = { ...(task.models ?? {}), ...options.models };
+        // A new planner without a new plan pin: the stored plan pin named the old agent's model, and it would
+        // still decide the planner (it wins over `plannerAgent`), so it goes.
+        const dropPlanPin =
+          options.plannerAgent !== undefined &&
+          options.models?.plan === undefined &&
+          task.models?.plan !== undefined &&
+          task.models.plan.agent !== options.plannerAgent;
+        if (options.models !== undefined || dropPlanPin) {
+          const models: ModelPins = { ...(task.models ?? {}), ...(options.models ?? {}) };
+          if (dropPlanPin) delete models.plan;
+          patch.models = models;
+        }
         if (Object.keys(patch).length > 0) this.store.tasks.update(taskId, patch);
         if (to !== 'draft' && to !== 'planning') this.reviveInterrupted(append, taskId);
         const { client } = options;

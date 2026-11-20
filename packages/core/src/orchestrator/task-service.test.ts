@@ -727,6 +727,44 @@ describe('failing and continuing', () => {
     expect(continued).toMatchObject(expected);
     expect(store.tasks.get(task.id)).toMatchObject(expected);
   });
+
+  it('continueTask with only a new plannerAgent drops the plan pin of the old planner', async () => {
+    const task = await service.createTask(
+      input({
+        plannerAgent: 'router',
+        models: { plan: { model: 'cx/b' }, implement: { model: 'ds/a' } },
+      }),
+    );
+    expect(store.tasks.get(task.id)?.models?.plan).toEqual({ agent: 'router', model: 'cx/b' });
+    await service.transitionTask(task.id, 'planning');
+    await service.transitionTask(task.id, 'failed', 'planning failed');
+
+    const continued = await service.continueTask(task.id, { plannerAgent: 'other' });
+    expect(continued.state).toBe('planning');
+    const row = store.tasks.get(task.id)!;
+    expect(row.plannerAgent).toBe('other');
+    expect(row.models).toEqual({ implement: { agent: 'router', model: 'ds/a' } });
+  });
+
+  it('continueTask keeps the plan pin when the planner it names stays', async () => {
+    const task = await service.createTask(input({ plannerAgent: 'router', models: { plan: { model: 'cx/b' } } }));
+    await service.transitionTask(task.id, 'planning');
+    await service.transitionTask(task.id, 'failed', 'planning failed');
+
+    await service.continueTask(task.id, { plannerAgent: 'router' });
+    expect(store.tasks.get(task.id)?.models).toEqual({ plan: { agent: 'router', model: 'cx/b' } });
+  });
+
+  it('resolveTaskPins refuses a new plan pin that names another agent than plannerAgent', async () => {
+    const err = await rejection(service.resolveTaskPins({ plan: { agent: 'router', model: 'cx/b' } }, 'other'));
+    expect(err).toMatchObject({
+      code: ErrorCodes.InvalidParams,
+      data: { pinAgent: 'router', plannerAgent: 'other' },
+    });
+    await expect(service.resolveTaskPins({ plan: { model: 'cx/b' } }, 'router')).resolves.toEqual({
+      plan: { agent: 'router', model: 'cx/b' },
+    });
+  });
 });
 
 describe('transitionSubtask', () => {

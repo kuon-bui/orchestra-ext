@@ -16,7 +16,12 @@ describe('continue scenario (core only)', () => {
   });
 
   it('a task failed by main_repo_modified continues to awaiting_user_review', async () => {
-    h = await startCoreHarness({ scenarioCase: 'continue', verify: ['node --test'] });
+    // S2's implement run sleeps 8 s: longer than the harness's default idle and hard timeouts.
+    h = await startCoreHarness({
+      scenarioCase: 'continue',
+      verify: ['node --test'],
+      limits: { runHardTimeoutSec: 30, runIdleTimeoutSec: 20 },
+    });
     const harness = h;
     const { taskId } = await harness.client.call('task.create', {
       title: 'continue',
@@ -24,16 +29,21 @@ describe('continue scenario (core only)', () => {
       mode: 'auto',
     });
 
-    // S2's implement run sleeps 3 s before writing: the user edits a tracked file meanwhile.
+    // S1 is merged while S2's implement run still sleeps (8 s): then the user edits a tracked file.
     const deadline = Date.now() + 60_000;
     for (;;) {
       const detail = await harness.client.call('task.get', { taskId });
+      const s1 = detail.subtasks.find((s) => s.key === 'S1');
       const s2 = detail.subtasks.find((s) => s.key === 'S2');
-      const running = detail.runs.some(
+      const s2Running = detail.runs.some(
         (r) => r.subtaskId === s2?.id && r.kind === 'implement' && r.state === 'running',
       );
-      if (running) break;
-      if (Date.now() > deadline) throw new Error(`S2 implement never ran; task is ${detail.task.state}`);
+      if (s1?.state === 'merged' && s2Running) break;
+      if (Date.now() > deadline) {
+        throw new Error(
+          `S1 never merged while S2 ran; task is ${detail.task.state}, S1 is ${s1?.state}, S2 is ${s2?.state}`,
+        );
+      }
       await new Promise((r) => setTimeout(r, 100));
     }
     appendFileSync(path.join(harness.repo.path, 'README.md'), 'edited by the user\n');
@@ -49,6 +59,10 @@ describe('continue scenario (core only)', () => {
       failedFrom: 'running',
       failedReason: 'main_repo_modified',
     });
+    // What was merged before the failure stays merged; S2's run was the one cut short.
+    const atFailure = new Map(failed.subtasks.map((s) => [s.key, s.state]));
+    expect(atFailure.get('S1')).toBe('merged');
+    expect(['failed', 'cancelled']).toContain(atFailure.get('S2'));
     harness.repo.git(['checkout', '--', 'README.md']);
 
     await harness.client.call('task.continue', { taskId, confirmMainRepo: true });
@@ -75,7 +89,13 @@ describe('continue scenario (core only)', () => {
       (e) => e.seq > continued!.seq && e.type === 'run.started' && payload(e)['kind'] === 'plan',
     );
     expect(planAfter).toEqual([]);
-    // Nothing that was merged ever left `merged`.
+    // Nothing that was merged ever left `merged`: S1, merged before the failure, stayed merged to the end.
+    const s1Id = done.subtasks.find((s) => s.key === 'S1')!.id;
+    const s1Changes = own.filter(
+      (e) => e.type === 'subtask.state_changed' && payload(e)['subtaskId'] === s1Id,
+    );
+    expect(s1Changes.at(-1) && payload(s1Changes.at(-1)!)).toMatchObject({ to: 'merged' });
+    expect(s1Changes.filter((e) => e.seq > continued!.seq)).toEqual([]);
     expect(own.filter((e) => e.type === 'subtask.state_changed' && payload(e)['from'] === 'merged')).toEqual(
       [],
     );

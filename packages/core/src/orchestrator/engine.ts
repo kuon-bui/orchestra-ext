@@ -663,7 +663,7 @@ export class Engine {
       await this.windDown(taskId);
       const { task, to } = failedTask();
       const plannerAgent = options.plannerAgent ?? task.plannerAgent;
-      const models = await this.taskService.resolveTaskPins(options.models, plannerAgent, task.models);
+      const models = await this.taskService.resolveTaskPins(options.models, plannerAgent);
       if (task.failedReason?.startsWith(MAIN_REPO_MODIFIED) && options.confirmMainRepo !== true) {
         const changedFiles = this.taskService.failurePayloadOf(taskId)?.['changedFiles'];
         throw new OrchestraError(

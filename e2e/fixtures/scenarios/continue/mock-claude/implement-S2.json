@@ -2,7 +2,7 @@
   "prompts": [
     [
       {
-        "sleep": 3000
+        "sleep": 8000
       },
       {
         "writeFile": {

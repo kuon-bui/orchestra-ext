@@ -1486,6 +1486,23 @@ describe('continue a failed task (P4.4)', () => {
     });
   });
 
+  it('continue refuses a new plan pin that names another agent than the new planner', async () => {
+    const h = startFailing();
+    const task = await failedTask(h);
+    await expect(
+      h.engine.continueTask(task.id, {
+        plannerAgent: 'alpha',
+        models: { plan: { agent: 'planner', model: 'm1' } },
+        confirmMainRepo: true,
+      }),
+    ).rejects.toMatchObject({
+      code: ErrorCodes.InvalidParams,
+      data: { pinAgent: 'planner', plannerAgent: 'alpha' },
+    });
+    expect(taskOf(task.id)).toMatchObject({ state: 'failed' });
+    expect(taskOf(task.id).plannerAgent).toBeUndefined();
+  });
+
   it('continue refuses missing branches', async () => {
     const h = startFailing();
     const task = await failedTask(h);
