@@ -14,7 +14,7 @@ import type { CoreLockData } from './lock.ts';
 import { readCoreLock } from './lock.ts';
 
 /** The extension's version, sent in `hello`. Release Please keeps it in step with package.json. */
-export const CLIENT_VERSION = '0.2.0'; // x-release-please-version
+export const CLIENT_VERSION = '0.3.0'; // x-release-please-version
 
 /** Something that reports a failed spawn (a ChildProcess emits `error`, for example EACCES or ENOENT). */
 export type SpawnedCore = { on(event: 'error', listener: (err: Error) => void): unknown };
