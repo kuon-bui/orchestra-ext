@@ -54,6 +54,10 @@ export type AgentConfigV1 = {
   args?: string[];
   env?: Record<string, string>;
   output?: 'json' | 'stream-json' | 'text';
+  /** Headless only: dotted path (`a.b.c`) to the final answer in the JSON output; default `result`. */
+  answerPath?: string;
+  /** Headless only: arguments for the health check (e.g. `['--version']`); a health check never sends a prompt. */
+  healthArgs?: string[];
   roles?: AgentRole[];
   maxConcurrent?: number;
   model?: string;

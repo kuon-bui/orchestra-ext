@@ -452,6 +452,73 @@ describe('createConfiguredRegistry', () => {
   });
 });
 
+describe('headless agents review only', () => {
+  const build = (agent: Record<string, unknown>) =>
+    buildRegistryAgentConfigs({
+      config: { version: 1, agents: { h: { transport: 'headless', command: 'cli', ...agent } } } as never,
+      errors: [],
+      warnings: [],
+      sources: [],
+      untrustedAgents: [],
+      untrustedVerify: false,
+    }).find((c) => c.id === 'h');
+
+  it('defaults to reviewer and stream-json, with nothing dropped', () => {
+    const h = build({});
+    expect(h).toMatchObject({ roles: ['reviewer'], output: 'stream-json' });
+    expect(h).not.toHaveProperty('droppedRoles');
+  });
+
+  it('drops planner and implementer and keeps reviewer', () => {
+    expect(build({ roles: ['planner', 'implementer', 'reviewer'] })).toMatchObject({
+      roles: ['reviewer'],
+      droppedRoles: ['planner', 'implementer'],
+    });
+  });
+
+  it('leaves no role when only implementer is configured', () => {
+    expect(build({ roles: ['implementer'] })).toMatchObject({ roles: [], droppedRoles: ['implementer'] });
+  });
+
+  it('keeps a configured reviewer-only list without dropped roles', () => {
+    const h = build({ roles: ['reviewer'] });
+    expect(h?.roles).toEqual(['reviewer']);
+    expect(h).not.toHaveProperty('droppedRoles');
+  });
+
+  it('copies output, answerPath, healthArgs and the timeouts', () => {
+    expect(
+      build({
+        output: 'json',
+        answerPath: 'response',
+        healthArgs: ['--version'],
+        idleTimeoutSec: 120,
+        hardTimeoutSec: 900,
+      }),
+    ).toMatchObject({
+      output: 'json',
+      answerPath: 'response',
+      healthArgs: ['--version'],
+      idleTimeoutSec: 120,
+      hardTimeoutSec: 900,
+    });
+  });
+
+  it('leaves ACP agents unchanged', () => {
+    const acp = buildRegistryAgentConfigs({
+      config: { version: 1, agents: { a: { transport: 'acp', command: 'x', output: 'json' } } } as never,
+      errors: [],
+      warnings: [],
+      sources: [],
+      untrustedAgents: [],
+      untrustedVerify: false,
+    }).find((c) => c.id === 'a');
+    expect(acp?.roles).toEqual(['implementer']);
+    expect(acp).not.toHaveProperty('output');
+    expect(acp).not.toHaveProperty('droppedRoles');
+  });
+});
+
 describe('built-in agy', () => {
   const loaded = (agents: Record<string, unknown>) => ({
     config: { ...DEFAULT_CONFIG, agents: { ...DEFAULT_CONFIG.agents, ...agents } } as never,

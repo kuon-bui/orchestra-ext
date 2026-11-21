@@ -23,6 +23,16 @@ export type AgentConfig = {
   args?: string[];
   env?: Record<string, string>;
   roles: AgentRole[];
+  /** Headless only: roles removed from the configured list because headless agents only review. */
+  droppedRoles?: AgentRole[];
+  /** Headless only: how the CLI prints its answer. */
+  output?: AgentConfigV1['output'];
+  /** Headless only: dotted path to the final answer in the JSON output. */
+  answerPath?: string;
+  /** Headless only: arguments for the health check; a health check never sends a prompt. */
+  healthArgs?: string[];
+  idleTimeoutSec?: number;
+  hardTimeoutSec?: number;
   maxConcurrent: number;
   model?: string;
   modelTiers?: AgentConfigV1['modelTiers'];

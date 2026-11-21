@@ -43,6 +43,8 @@
               "integrate_fix": { "type": "string", "minLength": 1 }
             }
           },
+          "answerPath": { "type": "string", "minLength": 1 },
+          "healthArgs": { "type": "array", "items": { "type": "string" } },
           "idleTimeoutSec": { "type": "integer", "minimum": 1 },
           "hardTimeoutSec": { "type": "integer", "minimum": 1 },
           "sessionModes": {
