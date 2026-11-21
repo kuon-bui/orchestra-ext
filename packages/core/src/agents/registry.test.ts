@@ -10,6 +10,7 @@ import { DEFAULT_CONFIG } from '../config/defaults.ts';
 import { AGY_HINT } from './agy-executable.ts';
 import { AgentRegistry, builtinAgents, resolveBundledBin } from './registry.ts';
 import type { AgentConfig } from './registry.ts';
+import type { HealthStatus } from '@orchestra/protocol';
 import type { InstallStatus, PrepareMode } from './types.ts';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -111,7 +112,7 @@ describe('builtin agents', () => {
       transport: 'acp',
       roles: ['implementer', 'reviewer'],
       maxConcurrent: 2,
-      sessionModes: { read_only: 'plan', ask: 'default', allow_listed: 'default' },
+      sessionModes: { read_only: 'default', ask: 'default', allow_listed: 'default' },
       hint: AGY_HINT,
     });
   });
@@ -304,5 +305,57 @@ describe('builtin agents', () => {
     expect(registryWithModels.models('mock')).toBeUndefined();
     await registryWithModels.ensureHealth(['mock']);
     expect(registryWithModels.models('mock')).toEqual(['cx/gpt-6-luna', 'ds/deepseek-v4-flash']);
+  });
+});
+
+describe('on-demand probes (P4.7)', () => {
+  const ready: HealthStatus = { ready: true, installed: true, authenticated: true };
+  const setup = (wanted?: (id: string) => boolean) => {
+    const probed: string[] = [];
+    const registry = new AgentRegistry([mock({ id: 'claude' }), mock({ id: 'agy' })], {
+      probe: async (config) => {
+        probed.push(config.id);
+        return ready;
+      },
+      ...(wanted ? { wanted } : {}),
+    });
+    return { registry, probed };
+  };
+
+  it('default probes skip agy when it is not wanted', async () => {
+    const { registry, probed } = setup(() => false);
+    await registry.ensureHealth();
+    await registry.refreshHealth();
+    expect(probed.filter((id) => id === 'agy')).toHaveLength(0);
+    expect(probed.filter((id) => id === 'claude')).toHaveLength(2);
+    const infos = await registry.listAgents();
+    expect(infos.find((a) => a.id === 'agy')?.health).toMatchObject({
+      ready: false,
+      authenticated: 'unknown',
+      detail: 'health not checked yet',
+    });
+    expect(probed).not.toContain('agy');
+    expect(registry.healthState('agy')).toBe('unknown');
+  });
+
+  it('skips agy when no wanted function is given', async () => {
+    const { registry, probed } = setup();
+    await registry.ensureHealth();
+    expect(probed).toEqual(['claude']);
+  });
+
+  it('probes agy when wanted', async () => {
+    const { registry, probed } = setup((id) => id === 'agy');
+    await registry.ensureHealth();
+    expect(probed.sort()).toEqual(['agy', 'claude']);
+    expect(registry.isHealthy('agy')).toBe(true);
+  });
+
+  it('agents.check probes agy anyway', async () => {
+    const { registry, probed } = setup(() => false);
+    await registry.refreshHealth(['agy'], 'check');
+    expect(probed).toEqual(['agy']);
+    await registry.ensureHealth(['agy']);
+    expect(registry.isHealthy('agy')).toBe(true);
   });
 });

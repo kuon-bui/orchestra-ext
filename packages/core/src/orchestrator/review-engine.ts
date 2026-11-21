@@ -5,13 +5,13 @@ import type { ReviewV1, SubtaskRecord, SubtaskState } from '@orchestra/protocol'
 import { DEFAULT_CONFIG } from '../config/defaults.ts';
 import { TASK_FILE, buildTaskFile } from './context-builder.ts';
 import type { EngineModules, ReviewEngine } from './engine.ts';
-import { classifyFailure, nextStep, NO_RETRIES, RATE_LIMIT_DELAYS_MS } from './failure-policy.ts';
+import { classifyFailure, nextStep, NO_RETRIES, RATE_LIMIT_DELAYS_MS, unavailableDetail } from './failure-policy.ts';
 import { buildPrompt } from './prompts.ts';
 import { RESULT_FILE, buildCorrectionPrompt, extractResult, hasNoResult, missingResultPrompt } from './result-extractor.ts';
 import { runTimeouts } from './run-manager.ts';
 import type { RunOutcome } from './run-outcome.ts';
 import type { ReviewerChoice } from './scheduler.ts';
-import { TERMINAL_TASK_STATES } from './state-machine.ts';
+import { MAIN_REPO_MODIFIED, TERMINAL_TASK_STATES } from './state-machine.ts';
 
 export const DIFF_FILE = 'ORCHESTRA_DIFF.patch';
 
@@ -203,7 +203,7 @@ class DefaultReviewEngine implements ReviewEngine {
       }
       if (TERMINAL_TASK_STATES.includes(taskService.getTask(taskId).task.state)) return { kind: 'stopped' };
       if (!(await this.modules.guardMainRepo(taskId))) {
-        await this.settle(subtaskId, 'failed', 'main_repo_modified');
+        await this.settle(subtaskId, 'failed', MAIN_REPO_MODIFIED);
         return { kind: 'stopped' };
       }
       // A budget pause cut the review short: not the reviewer's failure. The subtask stays in review and is
@@ -239,7 +239,8 @@ class DefaultReviewEngine implements ReviewEngine {
     const { selector, scheduler, store, registry, logger } = this.modules;
     const subtask = this.subtask(subtaskId);
     const failure = classifyFailure(outcome);
-    const detail = outcome.error?.message ?? outcome.stopReason ?? outcome.state;
+    const detail =
+      failure === 'unavailable' ? unavailableDetail(outcome) : (outcome.error?.message ?? outcome.stopReason ?? outcome.state);
     const failedModel =
       reviewer.model ??
       store.runs.get(runId)?.model ??

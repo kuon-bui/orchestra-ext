@@ -29,7 +29,7 @@ export const DEFAULT_CONFIG: ConfigV1 = {
       command: 'agy',
       roles: ['implementer', 'reviewer'],
       maxConcurrent: 2,
-      sessionModes: { read_only: 'plan', ask: 'default', allow_listed: 'default' },
+      sessionModes: { read_only: 'default', ask: 'default', allow_listed: 'default' },
     },
   },
   roles: {

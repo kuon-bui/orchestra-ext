@@ -66,9 +66,27 @@ export function g2MockAgents(scenario, stateDir) {
   const dir = g2ScenarioDir(scenario);
   const { statefulAgents } = G2_SCENARIOS[scenario];
   const state = (id) => (statefulAgents.includes(id) ? path.join(stateDir, `mock-state-${id}`) : undefined);
+  return claudeAnd9router(dir, state);
+}
+
+/** The mock `claude` (planner, implementer, reviewer) and `9router` (implementer, reviewer) on one scenario folder. */
+function claudeAnd9router(dir, state = () => undefined) {
   return {
     claude: mockAgent(dir, ['planner', 'implementer', 'reviewer'], state('claude')),
     '9router': mockAgent(dir, ['implementer', 'reviewer'], state('9router')),
+  };
+}
+
+/**
+ * The built-in agy is the user's real Antigravity CLI (P3.2): its health probe would launch it, so a mock home points
+ * it at a file in `dir` that does not exist and it shows as not installed.
+ */
+function absentAgy(dir) {
+  return {
+    transport: 'acp',
+    command: path.join(dir, 'agy-not-installed'),
+    roles: ['implementer', 'reviewer'],
+    maxConcurrent: 1,
   };
 }
 
@@ -87,15 +105,7 @@ export function writeMockHome(dir, options = {}) {
   mkdirSync(dir, { recursive: true });
   const scenario = options.scenario ?? G2_DEFAULT_SCENARIO;
   const limits = G2_SCENARIOS[scenario]?.limits;
-  // The built-in agy is the user's real Antigravity CLI (P3.2): its health probe would launch it, so a mock run
-  // points it at a file that does not exist and it shows as not installed.
-  const agy = {
-    transport: 'acp',
-    command: path.join(dir, 'agy-not-installed'),
-    roles: ['implementer', 'reviewer'],
-    maxConcurrent: 1,
-  };
-  const config = { version: 1, agents: { ...g2MockAgents(scenario, dir), agy }, ...(limits ? { limits } : {}) };
+  const config = { version: 1, agents: { ...g2MockAgents(scenario, dir), agy: absentAgy(dir) }, ...(limits ? { limits } : {}) };
   writeFileSync(path.join(dir, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
   return { home: dir };
 }
@@ -125,6 +135,34 @@ export function writeG3MockHome(dir) {
       agy: mockAgent(G3_MOCK_SCENARIO_DIR, ['implementer', 'reviewer']),
     },
   };
+  writeFileSync(path.join(dir, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+  return { home: dir };
+}
+
+/**
+ * Scenario folder of `run-g4.mjs --mock` (e2e/fixtures/scenarios/g4, written by write-scenarios.mjs from the P4.4
+ * `continue` case, shared by both mock agents): S1 on claude, S2 on 9router in parallel; S2 sleeps 15 s after its tool
+ * call, the window in which the driver edits README.md in the main repo so that the task fails with
+ * `main_repo_modified`; every review approves.
+ */
+export const G4_MOCK_SCENARIO_DIR = path.join(SCENARIOS_ROOT, 'g4');
+
+/** The `claude` and `9router` agent entries of the G4 mock home. */
+export function g4MockAgents() {
+  return claudeAnd9router(G4_MOCK_SCENARIO_DIR);
+}
+
+/**
+ * Writes a throwaway ORCHESTRA_HOME for `run-g4.mjs --mock`: `claude` and `9router` as the mock agent on the g4
+ * scenario, and the built-in `agy` as not installed. Roles, verify and the parallelism come from the sample repo
+ * config (run-g4.mjs), as in G2.
+ *
+ * @param {string} dir
+ * @returns {{ home: string }}
+ */
+export function writeG4MockHome(dir) {
+  mkdirSync(dir, { recursive: true });
+  const config = { version: 1, agents: { ...g4MockAgents(), agy: absentAgy(dir) } };
   writeFileSync(path.join(dir, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
   return { home: dir };
 }

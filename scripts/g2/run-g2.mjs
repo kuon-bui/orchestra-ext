@@ -231,10 +231,14 @@ try {
   const taskState = async () =>
     ((await frame.locator(`${cardSel} ${tid(TESTIDS.taskState)}`).first().textContent({ timeout: 2_000 }).catch(() => null)) ?? '').trim();
 
-  /** Re-selects the task (task.get + diff.list) and goes to `screen`. */
+  /**
+   * Re-selects the task (task.get + diff.list) and goes to `screen`. A card click opens the task's detail screen once
+   * task.get answers (P4.11), so the driver waits for it: a tab clicked before would be replaced by the detail screen.
+   */
   const openTaskScreen = async (screen) => {
     await click(tid(TESTIDS.navTab('board')));
     await click(cardSel);
+    await frame.locator(tid(TESTIDS.taskDetail)).first().waitFor({ state: 'visible', timeout: 15_000 });
     await click(tid(TESTIDS.navTab(screen)));
   };
 

@@ -1,5 +1,6 @@
 export * from './agent.ts';
 export * from './errors.ts';
+export * from './progress.ts';
 export * from './rpc.ts';
 export * from './states.ts';
 export * from './types.ts';

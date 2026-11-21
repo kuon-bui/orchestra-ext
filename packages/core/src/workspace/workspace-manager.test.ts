@@ -32,6 +32,19 @@ async function worktree(key: string, branch = `orchestra/T1-${key}`): Promise<st
   return wm.createWorktree({ taskId: 'T1', key, branch, startPoint: 'main' });
 }
 
+/** Paths git lists as worktrees (forward slashes). Match on these, not on the raw output: the temp dir name is random and may contain the key. */
+function registeredWorktrees(): string[] {
+  return repo
+    .git(['worktree', 'list', '--porcelain'])
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => line.slice('worktree '.length));
+}
+
+function isRegistered(key: string): boolean {
+  return registeredWorktrees().some((p) => p.endsWith(`/worktrees/T1/${key}`));
+}
+
 function write(dir: string, rel: string, content: string): void {
   mkdirSync(path.join(dir, path.dirname(rel)), { recursive: true });
   writeFileSync(path.join(dir, rel), content);
@@ -164,7 +177,7 @@ describe('worktrees', () => {
 
     await wm.removeWorktree(dir);
     expect(existsSync(dir)).toBe(false);
-    expect(repo.git(['worktree', 'list', '--porcelain'])).not.toContain('k1');
+    expect(isRegistered('k1')).toBe(false);
     expect(await wm.branchExists('orchestra/T1-k1')).toBe(true);
   });
 
@@ -205,9 +218,9 @@ describe('worktrees', () => {
     const dir = await worktree('k1');
     const { rmSync } = await import('node:fs');
     rmSync(dir, { recursive: true, force: true });
-    expect(repo.git(['worktree', 'list', '--porcelain'])).toContain('k1');
+    expect(isRegistered('k1')).toBe(true);
     await wm.pruneWorktrees();
-    expect(repo.git(['worktree', 'list', '--porcelain'])).not.toContain('k1');
+    expect(isRegistered('k1')).toBe(false);
   });
 
   it('works when the repo and data dir paths contain spaces', async () => {
@@ -565,6 +578,31 @@ describe('main repo snapshot', () => {
     expect(await wm.mainRepoUnchanged(before)).toBe(false);
   });
 
+  it('changedSince lists a modified tracked file and a new untracked file', async () => {
+    const before = await wm.statusSnapshot();
+    expect(await wm.changedSince(before)).toEqual([]);
+    writeFileSync(path.join(repo.path, 'README.md'), 'tampered\n');
+    repo.write('sub/new.txt', 'n');
+    repo.write('.orchestra/core.lock', '{}');
+    expect(await wm.changedSince(before)).toEqual(['README.md', 'sub/new.txt']);
+  });
+
+  it('changedSince lists files of a new commit', async () => {
+    const before = await wm.statusSnapshot();
+    repo.write('committed.txt', 'c');
+    repo.git(['add', '-A']);
+    repo.git(['commit', '-q', '-m', 'move']);
+    repo.write('dirty.txt', 'd');
+    expect(await wm.changedSince(before)).toEqual(['committed.txt', 'dirty.txt']);
+  });
+
+  it('changedSince lists both paths of a rename and skips what was already dirty', async () => {
+    repo.write('dirty-before.txt', 'x');
+    const before = await wm.statusSnapshot();
+    repo.git(['mv', 'README.md', 'MOVED.md']);
+    expect(await wm.changedSince(before)).toEqual(['MOVED.md', 'README.md']);
+  });
+
   it('returns an empty head for a repo without commits', async () => {
     repo.cleanup();
     repo = createTempRepo();
@@ -666,7 +704,7 @@ describe('removeWorktree safety', () => {
     });
     await busy.removeWorktree(dir, { force: true });
     expect(existsSync(dir)).toBe(false);
-    expect(repo.git(['worktree', 'list', '--porcelain'])).not.toContain('k1');
+    expect(isRegistered('k1')).toBe(false);
   });
 });
 

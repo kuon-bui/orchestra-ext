@@ -135,6 +135,39 @@ Lệnh **Orchestra: Connect with Chat Assistants** (`orchestra.connectChatHosts`
 - Copilot trong VS Code dùng MCP server mà extension đăng ký. Server đó chạy thẳng file core (cùng file `orchestra.corePath` hay core đóng kèm, cùng `orchestra.coreEnv`), không qua shim.
 - Nếu repo đang dùng một core cũ hơn extension (ví dụ IDE khác đã khởi chạy core bản cũ), lệnh báo `Orchestra core vX is older than this extension…` thay vì lỗi `-32601`. Đóng các IDE khác trên repo đó, hoặc chờ core cũ tự tắt, rồi mở lại board để khởi chạy core mới.
 
+### 2.5. Xem tiến độ task
+
+- **Thẻ task trên board** có một thanh năm bước: Plan, Duyệt, Implement, Tích hợp, Kết quả. Bước hiện tại được tô; task `paused` hiện bước nó đã dừng ở, task `failed` hiện bước nó hỏng ở (tô màu lỗi).
+- Mỗi subtask có một dòng trạng thái kèm **việc cuối cùng**: tool call mới nhất (tiêu đề và đường dẫn đầu tiên, ví dụ `Edit src/allocate.ts`) hoặc dòng đầu của câu trả lời mới nhất của agent. Lúc lập kế hoạch hay tích hợp (chưa có subtask, hoặc run không thuộc subtask nào) thẻ có một dòng ở cấp task, ví dụ `claude đang lập kế hoạch`. Dòng này đúng ngay khi mở lại IDE (core tính sẵn trong `task.list`) rồi cập nhật trực tiếp.
+- **Bấm vào thẻ** (ngoài các nút trên thẻ) mở **màn chi tiết task**. Màn Hoạt động cũ không còn; nút Stop run nằm trong khối subtask.
+- Màn chi tiết có: nút quay lại board; trạng thái, nhánh, chi phí so với ngân sách, thời gian chạy, thanh bước; nút Pause/Resume/Chạy tiếp/Cancel (Cancel hỏi xác nhận vì task đã huỷ không chạy tiếp được); lý do khi task `paused` hay `failed`.
+  - Mỗi subtask một khối: ai implement, ai review, lượt sửa thứ mấy, và log hoạt động theo từng run (tool call kèm trạng thái, tin nhắn của agent, suy nghĩ gập sẵn, kế hoạch nội bộ của agent, quyền đã hỏi và ai trả lời, lần đổi model), kết quả review, nút Retry/Skip/Reassign/Stop run. Quyền đang chờ có nút **Answer** mở hộp duyệt quyền.
+  - Khối **Lập kế hoạch** (log của planner), gập lại thành **Kế hoạch đã duyệt** (subtask, file dự kiến, lệnh verify, ai duyệt) khi task qua bước Plan; khối **Tích hợp** (verify xanh hay đỏ, lệnh hỏng và log của nó, số lượt `integrate_fix`).
+- Màn chi tiết chỉ tải sự kiện của riêng task đó (`task.events`), không phát lại cả lịch sử repo.
+- Core cũ hơn extension (không có `task.events`/`progress`): board vẫn hiện thẻ theo trạng thái, màn chi tiết dùng `task.get` và mỗi run chỉ hiện câu trả lời cuối kèm dòng "This core does not keep run logs…". Core cũ cũng không báo `failedFrom`, nên không có nút Chạy tiếp.
+
+### 2.6. Chạy tiếp task đã hỏng
+
+Task `failed` có nút **Chạy tiếp** ngay trên thẻ (kèm lý do hỏng) và trên màn chi tiết. Chạy tiếp đưa **cùng task** về trạng thái ngay trước lúc hỏng: không làm lại từ đầu, không tạo task mới, không đổi tên nhánh, không bắt duyệt lại kế hoạch. Subtask đã `merged` giữ nguyên; subtask bị task hỏng kéo theo (đang chạy dở, hoặc hỏng vì repo chính bị sửa) chạy tiếp từ commit cuối trong nhánh của nó. Subtask `failed`/`blocked` vì lý do của chính nó vẫn chờ bạn Retry hoặc Skip.
+
+Nếu không cần quyết định gì, Chạy tiếp chạy luôn. Hộp thoại chỉ mở khi cần:
+
+| Tình huống | Hộp thoại |
+|---|---|
+| Task hỏng lúc lập kế hoạch | Chọn agent lập kế hoạch lại (mặc định planner cũ), có thể chọn model |
+| `main_repo_modified` (repo chính bị sửa trong lúc task chạy) | Hiện lý do và danh sách file đã đổi (hoặc "không liệt kê được"), rồi nút **Take the main repo and continue**: Chạy tiếp lấy repo chính hiện tại làm mốc mới. Core từ chối nếu thiếu xác nhận này |
+| Đã chạm trần ngân sách | Ô nâng giới hạn, như khi Resume sau pause (tiền đã tiêu vẫn tính) |
+| Thiếu nhánh cần dùng | Liệt kê các nhánh không còn; task không chạy tiếp được |
+
+Chạy tiếp từ trợ lý chat: tool MCP `orchestra_control` có `action: continue` (xem `usage-mcp.md`).
+
+### 2.7. Chọn agent và model
+
+- **Tạo task:** ô **Planner Agent** chọn agent lập kế hoạch (agent khoẻ có vai trò planner) và model của nó; model chọn ở đây là ghim cho run lập kế hoạch. Phần **Advanced** (gập sẵn, chỉ hiện khi agent có danh sách model) ghim agent và model cho các loại run còn lại: implement, review, fix, fix tích hợp. Để mặc định thì Orchestra tự chọn; ghim phải có model.
+- **Duyệt kế hoạch:** dưới bảng subtask có **Model forecast** (core cung cấp `plan.forecast`): mỗi subtask có độ phức tạp, tier, model dự kiến và nguồn (ghim của task, kế hoạch, cấu hình, tự động, mặc định). Core cũ không có thì không hiện gì.
+- **Agent:** mỗi agent liệt kê model kèm tier và, nếu model đang bị cho nghỉ, giờ hết cooldown. agy chưa được kiểm hiện `unknown` ("health not checked yet") cho tới khi bạn bấm Kiểm tra.
+- **Màn chi tiết:** lần core đổi model hiện trong log ("Model A → B (lý do)").
+
 ---
 
 ## 3. Chạy G2 tự động

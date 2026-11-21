@@ -1,8 +1,41 @@
 import React, { useState } from 'react';
-import type { AgentInfo, TaskMode } from '@orchestra/protocol';
+import type { AgentInfo, ModelPins, TaskMode } from '@orchestra/protocol';
+import { AgentModelPicker, hasPinnableModels, pinOf, selectableAgents } from '../components/AgentModelPicker.tsx';
+import type { PickerValue } from '../components/AgentModelPicker.tsx';
 import { Button } from '../components/Button.tsx';
 import { TESTIDS } from '../testids.ts';
 import type { TranslationDict } from '../store/i18n.ts';
+
+/** The run kinds the Advanced section pins a model for, with the agent role that runs each. */
+const ADVANCED_KINDS = [
+  { kind: 'implement', role: 'implementer', label: 'runKindImplement' },
+  { kind: 'review', role: 'reviewer', label: 'runKindReview' },
+  { kind: 'fix', role: 'implementer', label: 'runKindFix' },
+  { kind: 'integrate_fix', role: 'implementer', label: 'runKindIntegrateFix' },
+] as const;
+
+type AdvancedKind = (typeof ADVANCED_KINDS)[number]['kind'];
+
+/**
+ * What the pickers add to `task.create`: the planner agent, and the pins of the chosen models (the planner's as the
+ * `plan` pin). An agent without a model is no pin; the default of everything adds nothing.
+ */
+export function pickedPins(
+  planner: PickerValue,
+  advanced: Partial<Record<AdvancedKind, PickerValue>>,
+): { plannerAgent?: string; models?: ModelPins } {
+  const models: ModelPins = {};
+  const plan = pinOf(planner);
+  if (plan) models.plan = plan;
+  for (const { kind } of ADVANCED_KINDS) {
+    const pin = pinOf(advanced[kind]);
+    if (pin) models[kind] = pin;
+  }
+  return {
+    ...(planner?.agent ? { plannerAgent: planner.agent } : {}),
+    ...(Object.keys(models).length > 0 ? { models } : {}),
+  };
+}
 
 export function TaskCreateScreen({
   onSubmit,
@@ -17,6 +50,7 @@ export function TaskCreateScreen({
     mode: TaskMode;
     scope?: string[];
     plannerAgent?: string;
+    models?: ModelPins;
   }) => Promise<void>;
   onCancel: () => void;
   agents?: AgentInfo[];
@@ -28,7 +62,9 @@ export function TaskCreateScreen({
   const [description, setDescription] = useState(initialDescription ?? '');
   const [mode, setMode] = useState<TaskMode>('step');
   const [scopeText, setScopeText] = useState('');
-  const [planner, setPlanner] = useState('');
+  const [planner, setPlanner] = useState<PickerValue>(undefined);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advanced, setAdvanced] = useState<Partial<Record<AdvancedKind, PickerValue>>>({});
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -52,7 +88,7 @@ export function TaskCreateScreen({
         description: description.trim(),
         mode,
         scope: scope.length > 0 ? scope : undefined,
-        plannerAgent: planner || undefined,
+        ...pickedPins(planner, advanced),
       });
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -60,7 +96,7 @@ export function TaskCreateScreen({
     }
   };
 
-  const plannerAgents = agents.filter((a) => a.roles.includes('planner'));
+  const hasPlanners = selectableAgents(agents, 'planner', planner?.agent).length > 0;
 
   return (
     <div className="max-w-2xl mx-auto p-4 space-y-6">
@@ -143,22 +179,55 @@ export function TaskCreateScreen({
           />
         </div>
 
-        {plannerAgents.length > 0 && (
-          <div className="space-y-1.5">
+        {hasPlanners && (
+          <div className="space-y-1.5 min-w-0">
             <label className="block font-medium text-neutral-200">{t.plannerLabel}</label>
-            <select
+            <AgentModelPicker
+              agents={agents}
+              role="planner"
               value={planner}
-              onChange={(e) => setPlanner(e.target.value)}
-              className="w-full px-3 py-2 bg-neutral-900 border border-neutral-800 rounded-md text-neutral-100 focus:outline-none focus:border-blue-500"
-            >
-              <option value="">(Default planner role)</option>
-              {plannerAgents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.id} ({a.transport})
-                </option>
-              ))}
-            </select>
+              onChange={setPlanner}
+              t={t}
+              name="planner"
+            />
           </div>
+        )}
+
+        {hasPinnableModels(agents) && (
+        <div className="space-y-2 min-w-0">
+          <button
+            type="button"
+            data-testid={TESTIDS.createAdvancedToggle}
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((open) => !open)}
+            className="flex items-center gap-1.5 font-medium text-neutral-300 hover:text-neutral-100 cursor-pointer"
+          >
+            <span aria-hidden="true">{advancedOpen ? '▾' : '▸'}</span>
+            <span>{t.advancedLabel}</span>
+          </button>
+          {advancedOpen && (
+            <div
+              data-testid={TESTIDS.createAdvanced}
+              className="min-w-0 space-y-3 p-3 bg-neutral-900/60 border border-neutral-800 rounded-md"
+            >
+              <p className="text-xs text-neutral-400">{t.advancedHint}</p>
+              {ADVANCED_KINDS.map(({ kind, role, label }) => (
+                <div key={kind} className="space-y-1 min-w-0">
+                  <div className="text-xs font-medium text-neutral-300">{t[label]}</div>
+                  <AgentModelPicker
+                    agents={agents}
+                    role={role}
+                    value={advanced[kind]}
+                    onChange={(pin) => setAdvanced((prev) => ({ ...prev, [kind]: pin }))}
+                    t={t}
+                    name={kind}
+                    requireModel
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
         )}
 
         <div className="flex items-center justify-end gap-3 pt-3 border-t border-neutral-800">

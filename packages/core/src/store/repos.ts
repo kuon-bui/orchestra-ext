@@ -9,7 +9,11 @@ type Fields<T> = Record<keyof T & string, Field>;
 type Patch<T> = { [K in keyof Omit<T, 'id'>]?: T[K] | null };
 type Row = Record<string, unknown>;
 
-export type TaskRow = TaskRecord & { clientRequestId?: string; pausedFrom?: TaskRecord['state'] };
+// `progress` is computed when a task is read, never stored.
+export type TaskRow = Omit<TaskRecord, 'progress'> & {
+  clientRequestId?: string;
+  pausedFrom?: TaskRecord['state'];
+};
 export type RunRow = RunRecord & { pid?: number };
 export type SubtaskRow = Omit<SubtaskRecord, 'dependsOn'>;
 export type PermissionRequestRecord = {
@@ -42,6 +46,8 @@ const TASK_FIELDS: Fields<TaskRow> = {
   updatedAt: plain('updated_at'),
   clientRequestId: plain('client_request_id'),
   pausedFrom: plain('paused_from'),
+  failedFrom: plain('failed_from'),
+  failedReason: plain('failed_reason'),
   plannerAgent: plain('planner_agent'),
   integration: json('integration_json'),
   models: json('models_json'),

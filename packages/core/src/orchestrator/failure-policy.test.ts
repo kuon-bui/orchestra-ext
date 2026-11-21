@@ -102,6 +102,16 @@ describe('nextStep', () => {
     });
   });
 
+  it('adds the agent line to the detail of a service message', () => {
+    const o = outcome({
+      error: { kind: 'unavailable', message: 'service_message', detail: { text: 'This service has been disabled' } },
+    });
+    expect(nextStep('unavailable', o, NO_RETRIES).step).toEqual({
+      kind: 'unavailable',
+      detail: 'service_message: This service has been disabled',
+    });
+  });
+
   it('keeps the crash and rate-limit budgets apart', () => {
     const afterWait = nextStep('rate_limited', failed, NO_RETRIES).counters;
     expect(nextStep('failed', failed, afterWait).step).toEqual({ kind: 'retry', delayMs: 0 });

@@ -347,6 +347,24 @@ const implementSlow = {
   ],
 };
 
+// Slow enough for the continue test to wait for S1 to merge and then modify the main repo while this runs.
+const implementOtherSlow = {
+  prompts: [
+    [
+      { sleep: 8000 },
+      { writeFile: { path: 'src/other.txt', content: 'other\n', via: 'direct' } },
+      {
+        result: {
+          status: 'done',
+          summary: 'Wrote other after a delay.',
+          changedFiles: ['src/other.txt'],
+          testsRun: [],
+        },
+      },
+    ],
+  ],
+};
+
 const implementMissingMarker = {
   prompts: [
     [
@@ -468,6 +486,11 @@ function write(caseName, agent, files) {
   for (const [name, body] of Object.entries(files)) {
     writeFileSync(path.join(dir, name), `${JSON.stringify(body, null, 2)}\n`);
   }
+}
+
+/** A case whose files every mock agent shares (one ORCHESTRA_MOCK_SCENARIO_DIR, as in the G2/G3/G4 mock homes). */
+function writeShared(caseName, files) {
+  write(caseName, '.', files);
 }
 
 write('happy', 'mock-claude', {
@@ -599,6 +622,49 @@ write('budget', 'mock-codex', {
   'implement.json': implementNoteExpensive,
 });
 write('budget', 'mock-reviewer', { 'review.json': reviewApprove });
+
+// S1 and S2 in parallel; S2 sleeps 8 s before writing, so S1 is merged before the test modifies the main repo.
+write('continue', 'mock-claude', {
+  'plan.json': planReviewFix2,
+  'implement-S1.json': implementNote,
+  'implement-S2.json': implementOtherSlow,
+});
+write('continue', 'mock-codex', {
+  'implement-S1.json': implementNote,
+  'implement-S2.json': implementOtherSlow,
+});
+write('continue', 'mock-reviewer', { 'review.json': reviewApprove });
+
+// run-g4.mjs --mock (scripts/g2/mock-home.mjs writeG4MockHome): the continue case for the G4 mock home, one folder
+// shared by the mock `claude` and `9router`. The planner puts S1 on claude and S2 on 9router; every run leaves a last
+// activity for the board (implement: a tool call, review: an answer line). S2 sleeps 15 s after its tool call: the
+// window in which the driver sees S1 merged and S2's last activity, then edits README.md in the main repo.
+const G4_S2_SLEEP_MS = 15_000;
+const prefer = (plan, agents) => ({
+  prompts: plan.prompts.map((steps) =>
+    steps.map((step) =>
+      step.result
+        ? {
+            result: {
+              ...step.result,
+              subtasks: step.result.subtasks.map((s) => ({ ...s, preferredAgent: agents[s.key] })),
+            },
+          }
+        : step,
+    ),
+  ),
+});
+const before = (steps, scenario) => ({ prompts: scenario.prompts.map((p) => [...steps, ...p]) });
+const tool = (title) => ({ tool: { title, status: 'completed' } });
+writeShared('g4', {
+  'plan.json': prefer(planReviewFix2, { S1: 'claude', S2: '9router' }),
+  'implement-S1.json': before([tool('Write src/note.txt')], implementNote),
+  // implementOtherSlow with the tool call first and a longer sleep.
+  'implement-S2.json': {
+    prompts: [[tool('Write src/other.txt'), { sleep: G4_S2_SLEEP_MS }, ...implementOtherSlow.prompts[0].slice(1)]],
+  },
+  'review.json': before([{ say: 'Reviewed {{subtaskKey}}: looks good.' }], reviewApprove),
+});
 
 console.log('scenarios written under', root);
 

@@ -1,0 +1,22 @@
+{
+  "prompts": [
+    [
+      {
+        "say": "Reviewed {{subtaskKey}}: looks good."
+      },
+      {
+        "result": {
+          "verdict": "approve",
+          "summary": "Looks good.",
+          "issues": [],
+          "acceptanceCheck": [
+            {
+              "criterion": "done",
+              "met": true
+            }
+          ]
+        }
+      }
+    ]
+  ]
+}

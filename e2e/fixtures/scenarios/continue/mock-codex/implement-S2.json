@@ -1,0 +1,26 @@
+{
+  "prompts": [
+    [
+      {
+        "sleep": 8000
+      },
+      {
+        "writeFile": {
+          "path": "src/other.txt",
+          "content": "other\n",
+          "via": "direct"
+        }
+      },
+      {
+        "result": {
+          "status": "done",
+          "summary": "Wrote other after a delay.",
+          "changedFiles": [
+            "src/other.txt"
+          ],
+          "testsRun": []
+        }
+      }
+    ]
+  ]
+}

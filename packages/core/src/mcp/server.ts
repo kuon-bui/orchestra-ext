@@ -420,10 +420,19 @@ export async function createOrchestraMcpServer(
   server.registerTool(
     'orchestra_control',
     {
-      description: 'Điều khiển tiến trình task: tạm dừng (pause), tiếp tục (resume), hoặc huỷ bỏ (cancel).',
+      description:
+        'Điều khiển tiến trình task: tạm dừng (pause), tiếp tục (resume), huỷ bỏ (cancel), hoặc chạy tiếp một task đã thất bại từ chỗ nó dừng (continue). Nếu continue báo repo chính đã bị sửa, hãy cho người dùng xem danh sách file thay đổi rồi mới gọi lại với confirmMainRepo: true.',
       inputSchema: {
         taskId: z.string().describe('ID của task'),
-        action: z.enum(['pause', 'resume', 'cancel']).describe("Hành động: 'pause', 'resume', hoặc 'cancel'"),
+        action: z
+          .enum(['pause', 'resume', 'cancel', 'continue'])
+          .describe("Hành động: 'pause', 'resume', 'cancel', hoặc 'continue' (chạy tiếp task đã thất bại)"),
+        confirmMainRepo: z
+          .boolean()
+          .optional()
+          .describe(
+            "Chỉ dùng với 'continue': xác nhận lấy trạng thái hiện tại của repo chính làm mốc mới sau khi task thất bại vì repo chính bị sửa",
+          ),
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
@@ -436,13 +445,28 @@ export async function createOrchestraMcpServer(
           await client.call('task.resume', { taskId: args.taskId });
         } else if (args.action === 'cancel') {
           await client.call('task.cancel', { taskId: args.taskId });
+        } else if (args.action === 'continue') {
+          await client.call('task.continue', {
+            taskId: args.taskId,
+            ...(args.confirmMainRepo !== undefined ? { confirmMainRepo: args.confirmMainRepo } : {}),
+          });
         }
         const actionPast =
-          args.action === 'pause' ? 'paused' : args.action === 'resume' ? 'resumed' : 'cancelled';
+          args.action === 'pause'
+            ? 'paused'
+            : args.action === 'resume'
+              ? 'resumed'
+              : args.action === 'continue'
+                ? 'continued'
+                : 'cancelled';
         return {
           content: [{ type: 'text', text: `Task ${args.taskId} ${actionPast} successfully.` }],
         };
       } catch (err: unknown) {
+        if (args.action === 'continue') {
+          const explained = explainContinueError(err, args.taskId);
+          if (explained) return explained;
+        }
         return handleRpcError(err, repoPath);
       }
     },
@@ -515,6 +539,47 @@ export async function createOrchestraMcpServer(
   );
 
   return server;
+}
+
+/** Turns the refusals of `task.continue` into a text the chat assistant can act on; undefined for any other error. */
+function explainContinueError(
+  err: unknown,
+  taskId: string,
+): { isError?: true; content: [{ type: 'text'; text: string }] } | undefined {
+  if (!(err instanceof OrchestraError)) return undefined;
+  const data = (err.data ?? {}) as Record<string, unknown>;
+  const text = (t: string, isError: boolean) => ({
+    ...(isError ? { isError: true as const } : {}),
+    content: [{ type: 'text' as const, text: t }] as [{ type: 'text'; text: string }],
+  });
+  if (err.message === 'confirm_main_repo') {
+    const files = Array.isArray(data['changedFiles']) ? (data['changedFiles'] as string[]) : [];
+    const listing =
+      data['changedFilesUnknown'] === true || files.length === 0
+        ? 'Các file đã thay đổi không liệt kê được.'
+        : `Các file đã thay đổi:\n${files.join('\n')}`;
+    return text(
+      `Task ${taskId} đã thất bại vì repo chính bị thay đổi trong lúc task chạy.\n${listing}\n` +
+        'Hãy cho người dùng xem lý do và danh sách này. Nếu họ đồng ý, gọi lại với confirmMainRepo: true để lấy trạng thái hiện tại của repo chính làm mốc mới.',
+      false,
+    );
+  }
+  if (err.message === 'budget_exceeded') {
+    return text(
+      `Không thể tiếp tục task ${taskId}: đã đạt giới hạn ngân sách (${String(data['metric'])}: hiện tại ${String(data['current'])}, giới hạn ${String(data['limit'])}).\n` +
+        'Tool này không nhận tham số ngân sách: hãy nhờ người dùng nâng giới hạn trong hộp thoại Chạy tiếp của task trên bảng IDE (VS Code hoặc IntelliJ); task sẽ chạy tiếp từ đó.',
+      true,
+    );
+  }
+  if (err.message === 'missing_branches') {
+    const branches = Array.isArray(data['branches']) ? (data['branches'] as string[]) : [];
+    return text(
+      `Không thể tiếp tục task ${taskId}: các nhánh sau không còn tồn tại:\n${branches.join('\n')}\n` +
+        'Orchestra không tự làm lại phần đã mất. Khôi phục các nhánh này (ví dụ từ `git reflog`) rồi gọi lại continue, hoặc tạo task mới.',
+      true,
+    );
+  }
+  return undefined;
 }
 
 function handleRpcError(

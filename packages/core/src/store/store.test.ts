@@ -53,8 +53,8 @@ describe('migrate', () => {
     const db = openDb(path.join(tmp, 'm.db'));
     try {
       expect(currentVersion(db)).toBe(0);
-      expect(migrate(db)).toBe(9);
-      expect(migrate(db)).toBe(9);
+      expect(migrate(db)).toBe(11);
+      expect(migrate(db)).toBe(11);
       const tables = db.sqlite
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -129,8 +129,8 @@ describe('migrate', () => {
         `INSERT INTO permission_requests (id, run_id, tool, detail_json, created_at) VALUES ('p-old', 'r-old', 'term', '{}', 1)`,
       );
 
-      expect(migrate(db)).toBe(9);
-      expect(currentVersion(db)).toBe(9);
+      expect(migrate(db)).toBe(11);
+      expect(currentVersion(db)).toBe(11);
 
       const taskRow = db.sqlite
         .prepare('SELECT created_by_kind, created_by_name FROM tasks WHERE id = ?')
@@ -165,7 +165,7 @@ describe('migrate', () => {
         `INSERT INTO plans (id, task_id, version, author_agent, body_json, status, created_at) VALUES ('p-old', 't-old', 1, 'planner', '{}', 'approved', 1)`,
       );
 
-      expect(migrate(db)).toBe(9);
+      expect(migrate(db)).toBe(11);
 
       const planRow = db.sqlite
         .prepare('SELECT approved_by_kind, approved_by_name FROM plans WHERE id = ?')
@@ -184,10 +184,10 @@ describe('migrate', () => {
     try {
       const v1 = migrate(db1);
       const v2 = migrate(db2);
-      expect(v1).toBe(9);
-      expect(v2).toBe(9);
-      expect(currentVersion(db1)).toBe(9);
-      expect(currentVersion(db2)).toBe(9);
+      expect(v1).toBe(11);
+      expect(v2).toBe(11);
+      expect(currentVersion(db1)).toBe(11);
+      expect(currentVersion(db2)).toBe(11);
     } finally {
       db1.close();
       db2.close();
@@ -330,6 +330,21 @@ describe('EventStore', () => {
     expect(s.events.since(0, 'A', 2).map((e) => e.seq)).toEqual([a1.seq, a2.seq]);
     expect(s.events.since(a3.seq)).toEqual([]);
     expect(s.events.lastSeq()).toBe(a3.seq);
+  });
+
+  it('a task-scoped since reads through idx_events_task instead of scanning the log', () => {
+    const s = open();
+    s.events.append({ taskId: 'A', type: 'task.created', ts: 1, payload: {} });
+    const prepare = vi.spyOn(s.db.sqlite, 'prepare');
+    s.events.since(0, 'A', 10);
+    const sql = prepare.mock.calls.at(-1)?.[0];
+    prepare.mockRestore();
+    expect(sql).toBeDefined();
+    const plan = s.db.sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all('A', 0, 10)
+      .map((r) => String((r as { detail: string }).detail));
+    expect(plan.join('\n')).toContain('idx_events_task');
   });
 
   it('keeps global events (no task) as taskId null and out of per-task replays', () => {
@@ -534,6 +549,6 @@ describe('openStore', () => {
     store = undefined;
     const again = open();
     expect(again.tasks.get(t.id)?.id).toBe(t.id);
-    expect(currentVersion(again.db)).toBe(9);
+    expect(currentVersion(again.db)).toBe(11);
   });
 });

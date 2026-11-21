@@ -5,6 +5,17 @@ import type { SubtaskState, TaskState } from '@orchestra/protocol';
 export const TERMINAL_TASK_STATES: readonly TaskState[] = ['completed', 'cancelled', 'failed'];
 export const TERMINAL_SUBTASK_STATES: readonly SubtaskState[] = ['merged', 'skipped', 'cancelled', 'failed'];
 
+/*
+ * Subtask reasons the engine writes and `TaskService` reads back to revive subtasks when a failed task is
+ * continued (P4 spec §5.3): defined once, so that rewording one side cannot silently stop the revival.
+ */
+/** The run of the subtask (or a review of it) found the main repo changed since the task's baseline. */
+export const MAIN_REPO_MODIFIED = 'main_repo_modified';
+/** The subtask's implementation reported after its task had already ended. */
+export const TASK_ENDED_REASON = 'task ended';
+/** The subtask's run was interrupted because its task went to `state`. */
+export const interruptedReason = (state: TaskState): string => `task ${state}`;
+
 const ABORT_TASK: TaskState[] = ['paused', 'cancelled', 'failed'];
 const ABORT_SUBTASK: SubtaskState[] = ['skipped', 'cancelled', 'failed'];
 
@@ -31,7 +42,11 @@ export const TASK_TRANSITIONS: Record<TaskState, TaskState[]> = {
   ],
   completed: [],
   cancelled: [],
-  failed: [],
+  /**
+   * Continue (P4 spec §5.3): `failed` stays in TERMINAL_TASK_STATES (recovery, purge and CLI `run` treat it
+   * as final); only `TaskService.continueTask` leaves it, and only into the task's own `failed_from`.
+   */
+  failed: ['draft', 'planning', 'awaiting_plan_approval', 'running', 'integrating', 'awaiting_user_review'],
 };
 
 export const SUBTASK_TRANSITIONS: Record<SubtaskState, SubtaskState[]> = {

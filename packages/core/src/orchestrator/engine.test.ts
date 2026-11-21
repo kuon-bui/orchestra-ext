@@ -11,6 +11,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { MOCK_AGENT_MAIN, scenarioPath } from '@orchestra/mock-agent';
+import { ErrorCodes } from '@orchestra/protocol';
 import type {
   AgentRole,
   ConfigV1,
@@ -143,6 +144,8 @@ function start(opts: {
   plan: PlanV1;
   /** The planner's own scenario, when it should do more than answer with `plan`. */
   planner?: Scenario;
+  /** Further agents with the planner role only, by id. */
+  planners?: Record<string, Scenario>;
   maxParallelRuns?: number;
   limits?: ConfigV1['limits'];
   rateLimitDelaysMs?: number[];
@@ -158,6 +161,9 @@ function start(opts: {
       planner: mockAgent('planner', { scenario: opts.planner ?? { prompts: [[{ result: opts.plan }]] } }, [
         'planner',
       ]),
+      ...Object.fromEntries(
+        Object.entries(opts.planners ?? {}).map(([id, scenario]) => [id, mockAgent(id, { scenario }, ['planner'])]),
+      ),
       ...Object.fromEntries(
         Object.entries(opts.agents).map(([id, spec]) => [id, mockAgent(id, spec, ['implementer'])]),
       ),
@@ -208,6 +214,8 @@ function start(opts: {
     reviewEngine: opts.reviewEngine ?? autoApprove,
     integrator: opts.integrator ?? fakeMerge,
     registryOptions: {
+      // Tests use `agy` as the id of a mock agent: probe every agent by default.
+      wanted: () => true,
       probe: opts.probe ?? (async (c) => {
         const ready = health.get(c.id) ?? true;
         return { ready, installed: true, authenticated: 'unknown', detail: ready ? 'ok' : 'down' };
@@ -557,6 +565,30 @@ describe('main-repo guard', () => {
     expect(Date.now() - startedAt).toBeLessThan(15_000);
     expectSlotsBalanced(h, task.id);
   });
+
+  it('main_repo_modified failure event carries changedFiles', async () => {
+    const h = start({
+      agents: {
+        alpha: {
+          scenario: {
+            prompts: [
+              [
+                { writeFile: { path: path.join(repo.path, 'src', 'a.ts'), content: 'x', via: 'direct' } },
+                { result: { status: 'done', summary: 'wrote outside', changedFiles: [] } },
+              ],
+            ],
+          },
+        },
+      },
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    const failed = events(task.id, 'task.state_changed').find(
+      (e) => (e.payload as { to: string }).to === 'failed',
+    );
+    expect(failed?.payload).toMatchObject({ reason: 'main_repo_modified', changedFiles: ['src/a.ts'] });
+  });
 });
 
 describe('task controls mid-flight', () => {
@@ -754,6 +786,33 @@ describe('fix-round findings', () => {
     expect(changed.map((e) => e.payload)).toEqual([
       expect.objectContaining({ agentId: 'alpha', health: expect.objectContaining({ ready: false }) }),
     ]);
+    expectSlotsBalanced(h, task.id);
+  });
+
+  it('a service message reassigns the subtask and marks agy unhealthy', async () => {
+    const ban =
+      '⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal…';
+    // The mock agent stands in for agy; the real command is never launched.
+    const h = start({
+      agents: {
+        agy: { scenario: { prompts: [[{ say: ban }]] } },
+        beta: { scenario: IMPLEMENT },
+      },
+      plan: planOf(subtask('S1')),
+    });
+    const task = await runTask(h);
+
+    expect(subtaskOf(task.id, 'S1')).toMatchObject({ state: 'merged', assignedAgent: 'beta' });
+    expect(runsOf(task.id).map((r) => [r.agentId, r.state])).toEqual([
+      ['agy', 'failed'],
+      ['beta', 'succeeded'],
+    ]);
+    expect(runsOf(task.id)[0]?.stopReason).toBe(`service_message: ${ban}`);
+    expect(h.engine.registry.healthState('agy')).toBe('unhealthy');
+    expect(h.engine.registry.cachedHealth('agy')?.detail).toBe(`service_message: ${ban}`);
+    expect(lastReason(task.id, 'subtask.state_changed', 'ready')).toBe(
+      `agy unavailable (service_message: ${ban}); reassigning`,
+    );
     expectSlotsBalanced(h, task.id);
   });
 
@@ -1379,5 +1438,241 @@ describe('model selection', () => {
     expect(hWithY.engine.selector.consumeSwitch(keyY)).toBe(true);
     expect(hWithY.engine.selector.consumeSwitch(keyY)).toBe(true);
     expect(hWithY.engine.selector.consumeSwitch(keyY)).toBe(false);
+  });
+});
+
+describe('continue a failed task (P4.4)', () => {
+  /** Its first run writes into the main repo (the task fails); the run after the continue implements. */
+  const outsideThenImplement = () => ({
+    prompts: [
+      [
+        { writeFile: { path: path.join(repo.path, 'intruder.txt'), content: 'x', via: 'direct' } },
+        { result: { status: 'done', summary: 'wrote outside', changedFiles: [] } },
+      ],
+      [
+        { writeFile: { path: 'src/{{subtaskKey}}.txt', content: '{{subtaskKey}} done\n', via: 'direct' } },
+        { result: { status: 'done', summary: 'done', changedFiles: ['src'] } },
+      ],
+    ],
+  });
+  const startFailing = () =>
+    start({ agents: { alpha: { scenario: outsideThenImplement(), stateful: true } }, plan: planOf(subtask('S1')) });
+
+  const continueEvent = (taskId: string) =>
+    events(taskId, 'task.state_changed').find((e) => (e.payload as { from: string }).from === 'failed');
+
+  async function failedTask(h: Harness, budget?: { maxUsd: number }): Promise<TaskRecord> {
+    const task = await h.engine.taskService.createTask({
+      title: 'Engine test',
+      description: 'Do the subtasks',
+      mode: 'auto',
+      ...(budget ? { budget } : {}),
+    });
+    await h.engine.settled();
+    expect(taskOf(task.id).state).toBe('failed');
+    expect(lastReason(task.id, 'task.state_changed', 'failed')).toBe('main_repo_modified');
+    return task;
+  }
+
+  it('continue after main_repo_modified needs confirmMainRepo', async () => {
+    const h = startFailing();
+    const task = await failedTask(h);
+
+    await expect(h.engine.continueTask(task.id)).rejects.toMatchObject({
+      code: ErrorCodes.InvalidParams,
+      message: 'confirm_main_repo',
+      data: { changedFiles: ['intruder.txt'] },
+    });
+    expect(taskOf(task.id).state).toBe('failed');
+
+    await h.engine.continueTask(task.id, {
+      confirmMainRepo: true,
+      client: { clientKind: 'ide', clientName: 'test' },
+    });
+    await h.engine.settled();
+    expect(continueEvent(task.id)?.payload).toMatchObject({
+      to: 'running',
+      reason: 'user continue',
+      failedReason: 'main_repo_modified',
+      clientName: 'test',
+    });
+    expect(taskOf(task.id).state).toBe('running');
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    expect(runsOf(task.id).map((r) => r.state)).toEqual(['succeeded', 'succeeded']);
+  });
+
+  it('continue without a known changed-file list asks for confirmation with changedFilesUnknown', async () => {
+    const h = startFailing();
+    vi.spyOn(h.workspace, 'changedSince').mockRejectedValue(new Error('git broke'));
+    const task = await failedTask(h);
+
+    const failed = events(task.id, 'task.state_changed').find((e) => (e.payload as { to: string }).to === 'failed');
+    expect(failed?.payload).not.toHaveProperty('changedFiles');
+    await expect(h.engine.continueTask(task.id)).rejects.toMatchObject({
+      code: ErrorCodes.InvalidParams,
+      message: 'confirm_main_repo',
+      data: { changedFiles: [], changedFilesUnknown: true },
+    });
+  });
+
+  it('continue refuses a new plan pin that names another agent than the new planner', async () => {
+    const h = startFailing();
+    const task = await failedTask(h);
+    await expect(
+      h.engine.continueTask(task.id, {
+        plannerAgent: 'alpha',
+        models: { plan: { agent: 'planner', model: 'm1' } },
+        confirmMainRepo: true,
+      }),
+    ).rejects.toMatchObject({
+      code: ErrorCodes.InvalidParams,
+      data: { pinAgent: 'planner', plannerAgent: 'alpha' },
+    });
+    expect(taskOf(task.id)).toMatchObject({ state: 'failed' });
+    expect(taskOf(task.id).plannerAgent).toBeUndefined();
+  });
+
+  it('continue refuses missing branches', async () => {
+    const h = startFailing();
+    const task = await failedTask(h);
+    const s1 = subtaskOf(task.id, 'S1');
+    repo.git(['branch', '-D', s1.branch!]);
+    repo.git(['branch', '-D', task.integrationBranch]);
+
+    await expect(h.engine.continueTask(task.id, { confirmMainRepo: true })).rejects.toMatchObject({
+      code: ErrorCodes.InvalidState,
+      message: 'missing_branches',
+      data: { branches: [task.integrationBranch, s1.branch] },
+    });
+    expect(taskOf(task.id).state).toBe('failed');
+    expect(subtaskOf(task.id, 'S1').state).toBe('failed');
+  });
+
+  it('continue refuses an exceeded budget without a raise', async () => {
+    const h = startFailing();
+    const task = await failedTask(h, { maxUsd: 1 });
+    store.runs.update(runsOf(task.id)[0]!.id, { costUsd: 2 });
+
+    await expect(h.engine.continueTask(task.id, { confirmMainRepo: true })).rejects.toMatchObject({
+      code: ErrorCodes.InvalidParams,
+      message: 'budget_exceeded',
+      data: { metric: 'usd', current: 2, limit: 1 },
+    });
+    expect(taskOf(task.id).state).toBe('failed');
+  });
+
+  it('continue accepts an exceeded budget with a raised maxUsd', async () => {
+    const h = startFailing();
+    const task = await failedTask(h, { maxUsd: 1 });
+    store.runs.update(runsOf(task.id)[0]!.id, { costUsd: 2 });
+
+    await h.engine.continueTask(task.id, { confirmMainRepo: true, budget: { maxUsd: 5 } });
+    await h.engine.settled();
+    expect(taskOf(task.id).budget).toEqual({ maxUsd: 5 });
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+  });
+
+  it('continue from planning clears the plan worktree and plans with the new planner', async () => {
+    const plan = planOf(subtask('S1'));
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan,
+      planner: {
+        prompts: [
+          [
+            { writeFile: { path: path.join(repo.path, 'planner-was-here.txt'), content: 'x', via: 'direct' } },
+            { result: plan },
+          ],
+        ],
+      },
+      planners: { 'mock-codex': { prompts: [[{ result: plan }]] } },
+    });
+    const task = await runTask(h);
+    expect(taskOf(task.id)).toMatchObject({ state: 'failed', failedFrom: 'planning' });
+    // What a crash in the middle of planning leaves behind: the plan worktree on its own branch.
+    const planBranch = `orchestra/${task.id}-plan`;
+    const planWorktree = await h.workspace.createWorktree({
+      taskId: task.id,
+      key: 'plan',
+      branch: planBranch,
+      startPoint: task.baseCommit,
+    });
+    const leftover: { branch: string; worktree: boolean }[] = [];
+    const createWorktree = h.workspace.createWorktree.bind(h.workspace);
+    vi.spyOn(h.workspace, 'createWorktree').mockImplementation(async (input) => {
+      if (input.key === 'plan') {
+        leftover.push({ branch: repo.git(['branch', '--list', planBranch]), worktree: existsSync(planWorktree) });
+      }
+      return createWorktree(input);
+    });
+
+    await h.engine.continueTask(task.id, { plannerAgent: 'mock-codex', confirmMainRepo: true });
+    await h.engine.settled();
+
+    expect(leftover).toEqual([{ branch: '', worktree: false }]);
+    expect(continueEvent(task.id)?.payload).toMatchObject({ to: 'planning', reason: 'user continue' });
+    const planRuns = store.runs.listByTask(task.id).filter((r) => r.kind === 'plan');
+    expect(planRuns.map((r) => r.agentId)).toEqual(['planner', 'mock-codex']);
+    expect(taskOf(task.id)).toMatchObject({ state: 'running', plannerAgent: 'mock-codex' });
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+  });
+
+  it('continue from draft takes a new baseline and plans the task', async () => {
+    const h = start({ agents: { alpha: { scenario: IMPLEMENT } }, plan: planOf(subtask('S1')) });
+    const snapshot = vi.spyOn(h.workspace, 'statusSnapshot').mockRejectedValueOnce(new Error('git status broke'));
+    const task = await runTask(h);
+    expect(taskOf(task.id)).toMatchObject({ state: 'failed', failedFrom: 'draft' });
+    expect(store.runs.listByTask(task.id)).toHaveLength(0);
+    const baselines = snapshot.mock.calls.length;
+
+    await h.engine.continueTask(task.id);
+    await h.engine.settled();
+
+    expect(continueEvent(task.id)?.payload).toMatchObject({
+      to: 'draft',
+      reason: 'user continue',
+      failedReason: 'main_repo_unchecked: git status broke',
+    });
+    expect(snapshot.mock.calls.length).toBeGreaterThan(baselines);
+    expect(store.runs.listByTask(task.id).map((r) => r.kind)).toEqual(['plan', 'implement']);
+    expect(taskOf(task.id).state).toBe('running');
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+  });
+
+  it('continue into awaiting_plan_approval only changes the state', async () => {
+    const h = start({ agents: { alpha: { scenario: IMPLEMENT } }, plan: planOf(subtask('S1')) });
+    const task = await newTask(h, 'step');
+    await h.engine.settled();
+    expect(taskOf(task.id).state).toBe('awaiting_plan_approval');
+    await h.engine.taskService.transitionTask(task.id, 'failed', 'orchestrator_error: boom');
+    await h.engine.settled();
+    expect(taskOf(task.id)).toMatchObject({ state: 'failed', failedFrom: 'awaiting_plan_approval' });
+
+    await h.engine.continueTask(task.id);
+    await h.engine.settled();
+
+    expect(continueEvent(task.id)?.payload).toMatchObject({ to: 'awaiting_plan_approval', reason: 'user continue' });
+    expect(taskOf(task.id).state).toBe('awaiting_plan_approval');
+    // Not planned again, nothing started.
+    expect(store.runs.listByTask(task.id).map((r) => r.kind)).toEqual(['plan']);
+
+    // The user approves the plan as before and the task runs.
+    await h.engine.taskService.approvePlan(task.id, 1);
+    await h.engine.settled();
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+  });
+
+  it('continue after a core restart reads changedFiles from the failure event', async () => {
+    const first = startFailing();
+    const task = await failedTask(first);
+    first.engine.dispose();
+
+    // A fresh Engine over the same store holds no main-repo baseline of the task.
+    const h = startFailing();
+    await expect(h.engine.continueTask(task.id)).rejects.toMatchObject({
+      code: ErrorCodes.InvalidParams,
+      message: 'confirm_main_repo',
+      data: { changedFiles: ['intruder.txt'] },
+    });
   });
 });

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { PROTOCOL_VERSION } from '@orchestra/protocol';
+import { agentWanted } from '../agents/wanted.ts';
 import { refreshExistingShim, shimDir } from '../chat-hosts/index.ts';
 import type { CliIo } from '../cli/io.ts';
 import { ConfigService } from '../config/watch.ts';
@@ -138,6 +139,8 @@ export async function runServe(argv: string[], io: CliIo, deps: ServeDeps = {}):
     configService,
     broker,
     logger,
+    // agy is probed only when the config or a task in flight names it (a probe opens a real session).
+    registryOptions: { wanted: (id) => agentWanted(id, configService.get().config, store) },
   });
 
   const config = configService.get().config;

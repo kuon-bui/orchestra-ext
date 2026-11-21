@@ -1,19 +1,38 @@
 import { createStore } from 'zustand/vanilla';
 import type {
+  AgentEvent,
   AgentInfo,
   CoreEvent,
   DiffEntry,
+  ModelPins,
+  PlanForecast,
   PlanV1,
   ReviewDecision,
+  RunBrief,
+  RunKind,
+  RunState,
   SubtaskState,
   TaskBudget,
   TaskMode,
+  TaskProgress,
+  TaskRecord,
   TaskState,
   UiView,
 } from '@orchestra/protocol';
+// Not the package barrel: it compiles Ajv validators, which the webview CSP (no 'unsafe-eval') rejects.
+import { lastActivityOf, stepOf } from '@orchestra/protocol/progress';
 import type { HostBridge } from '../bridge/types.ts';
 import type { WebUiRpcClient } from '../bridge/rpc-client.ts';
-import type { BudgetMetric, OrchestraState, PauseInfo, ScreenType } from './types.ts';
+import type {
+  BudgetMetric,
+  ContinueOptions,
+  ContinueResult,
+  OrchestraState,
+  PauseInfo,
+  PendingPermission,
+  ScreenType,
+  TaskDetailView,
+} from './types.ts';
 
 const BUDGET_METRICS: readonly BudgetMetric[] = ['usd', 'tokens', 'duration'];
 
@@ -67,6 +86,63 @@ function permissionTarget(payload: Record<string, unknown>): { command?: string;
   };
 }
 
+/** How long the core waits for an answer by default (permission broker `askTimeoutSec`, 120 s). */
+const PERMISSION_PROMPT_MS = 120_000;
+
+/** The prompt of a `permission.requested` payload; it expires `PERMISSION_PROMPT_MS` after `askedAt`. */
+function pendingPermissionOf(payload: Record<string, unknown>, askedAt: number): PendingPermission {
+  const options = Array.isArray(payload['options']) ? (payload['options'] as PendingPermission['options']) : [];
+  return {
+    requestId: String(payload['requestId'] ?? payload['id'] ?? ''),
+    tool: String(payload['tool'] ?? ''),
+    ...permissionTarget(payload),
+    options,
+    expiresAt: askedAt + PERMISSION_PROMPT_MS,
+  };
+}
+
+/** JSON-RPC `Method not found`: a core without the method. */
+const METHOD_NOT_FOUND = -32601;
+
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+
+/**
+ * What the user has to decide before `task.continue` can go on, read from its error (the core names it in the
+ * message and puts the details in `data`). Undefined for any other error, or for details that are malformed.
+ */
+function continueNeed(err: unknown): Exclude<ContinueResult, { ok: true }> | undefined {
+  if (typeof err !== 'object' || err === null) return undefined;
+  const { message, data } = err as { message?: unknown; data?: unknown };
+  const d = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
+  if (message === 'confirm_main_repo') {
+    const files = d['changedFiles'];
+    return {
+      ok: false,
+      need: 'confirm_main_repo',
+      changedFiles: isStrings(files) ? files : [],
+      ...(d['changedFilesUnknown'] === true ? { changedFilesUnknown: true as const } : {}),
+    };
+  }
+  if (message === 'budget_exceeded') {
+    const metric = asBudgetMetric(d['metric']);
+    const current = finite(d['current']);
+    const limit = finite(d['limit']);
+    if (metric === undefined || current === undefined || limit === undefined) return undefined;
+    return { ok: false, need: 'budget', metric, current, limit };
+  }
+  if (message === 'missing_branches' && isStrings(d['branches'])) {
+    return { ok: false, need: 'missing_branches', branches: d['branches'] };
+  }
+  return undefined;
+}
+
+/** `a` and `b` in seq order, one event per seq (the one in `a` wins). */
+function mergeEvents(a: CoreEvent[], b: CoreEvent[]): CoreEvent[] {
+  const seen = new Set(a.map((e) => e.seq));
+  const extra = b.filter((e) => !seen.has(e.seq) && seen.add(e.seq));
+  return extra.length === 0 ? a : [...a, ...extra].sort((x, y) => x.seq - y.seq);
+}
+
 export type OrchestraStoreOptions = {
   client: WebUiRpcClient;
   bridge: HostBridge;
@@ -106,6 +182,15 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
   let prefillSeq = 0;
   /** Seqs a replay found live although they are at or below its baseline (see requestPauseReplay). */
   const forcedLive = new Set<number>();
+  /** Counts openTask calls, so the pages of an older call never land in the detail of a newer one. */
+  let openCount = 0;
+  /**
+   * Counts screen changes (the user's and the host's, all through `goTo`), so a late task.get never pulls the view
+   * back to the task screen from where it went.
+   */
+  let navCount = 0;
+  /** State each paused task was paused from: the step a task shows when it fails or is cancelled while paused. */
+  const pausedFromOf = new Map<string, TaskState>();
 
   /** Paused tasks still without pause info after the replay (or after giving up) resume without a budget. */
   const settleUnknownPauses = () => {
@@ -178,6 +263,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     language: 'en',
     theme: 'dark',
     currentScreen: 'board',
+    detail: null,
     taskPrefill: null,
     loading: false,
     error: null,
@@ -197,9 +283,8 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     },
     setLanguage: (lang) => set({ language: lang }),
     setTheme: (theme) => set({ theme }),
-    navigate: (screen) => set({ currentScreen: screen, taskPrefill: null }),
-    prefillTask: (description) =>
-      set({ currentScreen: 'create', taskPrefill: { description, key: ++prefillSeq } }),
+    navigate: (screen) => goTo(screen, { taskPrefill: null }),
+    prefillTask: (description) => goTo('create', { taskPrefill: { description, key: ++prefillSeq } }),
     dismissNotice: (seq) => set((s) => ({ notices: s.notices.filter((n) => n.seq !== seq) })),
     pushNotice: (kind, text) =>
       set((s) => ({ notices: [...s.notices, { kind, text, at: Date.now(), seq: --localNoticeSeq }] })),
@@ -231,10 +316,66 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
         } catch {
           // ignore if branch diff not ready
         }
+        // A newer selection (another card, a host reveal) made meanwhile keeps its task.
+        if (get().activeTaskId !== taskId) return;
         set({ activeTask: detail, diffs, loading: false });
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err), loading: false });
       }
+    },
+
+    openTask: async (taskId: string) => {
+      const mine = ++openCount;
+      const navAtClick = navCount;
+      const current = () => openCount === mine && get().detail?.taskId === taskId;
+      set({ detail: { taskId, events: [], loading: true, legacy: false } });
+      await get().selectTask(taskId);
+      if (!current()) return;
+      if (navCount !== navAtClick) {
+        // The user went elsewhere while task.get was under way: stay there and drop what this call began.
+        set({ detail: null });
+        return;
+      }
+      goTo('task', { taskPrefill: null });
+      const update = (patch: Partial<TaskDetailView>) =>
+        set((s) => (s.detail && current() ? { detail: { ...s.detail, ...patch } } : {}));
+      const fallBack = () => update({ events: [], loading: false, legacy: true });
+      let afterSeq: number | undefined;
+      try {
+        for (;;) {
+          const res = await client.call('task.events', afterSeq === undefined ? { taskId } : { taskId, afterSeq });
+          if (!current()) return;
+          // An older core answers null for a method it has no handler for.
+          if (!res || !Array.isArray(res.events)) return fallBack();
+          const page = res.events;
+          set((s) =>
+            s.detail && current() ? { detail: { ...s.detail, events: mergeEvents(s.detail.events, page) } } : {},
+          );
+          const next = res.nextSeq;
+          if (typeof next !== 'number' || next <= (afterSeq ?? -1)) break;
+          afterSeq = next;
+        }
+        update({ loading: false });
+      } catch (err) {
+        if (!current()) return;
+        if ((err as { code?: unknown } | null)?.code === METHOD_NOT_FOUND) return fallBack();
+        update({ loading: false });
+        set({ error: err instanceof Error ? err.message : String(err) });
+        throw err;
+      }
+    },
+
+    continueTask: async (taskId: string, options?: ContinueOptions): Promise<ContinueResult> => {
+      try {
+        await client.call('task.continue', { taskId, ...options });
+      } catch (err) {
+        const need = continueNeed(err);
+        if (need) return need;
+        get().pushNotice('action_failed', err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+      if (get().activeTaskId === taskId) await get().selectTask(taskId);
+      return { ok: true };
     },
 
     createTask: async (input: {
@@ -243,6 +384,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       mode: TaskMode;
       scope?: string[];
       plannerAgent?: string;
+      models?: ModelPins;
     }) => {
       set({ loading: true, error: null });
       try {
@@ -252,10 +394,16 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
           mode: input.mode,
           scope: input.scope,
           plannerAgent: input.plannerAgent,
+          models: input.models,
         });
         await get().fetchTasks();
-        await get().selectTask(res.taskId);
-        set({ currentScreen: input.mode === 'step' ? 'plan' : 'activity', loading: false });
+        if (input.mode === 'step') {
+          await get().selectTask(res.taskId);
+          goTo('plan');
+        } else {
+          await showTask(res.taskId);
+        }
+        set({ loading: false });
         return res.taskId;
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err), loading: false });
@@ -280,8 +428,8 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       set({ loading: true, error: null });
       try {
         await client.call('plan.approve', { taskId, version });
-        await get().selectTask(taskId);
-        set({ currentScreen: 'activity', loading: false });
+        await showTask(taskId);
+        set({ loading: false });
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err), loading: false });
         throw err;
@@ -293,7 +441,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       try {
         await client.call('review.decide', { taskId, decision, feedback });
         await get().selectTask(taskId);
-        set({ currentScreen: 'board', loading: false });
+        goTo('board', { loading: false });
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err), loading: false });
         throw err;
@@ -357,6 +505,18 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       }
     },
 
+    showPermission: (requestId: string) => {
+      const asked = get().detail?.events.find(
+        (e) =>
+          e.type === 'permission.requested' &&
+          (e.payload as { requestId?: unknown } | null)?.requestId === requestId,
+      );
+      // Counted from now, as a live prompt is: the core still waits (an expired request is resolved in the log), and a
+      // countdown already at zero would deny it at once.
+      if (!asked) return;
+      set({ pendingPermissionRequest: pendingPermissionOf(asked.payload as Record<string, unknown>, Date.now()) });
+    },
+
     respondPermission: async (requestId: string, optionId: string) => {
       try {
         await client.call('permission.respond', { requestId, optionId });
@@ -364,6 +524,19 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err) });
         throw err;
+      }
+    },
+
+    fetchForecast: async (taskId: string, version: number): Promise<PlanForecast[]> => {
+      try {
+        const rows = await client.call('plan.forecast', { taskId, version });
+        // An older core answers null for a method it has no handler for.
+        return Array.isArray(rows) ? rows : [];
+      } catch (err) {
+        if ((err as { code?: unknown } | null)?.code !== METHOD_NOT_FOUND) {
+          set({ error: err instanceof Error ? err.message : String(err) });
+        }
+        return [];
       }
     },
 
@@ -435,10 +608,12 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
         if (event.seq > state.lastSeq) set({ lastSeq: event.seq });
       }
 
+      if (tracked) appendDetailEvent(event);
       if (history) {
         applyHistory(event);
         return;
       }
+      applyProgress(event);
 
       switch (event.type) {
         case 'task.created': {
@@ -492,31 +667,20 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
                 : null,
             }));
           }
+          // A fix round starts: the task screen needs the new round (and the review that asked for it).
+          if (payload.to === 'changes_requested' && taskId) refreshDetail(taskId);
+          break;
+        }
+
+        case 'review.completed': {
+          // The event carries only the decision and an issue count; the review itself comes with task.get.
+          if (event.taskId) refreshDetail(event.taskId);
           break;
         }
 
         case 'permission.requested': {
-          const payload = event.payload as {
-            requestId?: string;
-            id?: string;
-            tool: string;
-            detail?: { command?: string; path?: string; cwd?: string };
-            command?: string;
-            path?: string;
-            options: Array<{ optionId: string; name: string; kind: string; duration: string }>;
-          };
-          const requestId = String(payload.requestId ?? payload.id ?? '');
-          const { command, path } = permissionTarget(event.payload as Record<string, unknown>);
-          set({
-            pendingPermissionRequest: {
-              requestId,
-              tool: payload.tool,
-              command,
-              path,
-              options: payload.options ?? [],
-              expiresAt: Date.now() + 120_000,
-            },
-          });
+          const payload = (event.payload ?? {}) as Record<string, unknown>;
+          set({ pendingPermissionRequest: pendingPermissionOf(payload, Date.now()) });
           break;
         }
 
@@ -593,11 +757,16 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
           const screenMap: Record<UiView, ScreenType> = {
             board: 'board',
             plan: 'plan',
-            timeline: 'activity',
+            timeline: 'task',
             diff: 'result',
           };
-          await get().selectTask(payload.taskId);
-          set({ currentScreen: screenMap[payload.view] ?? 'board' });
+          const screen = screenMap[payload.view] ?? 'board';
+          if (screen === 'task') {
+            await showTask(payload.taskId);
+          } else {
+            await get().selectTask(payload.taskId);
+            goTo(screen);
+          }
           break;
         }
 
@@ -606,6 +775,50 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       }
     },
   }));
+
+  /** Every screen change goes through here (see `navCount`). */
+  function goTo(screen: ScreenType, patch: Partial<OrchestraState> = {}): void {
+    navCount++;
+    store.setState({ ...patch, currentScreen: screen });
+  }
+
+  /**
+   * Opens the task screen with the log of the task: every way onto that screen goes through `openTask`. A failure is
+   * already in `error`, and the screen then shows what `task.get` gave.
+   */
+  async function showTask(taskId: string): Promise<void> {
+    await store
+      .getState()
+      .openTask(taskId)
+      .catch(() => {});
+  }
+
+  /** A task.get of the task on the task screen is under way, and whether another one was asked for meanwhile. */
+  let refreshing = false;
+  let refreshAgain = false;
+
+  /**
+   * Fetches the task on the task screen again (task.get), for what its events do not carry: the review body and the
+   * subtask's review round. Nothing for another task or off that screen; asks made while one runs are folded into one
+   * more fetch after it. selectTask publishes no event, so this cannot feed itself.
+   */
+  function refreshDetail(taskId: string): void {
+    if (store.getState().detail?.taskId !== taskId) return;
+    if (refreshing) {
+      refreshAgain = true;
+      return;
+    }
+    refreshing = true;
+    void store
+      .getState()
+      .selectTask(taskId)
+      .finally(() => {
+        refreshing = false;
+        if (!refreshAgain) return;
+        refreshAgain = false;
+        refreshDetail(taskId);
+      });
+  }
 
   function takeReplayBuffer(): CoreEvent[] {
     const held = replayBuffer ?? [];
@@ -623,6 +836,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
   function applyReplayedHistory(e: CoreEvent): void {
     if (applied.has(e.seq)) return;
     applied.add(e.seq);
+    appendDetailEvent(e);
     applyHistory(e);
   }
 
@@ -658,6 +872,151 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       }
     }
   }
+
+  /** An event of the task on the task screen joins its events, once per seq and in seq order. */
+  function appendDetailEvent(event: CoreEvent): void {
+    const detail = store.getState().detail;
+    if (!detail || event.taskId !== detail.taskId) return;
+    const last = detail.events[detail.events.length - 1];
+    const events = !last || last.seq < event.seq ? [...detail.events, event] : mergeEvents(detail.events, [event]);
+    if (events !== detail.events) store.setState({ detail: { ...detail, events } });
+  }
+
+  function patchProgress(taskId: string, patch: (t: TaskRecord, p: TaskProgress) => TaskRecord): void {
+    store.setState((s) => {
+      if (!s.tasks.some((t) => t.id === taskId && t.progress)) return {};
+      return { tasks: s.tasks.map((t) => (t.id === taskId && t.progress ? patch(t, t.progress) : t)) };
+    });
+  }
+
+  /**
+   * Keeps the progress summary of a board card current from the live events, the way the core computes it
+   * (task-progress.ts). A card without progress (an older core) is left as it is.
+   */
+  function applyProgress(event: CoreEvent): void {
+    const taskId = event.taskId;
+    if (!taskId) return;
+    const payload = (event.payload ?? {}) as Record<string, unknown>;
+    const text = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+    switch (event.type) {
+      case 'task.state_changed': {
+        const to = text(payload['to']) as TaskState | undefined;
+        const from = text(payload['from']) as TaskState | undefined;
+        if (!to) return;
+        if (to === 'paused') {
+          const pausedFrom = (text(payload['pausedFrom']) as TaskState | undefined) ?? from;
+          if (pausedFrom) pausedFromOf.set(taskId, pausedFrom);
+        }
+        // Where a task that fails or is cancelled came from: its own state, or the state it was paused from.
+        const origin = from === 'paused' ? pausedFromOf.get(taskId) : from;
+        const pausedFrom = pausedFromOf.get(taskId);
+        if (to !== 'paused') pausedFromOf.delete(taskId);
+        // A task that was already paused when the board connected fails from a state this board never saw: the
+        // core knows (`failedFrom`), so ask again and let the card heal (Continue needs it).
+        if (to === 'failed' && !origin) void store.getState().fetchTasks();
+        const reason = text(payload['reason']);
+        patchProgress(taskId, (t, p) => {
+          const next: TaskRecord = { ...t };
+          delete next.failedFrom;
+          delete next.failedReason;
+          // Without a known origin a failed or cancelled card keeps the step it had.
+          const step =
+            to === 'paused'
+              ? stepOf(to, pausedFrom)
+              : to === 'failed'
+                ? origin
+                  ? stepOf(to, undefined, origin)
+                  : p.step
+                : to === 'cancelled'
+                  ? origin
+                    ? stepOf(origin)
+                    : p.step
+                  : stepOf(to);
+          return {
+            ...next,
+            ...(to === 'failed' && origin ? { failedFrom: origin, ...(reason ? { failedReason: reason } : {}) } : {}),
+            progress: { ...p, step },
+          };
+        });
+        return;
+      }
+      case 'subtask.state_changed': {
+        const subtaskId = text(payload['subtaskId']);
+        const to = text(payload['to']) as SubtaskState | undefined;
+        const key = text(payload['key']);
+        if (!subtaskId || !to) return;
+        patchProgress(taskId, (t, p) => {
+          const known = p.subtasks.some((s) => s.subtaskId === subtaskId);
+          const subtasks = known
+            ? p.subtasks.map((s) => (s.subtaskId === subtaskId ? { ...s, state: to } : s))
+            : key
+              ? [...p.subtasks, { subtaskId, key, state: to }]
+              : p.subtasks;
+          return { ...t, progress: { ...p, subtasks } };
+        });
+        return;
+      }
+      case 'run.started': {
+        const kind = text(payload['kind']) as RunKind | undefined;
+        const agentId = text(payload['agentId']);
+        if (!event.runId || !kind || !agentId) return;
+        const run: RunBrief = { runId: event.runId, kind, agentId, state: 'running' };
+        const subtaskId = text(payload['subtaskId']);
+        patchProgress(taskId, (t, p) => {
+          // A new run has done nothing yet: the last activity shown belongs to the run before it.
+          if (subtaskId) {
+            const subtasks = p.subtasks.map((s) => {
+              if (s.subtaskId !== subtaskId) return s;
+              const started = { ...s, run };
+              delete started.last;
+              return started;
+            });
+            return { ...t, progress: { ...p, subtasks } };
+          }
+          if (kind !== 'plan' && kind !== 'integrate_fix') return t;
+          const started = { ...p, taskRun: run };
+          delete started.taskLast;
+          return { ...t, progress: started };
+        });
+        return;
+      }
+      case 'run.output': {
+        const runId = event.runId;
+        const last = runId ? lastActivityOf(payload as unknown as AgentEvent, event.ts) : undefined;
+        if (!runId || !last) return;
+        patchProgress(taskId, (t, p) => {
+          if (p.taskRun?.runId === runId) return { ...t, progress: { ...p, taskLast: last } };
+          if (!p.subtasks.some((s) => s.run?.runId === runId)) return t;
+          return {
+            ...t,
+            progress: { ...p, subtasks: p.subtasks.map((s) => (s.run?.runId === runId ? { ...s, last } : s)) },
+          };
+        });
+        return;
+      }
+      case 'run.ended': {
+        const runId = event.runId;
+        const state = text(payload['state']) as RunState | undefined;
+        if (!runId || !state) return;
+        patchProgress(taskId, (t, p) => {
+          if (p.taskRun?.runId === runId) return { ...t, progress: { ...p, taskRun: { ...p.taskRun, state } } };
+          if (!p.subtasks.some((s) => s.run?.runId === runId)) return t;
+          const subtasks = p.subtasks.map((s) => (s.run?.runId === runId ? { ...s, run: { ...s.run, state } } : s));
+          return { ...t, progress: { ...p, subtasks } };
+        });
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  // The task screen's events are dropped as soon as the screen is left, whoever navigated away.
+  store.subscribe((state, previous) => {
+    if (previous.currentScreen === 'task' && state.currentScreen !== 'task' && state.detail) {
+      store.setState({ detail: null });
+    }
+  });
 
   // Auto attach to event listener on client
   client.onEvent((event) => {

@@ -1030,3 +1030,494 @@ describe('task prefill from the host (P3.5)', () => {
     expect(store.getState().taskPrefill).toBeNull();
   });
 });
+
+describe('task screen, live progress and continue (P4.9)', () => {
+  type Handler = (params: Record<string, unknown>) => unknown;
+  let release!: () => void;
+  const task: TaskRecord = {
+    id: 't-1',
+    title: 'T',
+    description: 'd',
+    state: 'running',
+    mode: 'auto',
+    baseCommit: 'c0',
+    integrationBranch: 'orchestra/t-1',
+    createdAt: 1,
+    updatedAt: 1,
+    progress: {
+      step: 'implement',
+      subtasks: [
+        {
+          subtaskId: 's-1',
+          key: 'S1',
+          state: 'in_progress',
+          run: { runId: 'r-1', kind: 'implement', agentId: 'claude', state: 'running' },
+        },
+      ],
+    },
+  };
+  const detail: TaskDetail = { task, plans: [], subtasks: [], runs: [], reviews: [] };
+  const ev = (seq: number, type: CoreEvent['type'], payload: unknown, extra: Partial<CoreEvent> = {}): CoreEvent => ({
+    seq,
+    taskId: 't-1',
+    type,
+    ts: 5_000 + seq,
+    payload,
+    ...extra,
+  });
+
+  /** A core answering by method; a handler may throw `{ code, message, data }` to answer an error. */
+  function setup(handlers: Record<string, Handler>) {
+    const bridge = createMockBridge();
+    const client = new WebUiRpcClient(bridge);
+    const store = createOrchestraStore({ client, bridge });
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    bridge.onHostReceive((raw) => {
+      const msg = raw as { method?: string; id?: string; params?: Record<string, unknown> };
+      if (!msg.method) return;
+      calls.push({ method: msg.method, params: msg.params ?? {} });
+      const handler =
+        handlers[msg.method] ??
+        (msg.method === 'task.get' ? () => detail : msg.method === 'diff.list' ? () => [] : () => null);
+      Promise.resolve()
+        .then(() => handler(msg.params ?? {}))
+        .then(
+          (result) => bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, result }),
+          (error) => bridge.simulateHostMessage({ jsonrpc: '2.0', id: msg.id, error }),
+        );
+    });
+    return { bridge, store, calls };
+  }
+  const send = (bridge: MockHostBridge, e: CoreEvent) =>
+    bridge.simulateHostMessage({ jsonrpc: '2.0', method: 'event', params: e });
+  const throwRpc = (code: number, message: string, data?: unknown) => () => {
+    throw { code, message, data };
+  };
+
+  it('openTask pages task.events into detail', async () => {
+    const first = [ev(1, 'run.started', {}), ev(2, 'run.ended', {})];
+    const second = [ev(3, 'task.state_changed', { to: 'completed' })];
+    const { store, calls } = setup({
+      'task.events': (p) =>
+        p['afterSeq'] === undefined ? { events: first, nextSeq: 2 } : { events: second, nextSeq: null },
+    });
+    await store.getState().openTask('t-1');
+    const s = store.getState();
+    expect(s.activeTaskId).toBe('t-1');
+    expect(s.currentScreen).toBe('task');
+    expect(s.detail).toEqual({ taskId: 't-1', events: [...first, ...second], loading: false, legacy: false });
+    expect(calls.filter((c) => c.method === 'task.events').map((c) => c.params['afterSeq'])).toEqual([undefined, 2]);
+    expect(calls.some((c) => c.method === 'events.subscribe')).toBe(false);
+  });
+
+  it.each([
+    ['a -32601 error', throwRpc(-32601, 'Method not found')],
+    ['a null answer (older core)', () => null],
+    ['a malformed answer', () => ({ events: 'nope' })],
+  ])('openTask on an older core falls back (legacy): %s', async (_name, handler) => {
+    const { store } = setup({ 'task.events': handler });
+    await store.getState().openTask('t-1');
+    expect(store.getState().detail).toEqual({ taskId: 't-1', events: [], loading: false, legacy: true });
+    expect(store.getState().activeTask?.task.id).toBe('t-1');
+  });
+
+  it('openTask rethrows another error and stops loading', async () => {
+    const { store } = setup({ 'task.events': throwRpc(-32002, 'task not found') });
+    await expect(store.getState().openTask('t-1')).rejects.toThrow('task not found');
+    expect(store.getState().detail).toMatchObject({ taskId: 't-1', loading: false, legacy: false });
+  });
+
+  it('live events for the open task are appended once', async () => {
+    const { bridge, store } = setup({ 'task.events': () => ({ events: [ev(1, 'run.started', {})], nextSeq: null }) });
+    await store.getState().openTask('t-1');
+    const live = ev(2, 'run.output', { kind: 'message', channel: 'answer', text: 'hi' }, { runId: 'r-1' });
+    send(bridge, live);
+    send(bridge, live);
+    send(bridge, ev(1, 'run.started', {})); // a replay of what the page already held
+    send(bridge, ev(3, 'run.output', { kind: 'message', channel: 'answer', text: 'x' }, { taskId: 't-other' }));
+    await expect.poll(() => store.getState().lastSeq).toBe(3);
+    expect(store.getState().detail?.events.map((e) => e.seq)).toEqual([1, 2]);
+  });
+
+  it('keeps live events that arrive while the pages load', async () => {
+    const gate = new Promise<void>((r) => (release = r));
+    const { bridge, store } = setup({
+      'task.events': async () => {
+        await gate;
+        return { events: [ev(1, 'run.started', {})], nextSeq: null };
+      },
+    });
+    const opened = store.getState().openTask('t-1');
+    await expect.poll(() => store.getState().currentScreen).toBe('task');
+    send(bridge, ev(2, 'run.ended', { state: 'succeeded' }));
+    await expect.poll(() => store.getState().lastSeq).toBe(2);
+    release();
+    await opened;
+    expect(store.getState().detail?.events.map((e) => e.seq)).toEqual([1, 2]);
+  });
+
+  it('a late task.get does not pull the user back to the task screen after they navigated elsewhere', async () => {
+    const gate = new Promise<void>((r) => (release = r));
+    const { store, calls } = setup({
+      'task.get': async () => {
+        await gate;
+        return detail;
+      },
+      'task.events': () => ({ events: [ev(1, 'run.started', {})], nextSeq: null }),
+    });
+    const opened = store.getState().openTask('t-1');
+    await expect.poll(() => calls.some((c) => c.method === 'task.get')).toBe(true);
+    expect(store.getState().currentScreen).toBe('board');
+    store.getState().navigate('agents');
+    release();
+    await opened;
+    expect(store.getState().currentScreen).toBe('agents');
+    expect(store.getState().detail).toBeNull();
+    expect(calls.some((c) => c.method === 'task.events')).toBe(false);
+  });
+
+  it('a late task.get of a card click does not undo a screen change the host asked for meanwhile', async () => {
+    const gate = new Promise<void>((r) => (release = r));
+    const { store, calls } = setup({
+      'task.get': async (p) => {
+        if (p['taskId'] === 't-1') await gate;
+        return { ...detail, task: { ...detail.task, id: p['taskId'] as string } };
+      },
+      'task.events': () => ({ events: [], nextSeq: null }),
+    });
+    const opened = store.getState().openTask('t-1');
+    await expect.poll(() => calls.some((c) => c.method === 'task.get')).toBe(true);
+    // ui.reveal from the MCP while the card's task.get is under way.
+    await store.getState().handleEvent({
+      seq: 0,
+      taskId: 't-2',
+      type: 'ui.reveal_requested',
+      ts: 1,
+      payload: { taskId: 't-2', view: 'plan' },
+    });
+    expect(store.getState().currentScreen).toBe('plan');
+    release();
+    await opened;
+    expect(store.getState().currentScreen).toBe('plan');
+    expect(store.getState().detail).toBeNull();
+    // The plan screen keeps the task the host revealed.
+    expect(store.getState().activeTask?.task.id).toBe('t-2');
+    expect(calls.some((c) => c.method === 'task.events')).toBe(false);
+  });
+
+  it('a late task.get of an older card click does not replace the newer one', async () => {
+    let releaseFirst!: () => void;
+    const first = new Promise<void>((r) => (releaseFirst = r));
+    const { store } = setup({
+      'task.get': async (p) => {
+        if (p['taskId'] === 't-1') await first;
+        return { ...detail, task: { ...detail.task, id: p['taskId'] as string } };
+      },
+      'task.events': () => ({ events: [], nextSeq: null }),
+    });
+    const older = store.getState().openTask('t-1');
+    await store.getState().openTask('t-2');
+    releaseFirst();
+    await older;
+    expect(store.getState().currentScreen).toBe('task');
+    expect(store.getState().detail?.taskId).toBe('t-2');
+  });
+
+  it('leaving the task screen drops detail', async () => {
+    const { store } = setup({ 'task.events': () => ({ events: [], nextSeq: null }) });
+    await store.getState().openTask('t-1');
+    expect(store.getState().detail).not.toBeNull();
+    store.getState().navigate('board');
+    expect(store.getState().detail).toBeNull();
+  });
+
+  it('every way onto the task screen loads the log of the active task (P4.11)', async () => {
+    const page = { events: [ev(1, 'run.started', { kind: 'plan', agentId: 'claude' }, { runId: 'r-p' })], nextSeq: null };
+    const created = setup({ 'task.create': () => ({ taskId: 't-1' }), 'task.events': () => page });
+    await created.store.getState().createTask({ title: 'T', description: 'd', mode: 'auto' });
+    expect(created.store.getState().currentScreen).toBe('task');
+    expect(created.store.getState().detail).toMatchObject({ taskId: 't-1', loading: false, events: page.events });
+
+    // A step-mode task opens the plan screen: no log is loaded for it.
+    const stepped = setup({ 'task.create': () => ({ taskId: 't-1' }), 'task.events': () => page });
+    await stepped.store.getState().createTask({ title: 'T', description: 'd', mode: 'step' });
+    expect(stepped.store.getState().currentScreen).toBe('plan');
+    expect(stepped.store.getState().detail).toBeNull();
+
+    const approved = setup({ 'plan.approve': () => ({}), 'task.events': () => page });
+    await approved.store.getState().approvePlan('t-1', 1);
+    expect(approved.store.getState().currentScreen).toBe('task');
+    expect(approved.store.getState().detail).toMatchObject({ taskId: 't-1', events: page.events });
+
+    const revealed = setup({ 'task.events': () => page });
+    await revealed.store.getState().handleEvent({
+      seq: 0,
+      taskId: 't-1',
+      type: 'ui.reveal_requested',
+      ts: 1,
+      payload: { taskId: 't-1', view: 'timeline' },
+    });
+    expect(revealed.store.getState().currentScreen).toBe('task');
+    expect(revealed.store.getState().detail).toMatchObject({ taskId: 't-1', events: page.events });
+  });
+
+  it('showPermission brings back the prompt of a request found in the log (P4.11)', async () => {
+    const options = [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }];
+    const requested = ev(
+      1,
+      'permission.requested',
+      { requestId: 'q-1', tool: 'terminal', detail: { command: 'npm install' }, options },
+      { runId: 'r-1' },
+    );
+    const { store } = setup({ 'task.events': () => ({ events: [requested], nextSeq: null }) });
+    await store.getState().openTask('t-1');
+    // The board missed the live event (the screen was opened later), so no prompt is up.
+    expect(store.getState().pendingPermissionRequest).toBeNull();
+    store.getState().showPermission('q-1');
+    expect(store.getState().pendingPermissionRequest).toMatchObject({
+      requestId: 'q-1',
+      tool: 'terminal',
+      command: 'npm install',
+      options,
+    });
+    store.setState({ pendingPermissionRequest: null });
+    store.getState().showPermission('q-unknown');
+    expect(store.getState().pendingPermissionRequest).toBeNull();
+  });
+
+  it('a review or a fix round of the open task fetches it again, once, and only that task (fix round 1, I3)', async () => {
+    const { bridge, store, calls } = setup({ 'task.events': () => ({ events: [], nextSeq: null }) });
+    const gets = () => calls.filter((c) => c.method === 'task.get').length;
+    const review = (seq: number, taskId: string) =>
+      ev(seq, 'review.completed', { reviewId: `rv-${seq}`, subtaskId: 's-1', round: 0, verdict: 'request_changes', issues: 2 }, { taskId, runId: 'r-1' });
+    const moved = (seq: number, to: string) => ev(seq, 'subtask.state_changed', { subtaskId: 's-1', from: 'in_review', to });
+
+    // Off the task screen nothing is fetched.
+    send(bridge, review(1, 't-1'));
+    await expect.poll(() => store.getState().lastSeq).toBe(1);
+    expect(gets()).toBe(0);
+
+    await store.getState().openTask('t-1');
+    expect(gets()).toBe(1);
+    send(bridge, review(2, 't-1'));
+    await expect.poll(gets).toBe(2);
+    send(bridge, moved(3, 'changes_requested'));
+    await expect.poll(gets).toBe(3);
+    // Another task, or any other subtask move, fetches nothing.
+    send(bridge, review(4, 't-other'));
+    send(bridge, moved(5, 'in_progress'));
+    await expect.poll(() => store.getState().lastSeq).toBe(5);
+    // A review and its fix round in one burst: one fetch in flight, one more after it.
+    send(bridge, review(6, 't-1'));
+    send(bridge, moved(7, 'changes_requested'));
+    send(bridge, moved(8, 'changes_requested'));
+    await expect.poll(gets).toBe(5);
+    // The refetch does not feed itself.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(gets()).toBe(5);
+  });
+
+  it("run.output updates the card's last activity", async () => {
+    const { bridge, store } = setup({ 'task.list': () => ({ items: [task], nextCursor: null }) });
+    await store.getState().fetchTasks();
+    send(bridge, ev(1, 'run.output', { kind: 'thought', text: 'hmm' }, { runId: 'r-1' }));
+    send(bridge, ev(2, 'run.output', { kind: 'tool_call', title: 'Edit', paths: ['src/a.ts'] }, { runId: 'r-1' }));
+    await expect.poll(() => store.getState().tasks[0]?.progress?.subtasks[0]?.last).toEqual({
+      kind: 'tool_call',
+      text: 'Edit src/a.ts',
+      ts: 5_002,
+    });
+    send(
+      bridge,
+      ev(3, 'run.output', { kind: 'message', channel: 'answer', text: `\nDone ${'x'.repeat(200)}` }, { runId: 'r-1' }),
+    );
+    await expect.poll(() => store.getState().tasks[0]?.progress?.subtasks[0]?.last?.kind).toBe('message');
+    const last = store.getState().tasks[0]!.progress!.subtasks[0]!.last!;
+    expect(Array.from(last.text)).toHaveLength(160);
+    expect(last.text.endsWith('…')).toBe(true);
+    // An output of a run the card does not show, or of another task, is ignored.
+    send(bridge, ev(4, 'run.output', { kind: 'tool_call', title: 'Other' }, { runId: 'r-9' }));
+    send(bridge, ev(5, 'run.output', { kind: 'tool_call', title: 'Other' }, { runId: 'r-1', taskId: 't-zzz' }));
+    await expect.poll(() => store.getState().lastSeq).toBe(5);
+    expect(store.getState().tasks[0]!.progress!.subtasks[0]!.last!.kind).toBe('message');
+  });
+
+  it("run.started and run.ended update the card's run; a task-level run goes to taskRun", async () => {
+    const { bridge, store } = setup({ 'task.list': () => ({ items: [task], nextCursor: null }) });
+    await store.getState().fetchTasks();
+    send(bridge, ev(1, 'run.started', { kind: 'review', agentId: 'codex', subtaskId: 's-1' }, { runId: 'r-2' }));
+    await expect.poll(() => store.getState().tasks[0]?.progress?.subtasks[0]?.run?.runId).toBe('r-2');
+    expect(store.getState().tasks[0]!.progress!.subtasks[0]!.run).toEqual({
+      runId: 'r-2',
+      kind: 'review',
+      agentId: 'codex',
+      state: 'running',
+    });
+    send(bridge, ev(2, 'run.ended', { state: 'succeeded' }, { runId: 'r-2' }));
+    await expect.poll(() => store.getState().tasks[0]?.progress?.subtasks[0]?.run?.state).toBe('succeeded');
+    send(bridge, ev(3, 'run.started', { kind: 'integrate_fix', agentId: 'claude' }, { runId: 'r-3' }));
+    await expect.poll(() => store.getState().tasks[0]?.progress?.taskRun?.runId).toBe('r-3');
+    send(bridge, ev(4, 'run.output', { kind: 'tool_call', title: 'Bash npm test' }, { runId: 'r-3' }));
+    await expect.poll(() => store.getState().tasks[0]?.progress?.taskLast?.text).toBe('Bash npm test');
+  });
+
+  it('subtask and task state changes update the card', async () => {
+    const { bridge, store } = setup({ 'task.list': () => ({ items: [task], nextCursor: null }) });
+    await store.getState().fetchTasks();
+    send(bridge, ev(1, 'subtask.state_changed', { subtaskId: 's-1', key: 'S1', from: 'in_progress', to: 'in_review' }));
+    send(bridge, ev(2, 'subtask.state_changed', { subtaskId: 's-2', key: 'S2', from: 'pending', to: 'ready' }));
+    await expect
+      .poll(() => store.getState().tasks[0]?.progress?.subtasks.map((s) => `${s.key}:${s.state}`))
+      .toEqual(['S1:in_review', 'S2:ready']);
+    send(bridge, ev(3, 'task.state_changed', { from: 'running', to: 'integrating' }));
+    await expect.poll(() => store.getState().tasks[0]?.progress?.step).toBe('integrate');
+    send(bridge, ev(4, 'task.state_changed', { from: 'integrating', to: 'failed', reason: 'main_repo_modified' }));
+    await expect.poll(() => store.getState().tasks[0]?.state).toBe('failed');
+    expect(store.getState().tasks[0]).toMatchObject({
+      failedFrom: 'integrating',
+      failedReason: 'main_repo_modified',
+      progress: { step: 'integrate' },
+    });
+    send(bridge, ev(5, 'task.state_changed', { from: 'failed', to: 'integrating' }));
+    await expect.poll(() => store.getState().tasks[0]?.state).toBe('integrating');
+    expect(store.getState().tasks[0]!.failedFrom).toBeUndefined();
+    expect(store.getState().tasks[0]!.failedReason).toBeUndefined();
+  });
+
+  it('refetches the tasks when a task fails from an origin it cannot know (paused before the board connected)', async () => {
+    const paused: TaskRecord = { ...task, state: 'paused', progress: { step: 'implement', subtasks: [] } };
+    const healed: TaskRecord = {
+      ...task,
+      state: 'failed',
+      failedFrom: 'running',
+      failedReason: 'main_repo_modified',
+      progress: { step: 'implement', subtasks: [] },
+    };
+    let listed = 0;
+    const { bridge, store, calls } = setup({
+      'task.list': () => ({ items: [listed++ === 0 ? paused : healed], nextCursor: null }),
+      'events.subscribe': () => ({ lastSeq: 0 }),
+    });
+    await store.getState().fetchTasks();
+    // The pause replay of a paused task shown at connect time ends before the failure arrives.
+    await expect.poll(() => store.getState().pauses['t-1']).toEqual({});
+    const lists = () => calls.filter((c) => c.method === 'task.list').length;
+    const before = lists();
+    send(bridge, ev(10, 'task.state_changed', { from: 'paused', to: 'failed', reason: 'main_repo_modified' }));
+    await expect.poll(() => store.getState().tasks[0]?.failedFrom).toBe('running');
+    expect(lists()).toBe(before + 1);
+    expect(store.getState().tasks[0]!.failedReason).toBe('main_repo_modified');
+  });
+
+  it('does not refetch when the failure origin is known', async () => {
+    const { bridge, store, calls } = setup({ 'task.list': () => ({ items: [task], nextCursor: null }) });
+    await store.getState().fetchTasks();
+    send(bridge, ev(10, 'task.state_changed', { from: 'running', to: 'failed', reason: 'x' }));
+    await expect.poll(() => store.getState().tasks[0]?.failedFrom).toBe('running');
+    expect(calls.filter((c) => c.method === 'task.list')).toHaveLength(1);
+  });
+
+  it('a task from an older core without progress stays without it', async () => {
+    const plain: TaskRecord = { ...task };
+    delete plain.progress;
+    const { bridge, store } = setup({ 'task.list': () => ({ items: [plain], nextCursor: null }) });
+    await store.getState().fetchTasks();
+    send(bridge, ev(1, 'run.started', { kind: 'implement', agentId: 'claude', subtaskId: 's-1' }, { runId: 'r-2' }));
+    send(bridge, ev(2, 'task.state_changed', { from: 'running', to: 'integrating' }));
+    await expect.poll(() => store.getState().tasks[0]?.state).toBe('integrating');
+    expect(store.getState().tasks[0]!.progress).toBeUndefined();
+  });
+
+  describe('continueTask', () => {
+    it('resolves ok and sends the options', async () => {
+      const { store, calls } = setup({});
+      const res = await store
+        .getState()
+        .continueTask('t-1', { plannerAgent: 'claude', confirmMainRepo: true, budget: { maxUsd: 9 } });
+      expect(res).toEqual({ ok: true });
+      expect(calls.find((c) => c.method === 'task.continue')!.params).toEqual({
+        taskId: 't-1',
+        plannerAgent: 'claude',
+        confirmMainRepo: true,
+        budget: { maxUsd: 9 },
+      });
+      expect(store.getState().notices).toEqual([]);
+    });
+
+    it('maps confirm_main_repo, with or without the file list', async () => {
+      const a = setup({ 'task.continue': throwRpc(-32602, 'confirm_main_repo', { changedFiles: ['a.ts', 'b.ts'] }) });
+      expect(await a.store.getState().continueTask('t-1')).toEqual({
+        ok: false,
+        need: 'confirm_main_repo',
+        changedFiles: ['a.ts', 'b.ts'],
+      });
+      const b = setup({
+        'task.continue': throwRpc(-32602, 'confirm_main_repo', { changedFiles: [], changedFilesUnknown: true }),
+      });
+      expect(await b.store.getState().continueTask('t-1')).toEqual({
+        ok: false,
+        need: 'confirm_main_repo',
+        changedFiles: [],
+        changedFilesUnknown: true,
+      });
+    });
+
+    it('maps budget_exceeded and missing_branches', async () => {
+      const a = setup({ 'task.continue': throwRpc(-32602, 'budget_exceeded', { metric: 'usd', current: 5.5, limit: 5 }) });
+      expect(await a.store.getState().continueTask('t-1')).toEqual({
+        ok: false,
+        need: 'budget',
+        metric: 'usd',
+        current: 5.5,
+        limit: 5,
+      });
+      const b = setup({ 'task.continue': throwRpc(-32003, 'missing_branches', { branches: ['orchestra/t-1/S1'] }) });
+      expect(await b.store.getState().continueTask('t-1')).toEqual({
+        ok: false,
+        need: 'missing_branches',
+        branches: ['orchestra/t-1/S1'],
+      });
+      expect(a.store.getState().notices).toEqual([]);
+    });
+
+    it('any other error raises an action_failed notice and rethrows', async () => {
+      const { store } = setup({ 'task.continue': throwRpc(-32003, 'task t-1 is not failed') });
+      await expect(store.getState().continueTask('t-1')).rejects.toThrow('task t-1 is not failed');
+      expect(store.getState().notices).toEqual([
+        expect.objectContaining({ kind: 'action_failed', text: 'task t-1 is not failed' }),
+      ]);
+    });
+  });
+
+  describe('agent and model picker (P4.13)', () => {
+    it('create sends plannerAgent and models', async () => {
+      const { store, calls } = setup({ 'task.create': () => ({ taskId: 't-1' }) });
+      await store.getState().createTask({
+        title: 'T',
+        description: 'd',
+        mode: 'auto',
+        plannerAgent: 'claude',
+        models: { plan: { agent: 'claude', model: 'opus' }, implement: { agent: 'codex', model: 'gpt-x' } },
+      });
+      expect(calls.find((c) => c.method === 'task.create')!.params).toMatchObject({
+        plannerAgent: 'claude',
+        models: { plan: { agent: 'claude', model: 'opus' }, implement: { agent: 'codex', model: 'gpt-x' } },
+      });
+    });
+
+    it('fetchForecast asks plan.forecast and returns its rows', async () => {
+      const rows = [{ key: 'S1', complexity: 'low', tier: 'fast', model: 'haiku', modelSource: 'auto' }];
+      const { store, calls } = setup({ 'plan.forecast': () => rows });
+      expect(await store.getState().fetchForecast('t-1', 2)).toEqual(rows);
+      expect(calls.find((c) => c.method === 'plan.forecast')!.params).toEqual({ taskId: 't-1', version: 2 });
+    });
+
+    it('fetchForecast is empty on an older core (null or method not found)', async () => {
+      const old = setup({});
+      expect(await old.store.getState().fetchForecast('t-1', 1)).toEqual([]);
+      const missing = setup({ 'plan.forecast': throwRpc(-32601, 'Method not found') });
+      expect(await missing.store.getState().fetchForecast('t-1', 1)).toEqual([]);
+      expect(missing.store.getState().error).toBeNull();
+    });
+  });
+});

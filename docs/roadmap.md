@@ -158,19 +158,31 @@ Thứ tự dưới đây là thứ tự làm. Mỗi việc kèm unit test; P1.13
 
 ### P3 · IntelliJ + agy · xong 2026-11-19 (G3 đã xác nhận)
 Kế hoạch chi tiết: `docs/superpowers/plans/2026-11-18-p3-g3.md`, thiết kế: `docs/superpowers/specs/2026-11-18-p3-g3-design.md`, bàn giao: `docs/handover-p3.md`.
-- **agy qua ACP** (thay cho HeadlessAdapter): agent `agy` dựng sẵn chạy `agy acp`, mode `plan` cho run chỉ đọc và `default` cho run sửa code, không bao giờ `auto`.
+- **agy qua ACP** (thay cho HeadlessAdapter): agent `agy` dựng sẵn chạy `agy acp`, mode `plan` cho run chỉ đọc và `default` cho run sửa code, không bao giờ `auto` (P4.7 đổi: run chỉ đọc cũng dùng `default`).
 - **intellij/:** tool window `JBCefBrowser` nạp web-ui từ host giả `http://orchestra.localhost/`; cầu nối `JBCefJSQuery`; dùng chung core với VS Code qua `core.lock`; `DiffManager`, thông báo, status bar, action (New Task, from Selection, Check Agents, kết nối trợ lý chat); tải core ở lần chạy đầu và kiểm theo bảng SHA-256 nhúng trong plugin; CI chạy test Kotlin, build và Plugin Verifier; release đính kèm zip vào GitHub Release.
 - **Core:** ghi lại client nào duyệt kế hoạch; ghi file trợ lý chat và shim chuyển vào core (`chatHosts.*`), VS Code và IntelliJ dùng chung; review chỉ đọc không có kết quả thì nhắc reviewer một lần trong cùng session.
 - **Copilot trên JetBrains:** `.mcp.json` ở gốc repo qua "Connect Chat Assistants".
 - **G3 (định nghĩa mới):** task tạo trong IntelliJ, kế hoạch duyệt trong VS Code, board VS Code cập nhật trực tiếp, mọi quyền trả lời trong IntelliJ, agy implement một subtask và review subtask kia (đối tác: 9router), verify xanh, `keep_branch` và diff trong IntelliJ. Driver: `scripts/g3/run-g3.mjs`.
 
-### P4 · Bản 1.0 · ~3–4 tuần
-- Chuyển từ P3: `HeadlessAdapter` (và `agy -p`) cùng FR-13; JetBrains Marketplace (ký plugin); UI chọn model; kết nối trợ lý chat ở phạm vi người dùng và tự phát hiện trợ lý đã cài; nhận ra khi agy trả về thông báo dịch vụ (ví dụ tài khoản bị khoá) thay vì kết quả, và báo trong health check; xem lại cách chọn mode `plan` cho run chỉ đọc của agy (ở G3 lần 3, mode `plan` thêm `/plan` vào prompt và làm agy lúng túng; PermissionBroker đã tự giữ chế độ chỉ đọc); health check của agy mở một session thật mỗi lần kiểm, nên cân nhắc chỉ kiểm khi agy có trong `roles` hoặc được nêu trong kế hoạch.
-- FR-10 hoàn thiện pause/resume/khôi phục; FR-11 UI ngân sách và chi phí; FR-12 lịch sử và xuất Markdown; FR-13 thêm agent tùy chỉnh bằng cấu hình; bảng thống kê theo agent; dọn dữ liệu theo `retentionDays`; lệnh "Xuất gói chẩn đoán"; log JSON xoay vòng.
-- Ký số/notarize macOS; pipeline phát hành chung một số semver lên GitHub Releases (kèm checksum), VS Code Marketplace, Open VSX, JetBrains Marketplace.
-- Kiểm tra khói hằng đêm với agent thật, có trần chi phí; rà soát điều khoản sử dụng của từng CLI.
-- FR-14 ("hỏi cả nhóm", P2) để sau 1.0, trừ khi còn dư thời gian.
-- **G4:** CI xanh trên 3 hệ điều hành, kiểm tra khói ổn định trong một tuần.
+### P4 · Bản 1.0 cho chính người dùng · code xong 2026-11-21, chờ G4 thật
+Bản 1.0 dành cho chính người dùng, không nhắm phát hành rộng (người dùng nói ngày 2026-11-20). Thiết kế: `docs/superpowers/specs/2026-11-20-p4-design.md`, kế hoạch: `docs/superpowers/plans/2026-11-20-p4-g4.md`, bàn giao: `docs/handover-p4.md`.
+
+**Làm trong P4**
+- **Xem tiến độ task:** thẻ board có thanh bước (Plan, Duyệt, Implement, Tích hợp, Kết quả) và việc cuối cùng của từng subtask; bấm thẻ mở màn chi tiết task (log hoạt động từng subtask, kế hoạch đã duyệt, review, tích hợp, mọi nút điều khiển). Màn Hoạt động bị bỏ. Core thêm `progress` vào `task.list`/`task.get` và RPC `task.events`.
+- **Chạy tiếp task `failed` (FR-10):** core ghi `failedFrom`, RPC `task.continue` sửa theo lý do hỏng rồi đưa task về đúng trạng thái đó; cùng task, cùng nhánh, không duyệt lại kế hoạch. Sau `main_repo_modified` người dùng phải xác nhận sau khi thấy danh sách file đã đổi. MCP `orchestra_control` có thêm `continue`.
+- **Chọn agent và model:** ô chọn planner và phần Nâng cao (ghim model theo loại run) khi tạo task, `plan.forecast` khi duyệt kế hoạch, model/tier/cooldown ở màn Agent, `run.model_changed` trong log.
+- **Sửa agy:** thông báo dịch vụ (ví dụ tài khoản bị khoá) coi như agent không dùng được; run chỉ đọc dùng mode `default` thay cho `plan`; health của agy chỉ thăm dò khi agy được cần.
+- **Vận hành:** task kẹt `running` được `recover()` chạy tiếp khi core mở repo (có e2e), `purgeOldTasks` theo `retentionDays`, log JSON xoay vòng (`util/log.ts`) đều đã có sẵn, P4 chỉ kiểm lại (xem `docs/decisions.md`, P4.15).
+
+**Để sau 1.0** (người dùng đồng ý 2026-11-20): `HeadlessAdapter` (`agy -p`) và FR-13; FR-14; bảng thống kê theo agent; xuất báo cáo Markdown (FR-12 phần xuất); kết nối trợ lý chat ở phạm vi người dùng và tự phát hiện trợ lý đã cài; lệnh "Xuất gói chẩn đoán"; kiểm tay trên DataGrip 2026.2; probe agy chỉ `initialize` (cần agy thật để kiểm).
+
+**Bỏ hẳn** (chỉ có ích khi phát hành cho người khác): JetBrains Marketplace và ký plugin (plugin vẫn cài từ zip trên GitHub Release); ký số và notarize macOS; kiểm tra khói hằng đêm với agent thật; rà soát điều khoản sử dụng của từng CLI.
+
+**G4 (định nghĩa mới, thay "kiểm tra khói ổn định trong một tuần"):**
+1. CI xanh trên 3 hệ điều hành ở commit cuối của nhánh P4.
+2. Một lần chạy thật trong VS Code trên `e2e/fixtures/sample-repo`, Claude + 9router: task hai subtask; theo dõi thanh bước và dòng việc cuối trên board; màn chi tiết có log và review; sửa một file tracked ở repo chính để task hỏng với `main_repo_modified`; hoàn tác, bấm Chạy tiếp và xác nhận; task tới `awaiting_user_review`, verify xanh, `keep_branch`; mở lại VS Code, board và màn chi tiết vẫn đủ.
+3. Bằng chứng chấm bằng `scripts/g4/evidence.mjs` (7 mục), kèm ảnh chụp. Driver hồi quy với mock agent: `node scripts/g4/run-g4.mjs --mock`.
+4. Người dùng xác nhận; không tự tuyên bố G4 đạt.
 
 **Tổng ước lượng cho 1 người + Claude Code:** khoảng 16–22 tuần. Sai số lớn nhất nằm ở P1 (độ ổn định của agent thật) và P3 (agy và IntelliJ).
 
@@ -194,7 +206,7 @@ Kế hoạch chi tiết: `docs/superpowers/plans/2026-11-18-p3-g3.md`, thiết k
 - **G0:** `orchestra-core run-once --agent claude --repo e2e/fixtures/sample-repo --prompt "…"`, sau đó kiểm tra `sqlite3 ~/.orchestra/repos/<hash>/orchestra.db "select type from events"`, file transcript và `git log orchestra/*`.
 - **G1:** `orchestra run "<task mẫu>"` trên sample-repo, đi trọn vòng như mô tả ở §3; sau đó `git status` của repo chính sạch và nhánh `orchestra/<task-id>` chứa kết quả. Lặp lại qua Claude Code CLI với `orchestra-mcp` (`claude mcp add orchestra -- orchestra-core mcp`).
 - **E2E tự động:** `pnpm --filter e2e test` với 3 mock-agent, đủ các kịch bản lỗi ở §13.
-- **G2–G4:** checklist thủ công trên IDE thật + test tự động (`@vscode/test-electron`, IntelliJ Platform test framework) + nhật ký kiểm tra khói hằng đêm.
+- **G2–G4:** checklist thủ công trên IDE thật + test tự động (`@vscode/test-electron`, IntelliJ Platform test framework). Kiểm tra khói hằng đêm đã bỏ (P4: G4 định nghĩa lại là một lần chạy thật theo checklist).
 
 ## 7. Bước đầu tiên sau khi duyệt
 

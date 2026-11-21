@@ -1,0 +1,44 @@
+{
+  "prompts": [
+    [
+      {
+        "result": {
+          "summary": "Two parallel notes with footers.",
+          "subtasks": [
+            {
+              "key": "S1",
+              "title": "Add note",
+              "description": "Write src/note.txt.",
+              "paths": [
+                "src/note.txt"
+              ],
+              "acceptance": [
+                "src/note.txt exists"
+              ],
+              "dependsOn": [],
+              "size": "S",
+              "preferredAgent": "claude"
+            },
+            {
+              "key": "S2",
+              "title": "Add other note",
+              "description": "Write src/other.txt.",
+              "paths": [
+                "src/other.txt"
+              ],
+              "acceptance": [
+                "src/other.txt exists"
+              ],
+              "dependsOn": [],
+              "size": "S",
+              "preferredAgent": "9router"
+            }
+          ],
+          "verify": [
+            "node --test"
+          ]
+        }
+      }
+    ]
+  ]
+}

@@ -89,7 +89,7 @@ export function resumeBudget(pause: PauseInfo | undefined, value: number): TaskB
 }
 
 /** The text of the budget input as a number; an empty or non-numeric text is NaN. */
-function parseAmount(text: string): number {
+export function parseAmount(text: string): number {
   return text.trim() === '' ? Number.NaN : Number(text);
 }
 
@@ -138,7 +138,7 @@ export function TaskControlsView({
       onClick={(e) => e.stopPropagation()}
     >
       {paused && (
-        <span data-testid={TESTIDS.taskPausedReason} className="text-amber-300 break-words">
+        <span data-testid={TESTIDS.taskPausedReason} className="min-w-0 text-amber-300 [overflow-wrap:anywhere]">
           {pausedReasonText(pause, t)}
         </span>
       )}
