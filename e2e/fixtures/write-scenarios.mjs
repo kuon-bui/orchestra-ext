@@ -488,6 +488,11 @@ function write(caseName, agent, files) {
   }
 }
 
+/** A case whose files every mock agent shares (one ORCHESTRA_MOCK_SCENARIO_DIR, as in the G2/G3/G4 mock homes). */
+function writeShared(caseName, files) {
+  write(caseName, '.', files);
+}
+
 write('happy', 'mock-claude', {
   'plan.json': plan3,
   'implement-S1.json': implementS1,
@@ -629,6 +634,37 @@ write('continue', 'mock-codex', {
   'implement-S2.json': implementOtherSlow,
 });
 write('continue', 'mock-reviewer', { 'review.json': reviewApprove });
+
+// run-g4.mjs --mock (scripts/g2/mock-home.mjs writeG4MockHome): the continue case for the G4 mock home, one folder
+// shared by the mock `claude` and `9router`. The planner puts S1 on claude and S2 on 9router; every run leaves a last
+// activity for the board (implement: a tool call, review: an answer line). S2 sleeps 15 s after its tool call: the
+// window in which the driver sees S1 merged and S2's last activity, then edits README.md in the main repo.
+const G4_S2_SLEEP_MS = 15_000;
+const prefer = (plan, agents) => ({
+  prompts: plan.prompts.map((steps) =>
+    steps.map((step) =>
+      step.result
+        ? {
+            result: {
+              ...step.result,
+              subtasks: step.result.subtasks.map((s) => ({ ...s, preferredAgent: agents[s.key] })),
+            },
+          }
+        : step,
+    ),
+  ),
+});
+const before = (steps, scenario) => ({ prompts: scenario.prompts.map((p) => [...steps, ...p]) });
+const tool = (title) => ({ tool: { title, status: 'completed' } });
+writeShared('g4', {
+  'plan.json': prefer(planReviewFix2, { S1: 'claude', S2: '9router' }),
+  'implement-S1.json': before([tool('Write src/note.txt')], implementNote),
+  // implementOtherSlow with the tool call first and a longer sleep.
+  'implement-S2.json': {
+    prompts: [[tool('Write src/other.txt'), { sleep: G4_S2_SLEEP_MS }, ...implementOtherSlow.prompts[0].slice(1)]],
+  },
+  'review.json': before([{ say: 'Reviewed {{subtaskKey}}: looks good.' }], reviewApprove),
+});
 
 console.log('scenarios written under', root);
 

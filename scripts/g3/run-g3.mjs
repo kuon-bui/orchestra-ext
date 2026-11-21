@@ -254,9 +254,11 @@ try {
   // -------------------------------------------------------------------------------------------------------------
   // 4. Drive the task: plan approval in VS Code; permissions, retry, resume, diff, keep_branch in IntelliJ
   // -------------------------------------------------------------------------------------------------------------
+  /** Card click opens the detail screen once task.get answers (P4.11): wait for it before going to `screen`. */
   const openTaskScreen = async (screen) => {
     await click(tid(TESTIDS.navTab('board')));
     await click(cardSel);
+    await jb.locator(tid(TESTIDS.taskDetail)).first().waitFor({ state: 'visible', timeout: 15_000 });
     await click(tid(TESTIDS.navTab(screen)));
   };
   const lastSeq = () => {
@@ -335,10 +337,11 @@ try {
     resumedPauses.add(pause.seq);
   };
 
-  /** Approves the plan on the VS Code board (card → Plan tab → Approve), then goes back to the board. */
+  /** Approves the plan on the VS Code board (card → detail screen → Plan tab → Approve), then goes back to the board. */
   const approveInVsCode = async () => {
     await vs.locator(tid(TESTIDS.navTab('board'))).first().click({ timeout: 10_000 });
     await vs.locator(cardSel).first().click({ timeout: 10_000 });
+    await vs.locator(tid(TESTIDS.taskDetail)).first().waitFor({ state: 'visible', timeout: 15_000 });
     await vs.locator(tid(TESTIDS.navTab('plan'))).first().click({ timeout: 10_000 });
     await vs.locator(tid(TESTIDS.planApprove)).first().waitFor({ state: 'visible', timeout: 15_000 });
     await screenshot('vs', 'plan');
