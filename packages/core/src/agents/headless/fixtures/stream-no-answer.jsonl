@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init"}
+{"type":"assistant","message":{"text":"no result line"}}
+{"type":"result","result":42}

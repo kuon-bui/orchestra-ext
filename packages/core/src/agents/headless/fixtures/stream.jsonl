@@ -1,0 +1,6 @@
+{"type":"system","subtype":"init","session_id":"s1"}
+{"type":"assistant","message":{"text":"thinking..."}}
+{"type":"result","result":"first answer"}
+{"type":"assistant","message":{"text":"more"}}
+{"type":"result","result":"final answer, with ünïcödé và tiếng Việt"}
+{"type":"usage","tokens":12}
