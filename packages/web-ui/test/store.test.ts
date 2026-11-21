@@ -1421,4 +1421,36 @@ describe('task screen, live progress and continue (P4.9)', () => {
       ]);
     });
   });
+
+  describe('agent and model picker (P4.13)', () => {
+    it('create sends plannerAgent and models', async () => {
+      const { store, calls } = setup({ 'task.create': () => ({ taskId: 't-1' }) });
+      await store.getState().createTask({
+        title: 'T',
+        description: 'd',
+        mode: 'auto',
+        plannerAgent: 'claude',
+        models: { plan: { agent: 'claude', model: 'opus' }, implement: { agent: 'codex', model: 'gpt-x' } },
+      });
+      expect(calls.find((c) => c.method === 'task.create')!.params).toMatchObject({
+        plannerAgent: 'claude',
+        models: { plan: { agent: 'claude', model: 'opus' }, implement: { agent: 'codex', model: 'gpt-x' } },
+      });
+    });
+
+    it('fetchForecast asks plan.forecast and returns its rows', async () => {
+      const rows = [{ key: 'S1', complexity: 'low', tier: 'fast', model: 'haiku', modelSource: 'auto' }];
+      const { store, calls } = setup({ 'plan.forecast': () => rows });
+      expect(await store.getState().fetchForecast('t-1', 2)).toEqual(rows);
+      expect(calls.find((c) => c.method === 'plan.forecast')!.params).toEqual({ taskId: 't-1', version: 2 });
+    });
+
+    it('fetchForecast is empty on an older core (null or method not found)', async () => {
+      const old = setup({});
+      expect(await old.store.getState().fetchForecast('t-1', 1)).toEqual([]);
+      const missing = setup({ 'plan.forecast': throwRpc(-32601, 'Method not found') });
+      expect(await missing.store.getState().fetchForecast('t-1', 1)).toEqual([]);
+      expect(missing.store.getState().error).toBeNull();
+    });
+  });
 });

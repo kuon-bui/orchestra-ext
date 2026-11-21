@@ -3,6 +3,7 @@ import type {
   CoreEvent,
   DiffEntry,
   ModelPins,
+  PlanForecast,
   PlanV1,
   ReviewDecision,
   TaskDetail,
@@ -127,9 +128,12 @@ export type OrchestraState = {
     mode: TaskMode;
     scope?: string[];
     plannerAgent?: string;
+    models?: ModelPins;
   }) => Promise<string>;
   updatePlan: (taskId: string, baseVersion: number, body: PlanV1) => Promise<number>;
   approvePlan: (taskId: string, version: number) => Promise<void>;
+  /** The models the core expects for each subtask of a plan version; empty on a core without `plan.forecast`. */
+  fetchForecast: (taskId: string, version: number) => Promise<PlanForecast[]>;
   decideReview: (taskId: string, decision: ReviewDecision, feedback?: string) => Promise<void>;
   /** `budget` is sent only with `resume` (a raised limit after a budget pause). */
   controlTask: (taskId: string, action: 'pause' | 'resume' | 'cancel', budget?: TaskBudget) => Promise<void>;

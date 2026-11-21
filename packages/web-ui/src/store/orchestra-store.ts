@@ -4,6 +4,8 @@ import type {
   AgentInfo,
   CoreEvent,
   DiffEntry,
+  ModelPins,
+  PlanForecast,
   PlanV1,
   ReviewDecision,
   RunBrief,
@@ -370,6 +372,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       mode: TaskMode;
       scope?: string[];
       plannerAgent?: string;
+      models?: ModelPins;
     }) => {
       set({ loading: true, error: null });
       try {
@@ -379,6 +382,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
           mode: input.mode,
           scope: input.scope,
           plannerAgent: input.plannerAgent,
+          models: input.models,
         });
         await get().fetchTasks();
         if (input.mode === 'step') {
@@ -508,6 +512,19 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err) });
         throw err;
+      }
+    },
+
+    fetchForecast: async (taskId: string, version: number): Promise<PlanForecast[]> => {
+      try {
+        const rows = await client.call('plan.forecast', { taskId, version });
+        // An older core answers null for a method it has no handler for.
+        return Array.isArray(rows) ? rows : [];
+      } catch (err) {
+        if ((err as { code?: unknown } | null)?.code !== METHOD_NOT_FOUND) {
+          set({ error: err instanceof Error ? err.message : String(err) });
+        }
+        return [];
       }
     },
 

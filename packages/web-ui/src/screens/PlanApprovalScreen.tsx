@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { PlanSubtaskV1, PlanV1, TaskRecord } from '@orchestra/protocol';
+import type { ModelSource, PlanForecast, PlanSubtaskV1, PlanV1, TaskRecord } from '@orchestra/protocol';
 import { Badge } from '../components/Badge.tsx';
 import { Button } from '../components/Button.tsx';
 import { TESTIDS } from '../testids.ts';
@@ -48,12 +48,62 @@ export function checkFileScopeOverlap(subtasks: PlanSubtaskV1[]): FileOverlap[] 
   return overlaps;
 }
 
+const SOURCE_LABEL = {
+  task: 'forecastSourceTask',
+  plan: 'forecastSourcePlan',
+  config: 'forecastSourceConfig',
+  auto: 'forecastSourceAuto',
+  default: 'forecastSourceDefault',
+} as const satisfies Record<ModelSource, keyof TranslationDict>;
+
+/** One row per subtask: the complexity the core read, the tier it maps to, the model it expects and why. */
+function ForecastList({ rows, t }: { rows: PlanForecast[]; t: TranslationDict }): React.ReactElement {
+  return (
+    <div className="p-3 bg-neutral-900 border border-neutral-800 rounded-md space-y-2">
+      <h4 className="text-xs font-semibold text-neutral-300">{t.forecastTitle}</h4>
+      <ul className="space-y-1.5">
+        {rows.map((row) => (
+          <li
+            key={row.key}
+            data-testid={TESTIDS.forecastRow(row.key)}
+            className="min-w-0 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-neutral-300"
+          >
+            <span className="font-mono font-bold text-blue-400">{row.key}</span>
+            <span>
+              {t.forecastComplexity}: <span className="text-neutral-100">{row.complexity}</span>
+            </span>
+            {row.tier && (
+              <span>
+                {t.forecastTier}: <span className="text-neutral-100">{row.tier}</span>
+              </span>
+            )}
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              {t.forecastModel}:{' '}
+              {row.model ? (
+                <span className="font-mono text-neutral-100">{row.model}</span>
+              ) : (
+                <span className="text-neutral-500">{t.forecastNoModel}</span>
+              )}
+            </span>
+            {row.modelSource && (
+              <span>
+                {t.forecastSource}: <span className="text-neutral-100">{t[SOURCE_LABEL[row.modelSource]]}</span>
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function PlanApprovalScreen({
   task,
   plan,
   version,
   onApprove,
   onEdit,
+  forecast = [],
   t,
 }: {
   task: TaskRecord;
@@ -61,6 +111,8 @@ export function PlanApprovalScreen({
   version: number;
   onApprove: () => Promise<void>;
   onEdit: () => void;
+  /** `plan.forecast` of this version; empty on an older core, and then nothing is shown. */
+  forecast?: PlanForecast[];
   t: TranslationDict;
 }): React.ReactElement {
   const [approving, setApproving] = useState(false);
@@ -134,6 +186,8 @@ export function PlanApprovalScreen({
           <p className="text-xs text-neutral-200">{plan.summary}</p>
         </div>
       )}
+
+      {forecast.length > 0 && <ForecastList rows={forecast} t={t} />}
 
       <div className="border border-neutral-800 rounded-lg overflow-hidden bg-neutral-900">
         <table className="w-full text-left text-xs border-collapse">

@@ -27,6 +27,16 @@ import {
   needsPlanner,
 } from '../src/components/ContinueDialog.tsx';
 import type { ContinueStep } from '../src/components/ContinueDialog.tsx';
+import {
+  AgentModelPicker,
+  healthKindOf,
+  pickAgent,
+  pickModel,
+  pinOf,
+  selectableAgents,
+} from '../src/components/AgentModelPicker.tsx';
+import type { PickerValue } from '../src/components/AgentModelPicker.tsx';
+import { pickedPins } from '../src/screens/TaskCreateScreen.tsx';
 import { createMockBridge } from '../src/bridge/host-bridge.ts';
 import { WebUiRpcClient } from '../src/bridge/rpc-client.ts';
 import { createOrchestraStore } from '../src/store/orchestra-store.ts';
@@ -1087,18 +1097,18 @@ describe('Web UI 7 Canonical Screens', () => {
       health: { ready, installed: true, authenticated: true as const },
     });
     const agents = [
-      agent('claude', ['planner']),
+      { ...agent('claude', ['planner']), models: [{ id: 'opus', tier: 'quality' as const, provider: 'anthropic' }] },
       agent('agy', ['planner', 'implementer'], false),
       agent('codex', ['implementer']),
       agent('gemini', ['planner']),
     ];
-    const view = (step: ContinueStep, extra: { planner?: string; budget?: string; busy?: boolean } = {}) =>
+    const view = (step: ContinueStep, extra: { planner?: PickerValue; budget?: string; busy?: boolean } = {}) =>
       renderToString(
         <ContinueDialogView
           step={step}
           task={{ failedReason: 'main_repo_modified', createdAt: 0 }}
           agents={agents}
-          planner={extra.planner ?? ''}
+          planner={extra.planner}
           onPlannerChange={() => {}}
           budget={extra.budget ?? ''}
           onBudgetChange={() => {}}
@@ -1122,7 +1132,7 @@ describe('Web UI 7 Canonical Screens', () => {
       expect(html).toContain(`data-testid="${TESTIDS.continueChangedFile(1)}"`);
       expect(html).toContain('Continue will take the current main repo as the new baseline');
       expect(html).toContain(`data-testid="${TESTIDS.continueConfirm}"`);
-      expect(html).not.toContain(`data-testid="${TESTIDS.continuePlanner}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.agentPicker('continue')}"`);
       // Paths wrap inside a narrow sidebar.
       expect(html).toContain('min-w-0 [overflow-wrap:anywhere]');
     });
@@ -1141,7 +1151,7 @@ describe('Web UI 7 Canonical Screens', () => {
 
     it('confirm sends confirmMainRepo, on top of what was chosen before', () => {
       const step: ContinueStep = { ok: false, need: 'confirm_main_repo', changedFiles: ['a.ts'] };
-      expect(continueOptions({ plannerAgent: 'claude' }, step, { planner: '', budget: '' })).toEqual({
+      expect(continueOptions({ plannerAgent: 'claude' }, step, { planner: undefined, budget: '' })).toEqual({
         plannerAgent: 'claude',
         confirmMainRepo: true,
       });
@@ -1155,9 +1165,9 @@ describe('Web UI 7 Canonical Screens', () => {
       expect(html).toContain('$5.88');
       expect(html).toContain(t.budgetInputUsd);
       expect(html).not.toContain(t.budgetInputHint.replace('{current}', '$5.88'));
-      expect(continueOptions({}, step, { planner: '', budget: '11' })).toEqual({ budget: { maxUsd: 11 } });
+      expect(continueOptions({}, step, { planner: undefined, budget: '11' })).toEqual({ budget: { maxUsd: 11 } });
       const tokens: ContinueStep = { ok: false, need: 'budget', metric: 'tokens', current: 900, limit: 1000 };
-      expect(continueOptions({}, tokens, { planner: '', budget: '2000' })).toEqual({ budget: { maxTokens: 2000 } });
+      expect(continueOptions({}, tokens, { planner: undefined, budget: '2000' })).toEqual({ budget: { maxTokens: 2000 } });
       // A limit that does not beat the spend shows the hint and cannot be sent.
       const low = view(step, { budget: '5' });
       expect(low).toContain(t.budgetInputHint.replace('{current}', '$5.88'));
@@ -1182,21 +1192,238 @@ describe('Web UI 7 Canonical Screens', () => {
       expect(needsPlanner({ failedFrom: 'running' })).toBe(false);
       expect(needsPlanner({})).toBe(false);
 
-      const html = view({ need: 'planner' }, { planner: 'claude' });
-      expect(html).toContain(`data-testid="${TESTIDS.continuePlanner}"`);
+      const html = view({ need: 'planner' }, { planner: { agent: 'claude', model: '' } });
+      expect(html).toContain(`data-testid="${TESTIDS.agentPicker('continue')}"`);
       expect(html).toContain('<option value="claude" selected');
       expect(html).toContain('<option value="gemini"');
       // Not ready (agy) and not a planner (codex): not offered.
       expect(html).not.toContain('value="agy"');
       expect(html).not.toContain('value="codex"');
 
-      expect(defaultPlanner({ plannerAgent: 'claude' }, agents)).toBe('claude');
-      expect(defaultPlanner({ plannerAgent: 'agy' }, agents)).toBe('');
-      expect(defaultPlanner({}, agents)).toBe('');
+      expect(defaultPlanner({ plannerAgent: 'claude' }, agents)).toEqual({ agent: 'claude', model: '' });
+      expect(defaultPlanner({ plannerAgent: 'agy' }, agents)).toBeUndefined();
+      expect(defaultPlanner({}, agents)).toBeUndefined();
+      // The task's own plan pin stays selected while its planner does.
+      expect(
+        defaultPlanner({ plannerAgent: 'claude', models: { plan: { agent: 'claude', model: 'opus' } } }, agents),
+      ).toEqual({ agent: 'claude', model: 'opus' });
 
       const step: ContinueStep = { need: 'planner' };
-      expect(continueOptions({}, step, { planner: 'gemini', budget: '' })).toEqual({ plannerAgent: 'gemini' });
-      expect(continueOptions({}, step, { planner: '', budget: '' })).toEqual({});
+      // R5: a new planner alone sends no plan pin (the core drops the old one); a chosen model sends one.
+      expect(continueOptions({}, step, { planner: { agent: 'gemini', model: '' }, budget: '' })).toEqual({
+        plannerAgent: 'gemini',
+      });
+      expect(continueOptions({}, step, { planner: { agent: 'gemini', model: 'g-pro' }, budget: '' })).toEqual({
+        plannerAgent: 'gemini',
+        models: { plan: { agent: 'gemini', model: 'g-pro' } },
+      });
+      expect(continueOptions({}, step, { planner: undefined, budget: '' })).toEqual({});
+    });
+  });
+
+  describe('Agent and model picker (P4.13)', () => {
+    const mkAgent = (
+      id: string,
+      roles: Array<'planner' | 'implementer' | 'reviewer'>,
+      health: { ready: boolean; authenticated: boolean | 'unknown' },
+      models?: Array<{ id: string; tier?: 'quality' | 'balanced' | 'fast'; provider: string; cooldownUntil?: number }>,
+    ) => ({
+      id,
+      transport: 'acp' as const,
+      roles,
+      health: { ready: health.ready, installed: health.ready, authenticated: health.authenticated },
+      ...(models ? { models } : {}),
+    });
+    const agents = [
+      mkAgent('agy', ['planner', 'implementer'], { ready: false, authenticated: 'unknown' }, [
+        { id: 'gemini-pro', tier: 'quality', provider: 'google' },
+      ]),
+      mkAgent('claude', ['planner', 'implementer', 'reviewer'], { ready: true, authenticated: true }, [
+        { id: 'opus-5', tier: 'quality', provider: 'anthropic' },
+        { id: 'haiku-5', tier: 'fast', provider: 'anthropic' },
+        { id: 'no-tier', provider: 'anthropic' },
+      ]),
+      mkAgent('broken', ['planner'], { ready: false, authenticated: false }, [
+        { id: 'broken-model', tier: 'fast', provider: 'x' },
+      ]),
+      mkAgent('codex', ['implementer'], { ready: true, authenticated: true }),
+    ];
+
+    it('picker lists models of the chosen agent with tiers', () => {
+      const html = renderToString(
+        <AgentModelPicker
+          agents={agents}
+          role="planner"
+          value={{ agent: 'claude', model: 'haiku-5' }}
+          onChange={() => {}}
+          t={t}
+          name="planner"
+        />,
+      );
+      expect(html).toContain(`data-testid="${TESTIDS.agentPicker('planner')}"`);
+      expect(html).toContain(`data-testid="${TESTIDS.modelPicker('planner')}"`);
+      expect(html).toContain('opus-5 (quality)');
+      expect(html).toContain('haiku-5 (fast)');
+      expect(html).toContain('>no-tier<');
+      expect(html).toContain(t.pickerDefaultModel);
+      expect(html).toContain('<option value="haiku-5" selected');
+      // The models of another agent are not offered.
+      expect(html).not.toContain('gemini-pro');
+      // Healthy before never-checked, the never-checked one marked, the unhealthy one left out, other roles left out.
+      expect(html.indexOf('value="claude"')).toBeLessThan(html.indexOf('value="agy"'));
+      expect(html).toContain(`agy (acp) - ${t.pickerHealthUnknown}`);
+      expect(html).not.toContain('value="broken"');
+      expect(html).not.toContain('value="codex"');
+      // Narrow sidebar: the selects may shrink.
+      const selects = html.match(/<select [^>]*>/g) ?? [];
+      expect(selects).toHaveLength(2);
+      expect(selects.every((s) => s.includes('min-w-0'))).toBe(true);
+      expect(html).toContain('grid min-w-0');
+    });
+
+    it('offers no model select for the default agent or an agent without models (older core)', () => {
+      const none = renderToString(
+        <AgentModelPicker agents={agents} role="implementer" value={undefined} onChange={() => {}} t={t} name="x" />,
+      );
+      expect(none).toContain(`data-testid="${TESTIDS.agentPicker('x')}"`);
+      expect(none).not.toContain(`data-testid="${TESTIDS.modelPicker('x')}"`);
+      const old = renderToString(
+        <AgentModelPicker
+          agents={agents}
+          role="implementer"
+          value={{ agent: 'codex', model: '' }}
+          onChange={() => {}}
+          t={t}
+          name="x"
+        />,
+      );
+      expect(old).not.toContain(`data-testid="${TESTIDS.modelPicker('x')}"`);
+    });
+
+    it('keeps an unhealthy agent that is already chosen; classifies health', () => {
+      expect(healthKindOf(agents[0]!)).toBe('unknown');
+      expect(healthKindOf(agents[1]!)).toBe('healthy');
+      expect(healthKindOf(agents[2]!)).toBe('unhealthy');
+      expect(selectableAgents(agents, 'planner').map((a) => a.id)).toEqual(['claude', 'agy']);
+      expect(selectableAgents(agents, 'planner', 'broken').map((a) => a.id)).toEqual(['claude', 'agy', 'broken']);
+    });
+
+    it('agent and model changes keep the pin consistent; the default leaves it out', () => {
+      expect(pickAgent(undefined, 'claude')).toEqual({ agent: 'claude', model: '' });
+      expect(pickAgent({ agent: 'claude', model: 'opus-5' }, 'agy')).toEqual({ agent: 'agy', model: '' });
+      expect(pickAgent({ agent: 'claude', model: 'opus-5' }, 'claude')).toEqual({ agent: 'claude', model: 'opus-5' });
+      expect(pickAgent({ agent: 'claude', model: 'opus-5' }, '')).toBeUndefined();
+      expect(pickModel({ agent: 'claude', model: '' }, 'opus-5')).toEqual({ agent: 'claude', model: 'opus-5' });
+      expect(pickModel({ agent: 'claude', model: 'opus-5' }, '')).toEqual({ agent: 'claude', model: '' });
+      expect(pickModel(undefined, 'opus-5')).toBeUndefined();
+      expect(pinOf({ agent: 'claude', model: '' })).toBeUndefined();
+      expect(pinOf({ agent: 'claude', model: 'opus-5' })).toEqual({ agent: 'claude', model: 'opus-5' });
+    });
+
+    it('create sends plannerAgent and models', () => {
+      expect(pickedPins(undefined, {})).toEqual({});
+      // An agent alone is a plannerAgent and no pin.
+      expect(pickedPins({ agent: 'claude', model: '' }, {})).toEqual({ plannerAgent: 'claude' });
+      expect(
+        pickedPins(
+          { agent: 'claude', model: 'opus-5' },
+          {
+            implement: { agent: 'codex', model: 'gpt-x' },
+            review: { agent: 'claude', model: '' },
+            fix: undefined,
+          },
+        ),
+      ).toEqual({
+        plannerAgent: 'claude',
+        models: { plan: { agent: 'claude', model: 'opus-5' }, implement: { agent: 'codex', model: 'gpt-x' } },
+      });
+      expect(pickedPins(undefined, { review: { agent: 'claude', model: 'haiku-5' } })).toEqual({
+        models: { review: { agent: 'claude', model: 'haiku-5' } },
+      });
+    });
+
+    it('the create screen has a planner picker and a collapsed Advanced section', () => {
+      const html = renderToString(
+        <TaskCreateScreen onSubmit={() => Promise.resolve()} onCancel={() => {}} agents={agents} t={t} />,
+      );
+      expect(html).toContain(`data-testid="${TESTIDS.agentPicker('planner')}"`);
+      expect(html).toContain(`data-testid="${TESTIDS.createAdvancedToggle}"`);
+      expect(html).toContain('aria-expanded="false"');
+      expect(html).not.toContain(`data-testid="${TESTIDS.createAdvanced}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.agentPicker('implement')}"`);
+      const vi = renderToString(
+        <TaskCreateScreen onSubmit={() => Promise.resolve()} onCancel={() => {}} agents={agents} t={translations.vi} />,
+      );
+      expect(vi).toContain(translations.vi.advancedLabel);
+    });
+
+    it('plan approval shows the forecast', () => {
+      const plan = sampleDetail.plans[0]!.body;
+      const key = plan.subtasks[0]!.key;
+      const html = renderToString(
+        <PlanApprovalScreen
+          task={sampleDetail.task}
+          plan={plan}
+          version={1}
+          onApprove={() => Promise.resolve()}
+          onEdit={() => {}}
+          forecast={[
+            { key, complexity: 'high', tier: 'quality', model: 'opus-5-very-long-model-id', modelSource: 'plan' },
+            { key: 'S9', complexity: 'low', tier: null },
+          ]}
+          t={t}
+        />,
+      );
+      expect(html).toContain(t.forecastTitle);
+      expect(html).toContain(`data-testid="${TESTIDS.forecastRow(key)}"`);
+      expect(html).toContain('high');
+      expect(html).toContain('quality');
+      expect(html).toContain('opus-5-very-long-model-id');
+      expect(html).toContain(t.forecastSourcePlan);
+      expect(html).toContain(`data-testid="${TESTIDS.forecastRow('S9')}"`);
+      expect(html).toContain(t.forecastNoModel);
+      expect(html).toContain('[overflow-wrap:anywhere]');
+      // An older core (no forecast): the screen shows none.
+      const bare = renderToString(
+        <PlanApprovalScreen
+          task={sampleDetail.task}
+          plan={plan}
+          version={1}
+          onApprove={() => Promise.resolve()}
+          onEdit={() => {}}
+          t={t}
+        />,
+      );
+      expect(bare).not.toContain(t.forecastTitle);
+    });
+
+    it('agents screen lists models', () => {
+      const now = Date.UTC(2026, 10, 21, 10, 0, 0);
+      const html = renderToString(
+        <AgentsScreen
+          agents={[
+            mkAgent('claude', ['planner'], { ready: true, authenticated: true }, [
+              { id: 'opus-5', tier: 'quality', provider: 'anthropic', cooldownUntil: now + 3_600_000 },
+              { id: 'haiku-5', tier: 'fast', provider: 'anthropic', cooldownUntil: now - 1 },
+              { id: 'plain', provider: 'anthropic' },
+            ]),
+            mkAgent('codex', ['implementer'], { ready: true, authenticated: true }),
+          ]}
+          onRefresh={() => Promise.resolve()}
+          now={now}
+          t={t}
+        />,
+      );
+      expect(html).toContain(`data-testid="${TESTIDS.agentModel('claude', 'opus-5')}"`);
+      expect(html).toContain('quality');
+      expect(html).toContain('fast');
+      expect(html).toContain(`data-testid="${TESTIDS.agentModel('claude', 'plain')}"`);
+      // Only a cooldown that has not ended is shown.
+      expect(html).toContain(`data-testid="${TESTIDS.agentModelCooldown('claude', 'opus-5')}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.agentModelCooldown('claude', 'haiku-5')}"`);
+      // An agent without models shows no list: the label appears once, for claude.
+      expect(html.split(`${t.agentModelsLabel}:`).length - 1).toBe(1);
+      expect(html).toContain('[overflow-wrap:anywhere]');
     });
   });
 

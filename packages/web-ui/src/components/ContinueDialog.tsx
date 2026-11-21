@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import type { AgentInfo, TaskRecord, TaskState } from '@orchestra/protocol';
+import { AgentModelPicker, pinOf, selectableAgents } from './AgentModelPicker.tsx';
+import type { PickerValue } from './AgentModelPicker.tsx';
 import { Button } from './Button.tsx';
 import { Modal } from './Modal.tsx';
 import { failReasonText } from './task-status.ts';
@@ -35,29 +37,37 @@ function budgetPause(step: Extract<ContinueStep, { need: 'budget' }>): PauseInfo
   return { metric: step.metric, current: step.current, limit: step.limit };
 }
 
-/** The agents Continue may re-plan with: ready, with the planner role. */
-export function plannerChoices(agents: AgentInfo[]): AgentInfo[] {
-  return agents.filter((a) => a.roles.includes('planner') && a.health.ready);
-}
-
-/** The planner the select starts on: the task's own when it can still plan, else the default role (empty). */
-export function defaultPlanner(task: Pick<TaskRecord, 'plannerAgent'> | undefined, agents: AgentInfo[]): string {
+/**
+ * What the planner picker starts on: the task's own planner when it can still plan (with its plan pin's model while
+ * that pin is for the same agent), else the default planner role (undefined).
+ */
+export function defaultPlanner(
+  task: Pick<TaskRecord, 'plannerAgent' | 'models'> | undefined,
+  agents: AgentInfo[],
+): PickerValue {
   const own = task?.plannerAgent;
-  return own !== undefined && plannerChoices(agents).some((a) => a.id === own) ? own : '';
+  if (own === undefined || !selectableAgents(agents, 'planner').some((a) => a.id === own)) return undefined;
+  const pin = task?.models?.plan;
+  return { agent: own, model: pin && (pin.agent === undefined || pin.agent === own) ? pin.model : '' };
 }
 
 /**
  * The options of the next `task.continue` call, on top of what earlier steps already chose: the planner step adds the
- * planner, the main-repo step the confirmation, the budget step the raised limit.
+ * planner (and its `plan` pin only when a model was chosen: a new planner alone makes the core drop the old pin), the
+ * main-repo step the confirmation, the budget step the raised limit.
  */
 export function continueOptions(
   base: ContinueOptions,
   step: ContinueStep,
-  input: { planner: string; budget: string },
+  input: { planner: PickerValue; budget: string },
 ): ContinueOptions {
   switch (step.need) {
-    case 'planner':
-      return input.planner ? { ...base, plannerAgent: input.planner } : base;
+    case 'planner': {
+      const { planner } = input;
+      if (!planner?.agent) return base;
+      const plan = pinOf(planner);
+      return { ...base, plannerAgent: planner.agent, ...(plan ? { models: { ...base.models, plan } } : {}) };
+    }
     case 'confirm_main_repo':
       return { ...base, confirmMainRepo: true };
     case 'budget': {
@@ -99,8 +109,8 @@ export function ContinueDialogView({
   step: ContinueStep;
   task?: Pick<TaskRecord, 'failedReason' | 'createdAt'>;
   agents: AgentInfo[];
-  planner: string;
-  onPlannerChange: (value: string) => void;
+  planner: PickerValue;
+  onPlannerChange: (value: PickerValue) => void;
   budget: string;
   onBudgetChange: (value: string) => void;
   busy: boolean;
@@ -120,22 +130,17 @@ export function ContinueDialogView({
         )}
 
         {step.need === 'planner' && (
-          <label className="block space-y-1.5">
+          <div className="min-w-0 space-y-1.5">
             <span className="block">{t.continuePlannerHint}</span>
-            <select
+            <AgentModelPicker
+              agents={agents}
+              role="planner"
               value={planner}
-              onChange={(e) => onPlannerChange(e.target.value)}
-              data-testid={TESTIDS.continuePlanner}
-              className="w-full min-w-0 px-2 py-1.5 bg-neutral-950 border border-neutral-700 rounded text-neutral-100"
-            >
-              <option value="">{t.continueDefaultPlanner}</option>
-              {plannerChoices(agents).map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.id} ({a.transport})
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={onPlannerChange}
+              t={t}
+              name="continue"
+            />
+          </div>
         )}
 
         {step.need === 'confirm_main_repo' && (
@@ -232,7 +237,7 @@ export function ContinueDialog({
 }): React.ReactElement {
   const [step, setStep] = useState<ContinueStep>(initial);
   const [chosen, setChosen] = useState<ContinueOptions>({});
-  const [planner, setPlanner] = useState(() => defaultPlanner(task, agents));
+  const [planner, setPlanner] = useState<PickerValue>(() => defaultPlanner(task, agents));
   // Until the user types, the budget input shows the pre-filled raised limit of the current budget need.
   const [typed, setTyped] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);

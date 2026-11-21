@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
-import type { TaskBudget } from '@orchestra/protocol';
+import type { PlanForecast, TaskBudget } from '@orchestra/protocol';
 import type { ContinueOptions, ContinueResult, Notice, ScreenType } from './store/types.ts';
 import type { OrchestraStoreInstance } from './store/orchestra-store.ts';
 import { noticeOnFailure } from './store/orchestra-store.ts';
@@ -90,6 +90,27 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
     void store.getState().fetchTasks();
     void store.getState().fetchAgents();
   }, [store]);
+
+  // The forecast of the plan on the approval screen, per version; an older core has none and the screen shows none.
+  const planTaskId = state.activeTask?.task.id;
+  const planVersion = state.activeTask?.plans.at(-1)?.version;
+  const forecastKey = planTaskId !== undefined && planVersion !== undefined ? `${planTaskId}:${planVersion}` : undefined;
+  const [forecast, setForecast] = useState<{ key: string; rows: PlanForecast[] } | null>(null);
+  useEffect(() => {
+    if (state.currentScreen !== 'plan' || forecastKey === undefined || planTaskId === undefined || planVersion === undefined) {
+      return;
+    }
+    let live = true;
+    void store
+      .getState()
+      .fetchForecast(planTaskId, planVersion)
+      .then((rows) => {
+        if (live) setForecast({ key: forecastKey, rows });
+      });
+    return () => {
+      live = false;
+    };
+  }, [store, state.currentScreen, forecastKey, planTaskId, planVersion]);
 
   // controlTask records a failure in the store's `error`; the rejection itself is not needed here.
   const pauseTask = (taskId: string) => void store.getState().controlTask(taskId, 'pause').catch(() => {});
@@ -262,6 +283,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
               await store.getState().approvePlan(state.activeTask!.task.id, version);
             }}
             onEdit={() => {}}
+            forecast={forecast && forecast.key === forecastKey ? forecast.rows : []}
             t={t}
           />
         )}

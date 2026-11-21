@@ -5,15 +5,23 @@ import { Button } from '../components/Button.tsx';
 import { TESTIDS } from '../testids.ts';
 import type { TranslationDict } from '../store/i18n.ts';
 
+/** The time a cooldown ends, as the user's clock shows it. */
+export function formatCooldownEnd(until: number): string {
+  return new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
 export function AgentsScreen({
   agents,
   onRefresh,
   onCheckHealth,
+  now = Date.now(),
   t,
 }: {
   agents: AgentInfo[];
   onRefresh: () => Promise<void>;
   onCheckHealth?: () => Promise<void>;
+  /** The clock a cooldown is measured against (only a cooldown that has not ended is shown). */
+  now?: number;
   t: TranslationDict;
 }): React.ReactElement {
   const [refreshing, setRefreshing] = useState(false);
@@ -106,6 +114,32 @@ export function AgentsScreen({
                   </span>
                 </span>
               </div>
+
+              {agent.models && agent.models.length > 0 && (
+                <div className="space-y-1 text-neutral-300">
+                  <div>{`${t.agentModelsLabel}:`}</div>
+                  <ul className="space-y-0.5">
+                    {agent.models.map((m) => (
+                      <li
+                        key={m.id}
+                        data-testid={TESTIDS.agentModel(agent.id, m.id)}
+                        className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5"
+                      >
+                        <span className="min-w-0 font-mono text-neutral-100 [overflow-wrap:anywhere]">{m.id}</span>
+                        {m.tier && <Badge variant="default">{m.tier}</Badge>}
+                        {m.cooldownUntil !== undefined && m.cooldownUntil > now && (
+                          <span
+                            data-testid={TESTIDS.agentModelCooldown(agent.id, m.id)}
+                            className="text-amber-300"
+                          >
+                            {t.agentModelCooldown.replace('{time}', formatCooldownEnd(m.cooldownUntil))}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {h.detail && (
                 <div className="p-2.5 bg-neutral-950 border border-neutral-800 rounded text-neutral-400 font-mono text-xs">

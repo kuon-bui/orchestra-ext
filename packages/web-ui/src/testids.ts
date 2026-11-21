@@ -56,5 +56,11 @@ export const TESTIDS = {
   continueClose: 'continueClose',
   continueChangedFile: (i: number) => `continueChangedFile-${i}`,
   continueBudgetInput: 'continueBudgetInput',
-  continuePlanner: 'continuePlanner',
+  agentPicker: (name: string) => `agentPicker-${name}`,
+  modelPicker: (name: string) => `modelPicker-${name}`,
+  createAdvanced: 'createAdvanced',
+  createAdvancedToggle: 'createAdvancedToggle',
+  forecastRow: (key: string) => `forecastRow-${key}`,
+  agentModel: (agentId: string, modelId: string) => `agentModel-${agentId}-${modelId}`,
+  agentModelCooldown: (agentId: string, modelId: string) => `agentModelCooldown-${agentId}-${modelId}`,
 } as const;
