@@ -433,6 +433,12 @@ export async function createOrchestraMcpServer(
           .describe(
             "Chỉ dùng với 'continue': xác nhận lấy trạng thái hiện tại của repo chính làm mốc mới sau khi task thất bại vì repo chính bị sửa",
           ),
+        clearModels: z
+          .array(z.enum(RUN_KINDS))
+          .optional()
+          .describe(
+            "Chỉ dùng với 'continue': các loại run (plan, implement, review, fix, integrate_fix) cần bỏ ghim model của task, để chúng dùng lại model mặc định; loại không có ghim thì bỏ qua",
+          ),
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
@@ -449,6 +455,7 @@ export async function createOrchestraMcpServer(
           await client.call('task.continue', {
             taskId: args.taskId,
             ...(args.confirmMainRepo !== undefined ? { confirmMainRepo: args.confirmMainRepo } : {}),
+            ...(args.clearModels !== undefined ? { clearModels: args.clearModels } : {}),
           });
         }
         const actionPast =

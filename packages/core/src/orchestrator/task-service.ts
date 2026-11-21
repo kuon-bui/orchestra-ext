@@ -7,6 +7,7 @@ import type {
   PlanV1,
   ReviewRecord,
   ReviewV1,
+  RunKind,
   RunRecord,
   SubtaskRecord,
   SubtaskState,
@@ -25,7 +26,7 @@ import type { Clock } from '../util/clock.ts';
 import type { EventBus } from '../util/event-bus.ts';
 import { newId } from '../util/ids.ts';
 import { createKeyedMutex } from '../util/mutex.ts';
-import { resolvePins } from './model-pins.ts';
+import { checkClearModels, resolvePins } from './model-pins.ts';
 import type { PinContext, RawPins } from './model-pins.ts';
 import { validatePlanSemantics } from './plan-validate.ts';
 import {
@@ -85,6 +86,8 @@ export type ContinueTaskOptions = {
   plannerAgent?: string;
   /** Resolved pins, merged per run kind into the task's pins. */
   models?: ModelPins;
+  /** Run kinds whose stored pins are removed before `models` is merged (spec §8). */
+  clearModels?: RunKind[];
   /** The connection that asked to continue; named in the event. */
   client?: ClientRef;
 };
@@ -338,11 +341,13 @@ export class TaskService {
   /**
    * Takes a `failed` task back to the state it failed from (P4 spec §5.3), in one transaction:
    * - InvalidState unless the task is `failed` and its `failedFrom` is known (`failedFromOf`).
-   * - Merges `budget` and `models` into the task's own and replaces `plannerAgent`; a new `plannerAgent`
+   * - Removes the pins of `clearModels` first (InvalidParams for an unknown kind or one also in `models`),
+   *   then merges `budget` and `models` into the task's own and replaces `plannerAgent`; a new `plannerAgent`
    *   without a new `plan` pin drops a stored `plan` pin of another agent.
    * - Unless the target is `draft`/`planning`, first revives the subtasks the failure interrupted
    *   (`reviveInterrupted`), then moves the task (`reason: 'user continue'`, payload `failedReason` and
-   *   the client). Branches, budget limits and the main-repo confirmation are for the engine to check.
+   *   the client; `clearedModels` when a pin was removed by `clearModels`). Branches, budget limits and the
+   *   main-repo confirmation are for the engine to check.
    */
   continueTask(taskId: string, options: ContinueTaskOptions = {}): Promise<TaskRecord> {
     return this.mutex.run(taskId, () =>
@@ -370,8 +375,13 @@ export class TaskService {
           options.models?.plan === undefined &&
           task.models?.plan !== undefined &&
           task.models.plan.agent !== options.plannerAgent;
-        if (options.models !== undefined || dropPlanPin) {
-          const models: ModelPins = { ...(task.models ?? {}), ...(options.models ?? {}) };
+        const clear =
+          options.clearModels !== undefined ? checkClearModels(options.clearModels, options.models) : [];
+        const clearedModels = clear.filter((kind) => task.models?.[kind] !== undefined);
+        if (options.models !== undefined || dropPlanPin || clearedModels.length > 0) {
+          const models: ModelPins = { ...(task.models ?? {}) };
+          for (const kind of clearedModels) delete models[kind];
+          Object.assign(models, options.models ?? {});
           if (dropPlanPin) delete models.plan;
           patch.models = models;
         }
@@ -386,6 +396,7 @@ export class TaskService {
             'user continue',
             {
               ...(failure.reason !== undefined ? { failedReason: failure.reason } : {}),
+              ...(clearedModels.length > 0 ? { clearedModels } : {}),
               ...(client?.clientKind ? { clientKind: client.clientKind } : {}),
               ...(client?.clientName ? { clientName: client.clientName } : {}),
             },

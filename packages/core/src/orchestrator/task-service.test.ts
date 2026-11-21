@@ -820,6 +820,90 @@ describe('failing and continuing', () => {
     expect(store.tasks.get(task.id)?.models).toEqual({ plan: { agent: 'router', model: 'cx/b' } });
   });
 
+  describe('clearModels', () => {
+    async function failedWithPins(over: Partial<CreateTaskInput> = {}) {
+      const task = await service.createTask(
+        input({ models: { implement: { model: 'ds/a' }, review: { model: 'cx/b' } }, ...over }),
+      );
+      await service.transitionTask(task.id, 'planning');
+      await service.transitionTask(task.id, 'failed', 'planning failed');
+      return task;
+    }
+    const continueEvent = (taskId: string) =>
+      stored(taskId)
+        .filter((e) => e.type === 'task.state_changed')
+        .at(-1)!;
+
+    it('removes the pins of the listed kinds and records it in the continue event', async () => {
+      const task = await failedWithPins();
+      const continued = await service.continueTask(task.id, { clearModels: ['review'] });
+      expect(store.tasks.get(task.id)?.models).toEqual({ implement: { agent: 'router', model: 'ds/a' } });
+      expect(continued.models).toEqual({ implement: { agent: 'router', model: 'ds/a' } });
+      expect(continueEvent(task.id).payload).toMatchObject({ reason: 'user continue', clearedModels: ['review'] });
+    });
+
+    it('clears before merging, so a new pin for another kind is added', async () => {
+      const task = await failedWithPins();
+      await service.continueTask(task.id, {
+        clearModels: ['review'],
+        models: { fix: { agent: 'router', model: 'cx/b' } },
+      });
+      expect(store.tasks.get(task.id)?.models).toEqual({
+        implement: { agent: 'router', model: 'ds/a' },
+        fix: { agent: 'router', model: 'cx/b' },
+      });
+    });
+
+    it('refuses a kind that is also in models, changing nothing', async () => {
+      const task = await failedWithPins();
+      const err = await rejection(
+        service.continueTask(task.id, {
+          clearModels: ['review'],
+          models: { review: { agent: 'router', model: 'ds/a' } },
+        }),
+      );
+      expect(err).toMatchObject({ code: ErrorCodes.InvalidParams, data: { kinds: ['review'] } });
+      expect(service.getTask(task.id).task.state).toBe('failed');
+      expect(store.tasks.get(task.id)?.models).toEqual({
+        implement: { agent: 'router', model: 'ds/a' },
+        review: { agent: 'router', model: 'cx/b' },
+      });
+    });
+
+    it('refuses a kind that is not a run kind', async () => {
+      const task = await failedWithPins();
+      const err = await rejection(service.continueTask(task.id, { clearModels: ['bogus'] as never }));
+      expect(err).toMatchObject({ code: ErrorCodes.InvalidParams, data: { kinds: ['bogus'] } });
+      expect(service.getTask(task.id).task.state).toBe('failed');
+    });
+
+    it('clearing the plan pin with a new plannerAgent leaves no plan pin', async () => {
+      const task = await failedWithPins({ plannerAgent: 'router', models: { plan: { model: 'cx/b' } } });
+      await service.continueTask(task.id, { plannerAgent: 'other', clearModels: ['plan'] });
+      const row = store.tasks.get(task.id)!;
+      expect(row.plannerAgent).toBe('other');
+      expect(row.models ?? {}).not.toHaveProperty('plan');
+      expect(continueEvent(task.id).payload).toMatchObject({ clearedModels: ['plan'] });
+    });
+
+    it('a kind without a pin is not an error and leaves no trace', async () => {
+      const task = await failedWithPins();
+      await service.continueTask(task.id, { clearModels: ['fix', 'plan'] });
+      expect(store.tasks.get(task.id)?.models).toEqual({
+        implement: { agent: 'router', model: 'ds/a' },
+        review: { agent: 'router', model: 'cx/b' },
+      });
+      expect(continueEvent(task.id).payload).not.toHaveProperty('clearedModels');
+    });
+
+    it('lists only the kinds that were actually removed', async () => {
+      const task = await failedWithPins();
+      await service.continueTask(task.id, { clearModels: ['fix', 'implement', 'review'] });
+      expect(store.tasks.get(task.id)?.models ?? {}).toEqual({});
+      expect(continueEvent(task.id).payload).toMatchObject({ clearedModels: ['implement', 'review'] });
+    });
+  });
+
   it('resolveTaskPins refuses a new plan pin that names another agent than plannerAgent', async () => {
     const err = await rejection(service.resolveTaskPins({ plan: { agent: 'router', model: 'cx/b' } }, 'other'));
     expect(err).toMatchObject({

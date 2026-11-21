@@ -534,7 +534,7 @@ Lời gọi đầu tiên phải là `hello` kèm token đọc từ `core.lock`; 
 | `task.list` | `state?`, `limit?`, `cursor?` | `items`, `nextCursor`; mỗi task có thể kèm `progress` (bước hiện tại, run và việc cuối cùng của từng subtask), và `failedFrom`/`failedReason` khi `failed` |
 | `task.get` | `taskId` | Task đầy đủ: kế hoạch, subtask, run, review |
 | `task.pause` / `task.resume` / `task.cancel` | `taskId` | — |
-| `task.continue` | `taskId`, `plannerAgent?`, `models?`, `budget?`, `confirmMainRepo?` | — ; chạy tiếp task `failed` (mục 7). `InvalidState` nếu task không `failed` hoặc không biết `failedFrom`, hoặc thiếu nhánh cần dùng (`missing_branches`, kèm danh sách nhánh); `InvalidParams` `confirm_main_repo` nếu lý do hỏng là `main_repo_modified` mà thiếu `confirmMainRepo: true` (kèm `changedFiles`, hoặc `changedFilesUnknown: true`); `budget_exceeded` nếu ngân sách đã chạm trần mà thiếu `budget` mới |
+| `task.continue` | `taskId`, `plannerAgent?`, `models?`, `clearModels?`, `budget?`, `confirmMainRepo?` | — ; chạy tiếp task `failed` (mục 7). `InvalidState` nếu task không `failed` hoặc không biết `failedFrom`, hoặc thiếu nhánh cần dùng (`missing_branches`, kèm danh sách nhánh); `InvalidParams` `confirm_main_repo` nếu lý do hỏng là `main_repo_modified` mà thiếu `confirmMainRepo: true` (kèm `changedFiles`, hoặc `changedFilesUnknown: true`); `budget_exceeded` nếu ngân sách đã chạm trần mà thiếu `budget` mới |
 | `task.events` | `taskId`, `afterSeq?`, `limit?` (mặc định 500, tối đa 2000) | `events`, `nextSeq` (`null` ở trang cuối): sự kiện của riêng task, theo `seq` tăng dần; màn chi tiết task dùng nó thay cho `events.subscribe {sinceSeq: 0}` |
 | `plan.update` | `taskId`, `baseVersion`, `body` (plan.v1) | `version` mới |
 | `plan.approve` | `taskId`, `version` | — |
@@ -669,7 +669,7 @@ Orchestra không tự làm khung chat mà cắm vào khung chat của trợ lý 
 | `orchestra_get_review` | `subtaskId` | `review.v1` mới nhất | `task.get` | Chỉ đọc |
 | `orchestra_get_result` | `taskId` | Danh sách file đổi, kết quả kiểm thử, tóm tắt từng subtask | `diff.list`, `task.get` | Chỉ đọc |
 | `orchestra_decide` | `taskId`, `decision` (keep_branch \| request_changes \| reject), `feedback?` | — | `review.decide` | Ghi, cần xác nhận |
-| `orchestra_control` | `taskId`, `action` (pause \| resume \| cancel \| continue), `confirmMainRepo?` | — | `task.pause` / `task.resume` / `task.cancel` / `task.continue` | Ghi |
+| `orchestra_control` | `taskId`, `action` (pause \| resume \| cancel \| continue), `confirmMainRepo?`, `clearModels?` | — | `task.pause` / `task.resume` / `task.cancel` / `task.continue` | Ghi |
 | `orchestra_open_in_board` | `taskId`, `view?` (board \| plan \| timeline \| diff) | — | `ui.reveal` (mới) | Điều hướng |
 
 Tool chỉ đọc khai báo `readOnlyHint: true` để trợ lý có thể cho chạy không cần hỏi; tool ghi để trợ lý hỏi người dùng theo cơ chế quyền của chính nó. `orchestra_decide` cố ý không có lựa chọn `merge`: gộp code chỉ làm được trong UI riêng, để một trợ lý bị prompt injection cũng không thể tự gộp.

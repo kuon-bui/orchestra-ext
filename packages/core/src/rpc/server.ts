@@ -14,6 +14,7 @@ import type {
   PlanV1,
   ReviewDecision,
   RpcMethodName,
+  RunKind,
   TaskBudget,
   TaskMode,
   TaskState,
@@ -519,6 +520,7 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
         await engine.continueTask(String(params['taskId']), {
           plannerAgent: params['plannerAgent'] as string | undefined,
           models: params['models'] as RawPins | undefined,
+          ...(params['clearModels'] !== undefined ? { clearModels: params['clearModels'] as RunKind[] } : {}),
           budget: params['budget'] as TaskBudget | undefined,
           confirmMainRepo: params['confirmMainRepo'] === true,
           client: clientRefOf(conn),

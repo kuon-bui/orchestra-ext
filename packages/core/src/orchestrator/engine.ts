@@ -6,6 +6,7 @@ import type {
   CoreEvent,
   ModelPins,
   ReviewDecision,
+  RunKind,
   SubtaskState,
   TaskBudget,
   TaskRecord,
@@ -34,6 +35,7 @@ import { buildTaskFile } from './context-builder.ts';
 import { ImplementFlow } from './implement-flow.ts';
 import type { FlowEnd } from './implement-flow.ts';
 import { createIntegrator } from './integrator.ts';
+import { checkClearModels } from './model-pins.ts';
 import { ModelSelector } from './model-selector.ts';
 import { Planner } from './planner.ts';
 import { clearPlanWorkspace } from './recovery.ts';
@@ -146,6 +148,8 @@ export type ContinueTaskOptions = {
   plannerAgent?: string;
   /** Pins as the user wrote them, validated like `task.create`'s and merged per run kind into the task's. */
   models?: ModelPins;
+  /** Run kinds whose stored pins are removed before `models` is merged (spec §8). */
+  clearModels?: RunKind[];
   /** Merged into the task's budget; needed when the money or tokens spent already reach a limit. */
   budget?: TaskBudget;
   /** The user saw the changed files of a `main_repo_modified` failure and takes the main repo as it is now. */
@@ -637,7 +641,8 @@ export class Engine {
    * engine then takes up like a resume (`onTaskStateChanged`). Before the state changes it waits for the
    * failure's flows and cleanup to end and refuses, changing nothing:
    * - InvalidState unless the task is `failed` with a known `failedFrom`;
-   * - InvalidParams for pins `task.create` would refuse;
+   * - InvalidParams for pins `task.create` would refuse, and for a `clearModels` that is not a list of run
+   *   kinds or names a kind that `models` pins anew;
    * - InvalidParams `confirm_main_repo` after `main_repo_modified` without `confirmMainRepo`, with the
    *   changed files from the failure event (`changedFilesUnknown` when they could not be listed);
    * - InvalidParams `budget_exceeded` when, with `budget` merged in, a limit is already reached;
@@ -664,6 +669,8 @@ export class Engine {
       const { task, to } = failedTask();
       const plannerAgent = options.plannerAgent ?? task.plannerAgent;
       const models = await this.taskService.resolveTaskPins(options.models, plannerAgent);
+      const clearModels =
+        options.clearModels !== undefined ? checkClearModels(options.clearModels, models) : undefined;
       if (task.failedReason?.startsWith(MAIN_REPO_MODIFIED) && options.confirmMainRepo !== true) {
         const changedFiles = this.taskService.failurePayloadOf(taskId)?.['changedFiles'];
         throw new OrchestraError(
@@ -688,6 +695,7 @@ export class Engine {
         ...(options.budget ? { budget: options.budget } : {}),
         ...(options.plannerAgent ? { plannerAgent: options.plannerAgent } : {}),
         ...(models ? { models } : {}),
+        ...(clearModels ? { clearModels } : {}),
         ...(options.client ? { client: options.client } : {}),
       });
     });

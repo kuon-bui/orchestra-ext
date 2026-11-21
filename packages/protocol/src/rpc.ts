@@ -267,6 +267,8 @@ export type RpcMethods = {
       taskId: string;
       plannerAgent?: string;
       models?: ModelPins;
+      /** Run kinds whose stored pins are removed before `models` is merged; a kind in both is InvalidParams. */
+      clearModels?: RunKind[];
       budget?: TaskBudget;
       confirmMainRepo?: boolean;
     };

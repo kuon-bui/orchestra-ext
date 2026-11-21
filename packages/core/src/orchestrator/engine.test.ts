@@ -1532,6 +1532,16 @@ describe('continue a failed task (P4.4)', () => {
     expect(taskOf(task.id).plannerAgent).toBeUndefined();
   });
 
+  it('continue refuses a wrong clearModels before anything else is checked or changed', async () => {
+    const h = startFailing();
+    const task = await failedTask(h);
+    await expect(h.engine.continueTask(task.id, { clearModels: ['bogus'] as never })).rejects.toMatchObject({
+      code: ErrorCodes.InvalidParams,
+      data: { kinds: ['bogus'] },
+    });
+    expect(taskOf(task.id).state).toBe('failed');
+  });
+
   it('continue refuses missing branches', async () => {
     const h = startFailing();
     const task = await failedTask(h);
