@@ -15,7 +15,7 @@ Orchestra là một extension cho VS Code, Antigravity IDE và IntelliJ: ngườ
 - Người dùng luôn nắm quyền: duyệt thao tác nhạy cảm và duyệt diff cuối trước khi merge.
 
 ### Phạm vi bản 1.0
-Chạy cục bộ trên máy người dùng, một người dùng, một repo git mỗi workspace. Hỗ trợ ba agent: Claude Code, Codex CLI và Antigravity CLI đều qua ACP (agy có `agy acp` từ P3; chế độ headless để P4, xem mục 5). Chạy trên macOS, Linux và Windows.
+Chạy cục bộ trên máy người dùng, một người dùng, một repo git mỗi workspace. Hỗ trợ ba agent: Claude Code, Codex CLI và Antigravity CLI đều qua ACP (agy có `agy acp` từ P3; chế độ headless để sau 1.0, xem mục 5). Chạy trên macOS, Linux và Windows.
 
 ### Ngoài phạm vi
 Chạy agent trên cloud hoặc máy từ xa; nhiều người cùng thao tác một task; tự merge vào nhánh chính mà không qua duyệt; quản lý API key hoặc thanh toán thay cho agent (mỗi CLI dùng đăng nhập riêng của người dùng).
@@ -53,9 +53,9 @@ Bản 1.0 cần đủ 9 yêu cầu P0 để một task đi trọn vòng từ lú
 | FR-09 | Hiển thị diff tổng trong diff viewer gốc của IDE; người dùng chấp nhận, từ chối hoặc yêu cầu sửa kèm góp ý | P0 |
 | FR-10 | Hủy, tạm dừng, tiếp tục task; khôi phục sau khi IDE hoặc core khởi động lại; chạy tiếp một task đã `failed` từ chỗ nó hỏng (P4), không làm lại từ đầu, không tạo task mới, không đổi tên nhánh, không duyệt lại kế hoạch | P1 |
 | FR-11 | Theo dõi token và chi phí theo agent và task (khi agent có báo cáo), cảnh báo khi vượt ngân sách | P1 |
-| FR-12 | Lưu lịch sử task và transcript; xuất báo cáo Markdown | P1 |
-| FR-13 | Thêm agent tùy chỉnh bằng cấu hình (ACP hoặc headless), không sửa code | P1 |
-| FR-14 | Chế độ "hỏi cả nhóm": cùng một câu hỏi gửi nhiều agent và so sánh câu trả lời | P2 |
+| FR-12 | Lưu lịch sử task và transcript; xuất báo cáo Markdown (phần xuất để sau 1.0) | P1 |
+| FR-13 | Thêm agent tùy chỉnh bằng cấu hình (ACP hoặc headless), không sửa code (để sau 1.0) | P1 |
+| FR-14 | Chế độ "hỏi cả nhóm": cùng một câu hỏi gửi nhiều agent và so sánh câu trả lời (để sau 1.0) | P2 |
 | FR-15 | MCP server orchestra-mcp với bộ tool ở mục 11, dùng được từ Claude Code, Codex và Copilot | P1 |
 | FR-16 | Lệnh "Kết nối với trợ lý chat": ghi cấu hình MCP và đoạn hướng dẫn cho từng trợ lý, gỡ được | P1 |
 | FR-17 | Chat participant @orchestra cho Copilot trên VS Code (/new, /status, /watch, /plan, /review) | P2 |
@@ -210,7 +210,7 @@ Core đóng vai client ACP: khởi chạy agent làm tiến trình con và nói 
 | `session/cancel` | Core → agent | Gửi khi người dùng hủy hoặc hết timeout |
 
 ### HeadlessAdapter
-**Cập nhật P3 (2026-11-18):** Antigravity CLI 1.5.x có ACP (`agy acp`), nên agy chạy qua `AcpAdapter` như Claude Code và Codex (bảng "Agent mặc định" bên dưới). `HeadlessAdapter` và `agy -p` chuyển sang P4 cùng FR-13; phần dưới đây là thiết kế cho lúc đó.
+**Cập nhật P3 (2026-11-18):** Antigravity CLI 1.5.x có ACP (`agy acp`), nên agy chạy qua `AcpAdapter` như Claude Code và Codex (bảng "Agent mặc định" bên dưới). `HeadlessAdapter` và `agy -p` cùng FR-13 để sau 1.0 (quyết định 2026-11-20); phần dưới đây là thiết kế cho lúc đó.
 
 Dành cho CLI chưa có ACP, đầu tiên là Antigravity CLI. Adapter chạy `agy -p "<prompt>" --output-format stream-json` với `cwd` là worktree, đọc từng dòng JSON và chuyển thành `AgentEvent`. Parser nằm trong module riêng có bộ mẫu output, vì định dạng sự kiện có thể đổi theo phiên bản agy.
 Chế độ headless không hỏi quyền giữa chừng, nên agy mặc định chỉ nhận vai trò reviewer chỉ đọc. Adapter luôn áp hai mốc thời gian: không có output quá `idleTimeoutSec` thì dừng, và tổng thời gian quá `hardTimeoutSec` thì dừng, do đã có báo cáo `agy -p` treo khi chạy không có terminal. Phương án dự phòng là chạy agy trong pseudo-terminal (`node-pty`).
@@ -897,7 +897,7 @@ Thứ tự xét một yêu cầu: `denyCommands` → đường dẫn ngoài work
 Bảng `runs` lưu `pid` của tiến trình agent (mục 6) để dọn tiến trình mồ côi. `task.create` nhận thêm `clientRequestId` tuỳ chọn để không tạo trùng task khi client gửi lại sau mất kết nối.
 
 ## 14. Quan sát, kiểm thử, đóng gói và phát hành
-Phần lớn kiểm thử chạy với agent giả lập `mock-agent`, không tốn tiền và cho kết quả lặp lại; agent thật chỉ dùng trong bài kiểm tra khói hằng đêm có trần ngân sách.
+Phần lớn kiểm thử chạy với agent giả lập `mock-agent`, không tốn tiền và cho kết quả lặp lại; agent thật chỉ dùng ở các cổng nghiệm thu chạy tay (bài kiểm tra khói hằng đêm có trần ngân sách đã bỏ khỏi roadmap 1.0).
 
 ### Quan sát
 
@@ -905,9 +905,9 @@ Phần lớn kiểm thử chạy với agent giả lập `mock-agent`, không t�
 
 - Transcript mỗi run (JSONL) gồm khung ACP hoặc output headless gốc đã lọc bí mật, cùng các `AgentEvent` đã chuẩn hóa.
 
-- Thống kê hiển thị trong UI: thời gian mỗi task, số run, số vòng review, token và chi phí theo agent, tỉ lệ subtask được duyệt ngay vòng đầu theo từng agent. Số liệu này giúp chỉnh lại vai trò trong cấu hình.
+- Thống kê hiển thị trong UI (bảng thống kê theo agent để sau 1.0): thời gian mỗi task, số run, số vòng review, token và chi phí theo agent, tỉ lệ subtask được duyệt ngay vòng đầu theo từng agent. Số liệu này giúp chỉnh lại vai trò trong cấu hình.
 
-- Lệnh "Xuất gói chẩn đoán" nén log, cấu hình đã lọc và transcript của một task để gửi kèm báo lỗi.
+- Lệnh "Xuất gói chẩn đoán" (để sau 1.0) nén log, cấu hình đã lọc và transcript của một task để gửi kèm báo lỗi.
 
 - Không gửi telemetry mặc định; nếu có thì người dùng phải chủ động bật.
 
@@ -917,12 +917,12 @@ Phần lớn kiểm thử chạy với agent giả lập `mock-agent`, không t�
 |---|---|---|
 | Unit | Máy trạng thái, Scheduler và đồ thị phụ thuộc, bộ xét quyền, kiểm schema, gộp cấu hình | Vitest |
 | Hợp đồng ACP | `AcpAdapter` với `mock-agent` chạy theo kịch bản: trả kế hoạch, sửa file, xin quyền, treo, thoát đột ngột, trả sai schema | Vitest + `mock-agent` |
-| Parser headless (P4) | `HeadlessAdapter` với output agy thu thập từ phiên bản thật | Snapshot test |
+| Parser headless (sau 1.0) | `HeadlessAdapter` với output agy thu thập từ phiên bản thật | Snapshot test |
 | Git | `WorkspaceManager` trên repo tạm: worktree, gộp, xung đột, dọn dẹp | Vitest + repo git tạm |
 | Đầu-cuối core | Task đi trọn vòng với 3 `mock-agent`, gồm vòng sửa và lỗi tích hợp | Vitest |
 | Client VS Code | Lệnh, webview, cầu nối, mở diff | `@vscode/test-electron` |
 | Client IntelliJ | Tool window, cầu nối JCEF, mở diff | IntelliJ Platform test framework |
-| Khói với agent thật | Claude Code, Codex, agy trên một repo mẫu cố định | Chạy hằng đêm, có trần chi phí |
+| Khói với agent thật | Claude Code, Codex, agy trên một repo mẫu cố định | Chạy hằng đêm, có trần chi phí (đã bỏ khỏi roadmap 1.0; thay bằng lần chạy thật của cổng G4) |
 
 Ma trận CI: macOS, Linux, Windows cho core và client VS Code; IntelliJ chạy trên Linux, kiểm tra thủ trên macOS và Windows trước mỗi bản phát hành.
 
@@ -930,9 +930,9 @@ Ma trận CI: macOS, Linux, Windows cho core và client VS Code; IntelliJ chạy
 
 | Sản phẩm | Cách đóng gói | Nơi phát hành |
 |---|---|---|
-| Core | esbuild gộp mã → Node Single Executable cho darwin-arm64, darwin-x64, linux-x64, linux-arm64, win32-x64; ký số và notarize trên macOS | GitHub Releases kèm checksum SHA-256 |
+| Core | esbuild gộp mã → Node Single Executable cho darwin-arm64, darwin-x64, linux-x64, linux-arm64, win32-x64; ký số và notarize trên macOS (đã bỏ khỏi roadmap 1.0) | GitHub Releases kèm checksum SHA-256 |
 | Extension VS Code | VSIX theo từng nền tảng, mỗi gói kèm một binary core | VS Code Marketplace (`vsce`) và Open VSX (`ovsx`), Open VSX là nơi Antigravity IDE cài extension |
-| Plugin IntelliJ | File zip chỉ chứa phần Kotlin và Web UI, kèm bảng checksum (URL, SHA-256, kích thước) của 5 binary core; tải binary core đúng nền tảng ở lần chạy đầu và kiểm kích thước và SHA-256 theo bảng đó | GitHub Releases (zip, có trong `SHA256SUMS`); JetBrains Marketplace từ P4 |
+| Plugin IntelliJ | File zip chỉ chứa phần Kotlin và Web UI, kèm bảng checksum (URL, SHA-256, kích thước) của 5 binary core; tải binary core đúng nền tảng ở lần chạy đầu và kiểm kích thước và SHA-256 theo bảng đó | GitHub Releases (zip, có trong `SHA256SUMS`); không lên JetBrains Marketplace (đã bỏ khỏi roadmap, bản 1.0 dành cho chính người dùng) |
 
 Core, extension và plugin dùng chung một số phiên bản semver và phát hành cùng lúc; `protocolVersion` đánh số riêng. Binary core lớn (cỡ hàng chục MB mỗi nền tảng), nên plugin IntelliJ không gói sẵn cả năm bản.
 
@@ -953,7 +953,7 @@ Cổng G1 là mốc quan trọng nhất: nếu hai agent chưa phối hợp tr�
 | agy thay đổi hành vi giữa các phiên bản (đã có ACP từ 1.5.x) | Agent thứ ba không dùng được | Chạy qua `AcpAdapter` với mode cố định, không bao giờ `auto`; review chỉ đọc mà agy dừng không verdict thì core nhắc một lần trong cùng session; kiểm lại bằng G3 khi agy cập nhật |
 | Agent sửa trùng file | Xung đột nhiều, tốn vòng sửa | `paths` trong kế hoạch, cảnh báo chồng lấn, ép phụ thuộc |
 | Chi phí tăng nhanh khi nhiều agent review lẫn nhau | Người dùng bỏ công cụ | Ngân sách mỗi task, `maxReviewRounds`, thống kê hiệu quả theo agent |
-| Điều khoản sử dụng của từng nhà cung cấp về việc tự động hóa CLI | Rủi ro pháp lý khi phát hành | Mỗi CLI dùng đăng nhập của chính người dùng; rà soát điều khoản trước bản 1.0 |
+| Điều khoản sử dụng của từng nhà cung cấp về việc tự động hóa CLI | Rủi ro pháp lý khi phát hành | Mỗi CLI dùng đăng nhập của chính người dùng; rà soát điều khoản trước khi phát hành rộng (đã bỏ khỏi roadmap 1.0, vì bản 1.0 dành cho chính người dùng) |
 | API webview hoặc JCEF của IDE thay đổi | Client hỏng sau khi IDE cập nhật | Dùng ít API, test tự động trên bản IDE mới nhất |
 
 ### Câu hỏi mở
