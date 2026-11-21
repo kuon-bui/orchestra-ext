@@ -382,4 +382,21 @@ describe('reuseTimeline', () => {
     expect(second.integration.runs[0]).not.toBe(first.integration.runs[0]);
     expect(second.integration.result).toBe(first.integration.result);
   });
+
+  it('a message that grows (same seq) is replaced while the earlier items keep their identity', () => {
+    const first = out('r-a', { kind: 'tool_call', id: 'c1', title: 'read x', status: 'done' });
+    const say = out('r-a', { kind: 'message', channel: 'answer', text: 'Hello' });
+    const a = buildTaskTimeline(detail, [first, say]);
+    const b = reuseTimeline(
+      a,
+      buildTaskTimeline(detail, [first, say, out('r-a', { kind: 'message', channel: 'answer', text: ' world' })]),
+    );
+    const [oldItems, newItems] = [a.subtasks[0]!.runs[0]!.items, b.subtasks[0]!.runs[0]!.items];
+    expect(newItems).toHaveLength(2);
+    expect(newItems[0]).toBe(oldItems[0]);
+    expect(newItems[1]).not.toBe(oldItems[1]);
+    expect(newItems[1]).toMatchObject({ kind: 'answer', text: 'Hello world', seq: say.seq });
+    expect(b.subtasks[0]!.runs[0]).not.toBe(a.subtasks[0]!.runs[0]);
+    expect(b.subtasks[1]).toBe(a.subtasks[1]);
+  });
 });

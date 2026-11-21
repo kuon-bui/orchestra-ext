@@ -214,7 +214,7 @@ export const RunBlockView = React.memo(function RunBlockView({
  * The log of some runs, oldest first, each under a line naming the run (kind, agent, model, state, cost) with Stop
  * while it can be stopped. The box scrolls on its own and follows new lines while it is scrolled to the bottom.
  */
-export function ActivityLog({
+export const ActivityLog = React.memo(function ActivityLog({
   blocks,
   onCancelRun,
   onOpenPermission,
@@ -256,4 +256,4 @@ export function ActivityLog({
       ))}
     </div>
   );
-}
+});

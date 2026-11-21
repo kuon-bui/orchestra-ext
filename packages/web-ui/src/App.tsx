@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import type { PlanForecast, TaskBudget } from '@orchestra/protocol';
 import type { ContinueOptions, ContinueResult, Notice, ScreenType } from './store/types.ts';
@@ -139,7 +139,11 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
       })
       .finally(() => continuing.current.delete(id));
   };
-  const cancelRun = (id: string) => noticeOnFailure(store, store.getState().cancelRun(id));
+  const cancelRun = useCallback(
+    (id: string) => noticeOnFailure(store, store.getState().cancelRun(id)),
+    [store],
+  );
+  const openPermission = useCallback((requestId: string) => store.getState().showPermission(requestId), [store]);
 
   const navItems: Array<{ id: ScreenType; label: string }> = [
     { id: 'board', label: t.board },
@@ -304,7 +308,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
             onRetrySubtask={retrySubtask}
             onSkipSubtask={skipSubtask}
             onReassignSubtask={reassignSubtask}
-            onOpenPermission={(requestId) => store.getState().showPermission(requestId)}
+            onOpenPermission={openPermission}
             onOpenPlan={() => store.getState().navigate('plan')}
             onOpenResult={() => store.getState().navigate('result')}
             t={t}

@@ -3,7 +3,8 @@ import { renderToString } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { TaskDetail, TaskRecord } from '@orchestra/protocol';
 import { detailTask, TaskDetailScreen } from '../src/screens/TaskDetailScreen.tsx';
-import { ActivityLine, RunBlockView } from '../src/components/ActivityLog.tsx';
+import { ActivityLine, ActivityLog, RunBlockView } from '../src/components/ActivityLog.tsx';
+import { stableHandler } from '../src/components/stable-handler.ts';
 import { AgentsScreen } from '../src/screens/AgentsScreen.tsx';
 import { checkFileScopeOverlap, PlanApprovalScreen } from '../src/screens/PlanApprovalScreen.tsx';
 import { PermissionScreen } from '../src/screens/PermissionScreen.tsx';
@@ -1743,8 +1744,19 @@ describe('Web UI 7 Canonical Screens', () => {
     });
   });
 
-  it('RunBlockView and ActivityLine are memo components (P5.8)', () => {
-    for (const c of [RunBlockView, ActivityLine])
+  it('ActivityLog, RunBlockView and ActivityLine are memo components (P5.8)', () => {
+    for (const c of [ActivityLog, RunBlockView, ActivityLine])
       expect((c as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for('react.memo'));
+  });
+
+  it('a stable handler keeps its identity while it calls the latest function (P5.8)', () => {
+    const calls: string[] = [];
+    const ref = { current: (x: string) => void calls.push(`old:${x}`) };
+    const stable = stableHandler(ref);
+    stable('a');
+    ref.current = (x: string) => void calls.push(`new:${x}`);
+    stable('b');
+    expect(calls).toEqual(['old:a', 'new:b']);
+    expect(stableHandler(ref)).not.toBe(stable);
   });
 });

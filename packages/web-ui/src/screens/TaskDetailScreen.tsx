@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { PlanRecord, TaskBudget, TaskDetail, TaskRecord, TaskState } from '@orchestra/protocol';
 // Not the package barrel: it compiles Ajv validators, which the webview CSP (no 'unsafe-eval') rejects.
 import { stepOf } from '@orchestra/protocol/progress';
 import { ActivityLog, isActiveRun } from '../components/ActivityLog.tsx';
 import { Badge } from '../components/Badge.tsx';
 import { Button } from '../components/Button.tsx';
+import { useStableHandler } from '../components/stable-handler.ts';
 import { Modal } from '../components/Modal.tsx';
 import { StepBar } from '../components/StepBar.tsx';
 import {
@@ -145,8 +146,13 @@ export function TaskDetailScreen({
     previous.current = next;
     return next;
   }, [ready, detail, view?.events, view?.legacy]);
-  const cancelRun = useCallback((runId: string) => onCancelRun(runId), [onCancelRun]);
-  const openPermission = useCallback((requestId: string) => onOpenPermission(requestId), [onOpenPermission]);
+  // Whatever the host passes, the handlers the log gets keep their identity (the app builds new lambdas per render).
+  const cancelRun = useStableHandler(onCancelRun);
+  const openPermission = useStableHandler(onOpenPermission);
+  const actions = useMemo<Actions>(
+    () => ({ onCancelRun: cancelRun, onOpenPermission: openPermission }),
+    [cancelRun, openPermission],
+  );
 
   const back = (
     <button
@@ -172,7 +178,6 @@ export function TaskDetailScreen({
   const spend = spendTexts(task, timeline, (end - task.createdAt) / 1000, t);
   const step = task.progress?.step ?? stepOf(task.state, undefined, task.failedFrom);
   const plan = currentPlan(detail.plans);
-  const actions: Actions = { onCancelRun: cancelRun, onOpenPermission: openPermission };
   const planningActive = timeline.planning.some((b) => isActiveRun(b.run));
 
   return (
