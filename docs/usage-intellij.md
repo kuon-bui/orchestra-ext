@@ -2,7 +2,7 @@
 
 Plugin Orchestra mở board Orchestra trong một tool window của IDE JetBrains. Board là cùng web-ui với VS Code, và hai IDE mở cùng một repo dùng chung một core, nên thấy cùng một bảng task.
 
-Trạng thái: chưa có bản phát hành nào, và plugin chưa lên JetBrains Marketplace (việc này để P4). Hiện cài được từ file zip tự build (§1), sau này từ GitHub Release.
+Trạng thái: plugin không lên JetBrains Marketplace (bản 1.0 dành cho chính người dùng, nên việc này đã bỏ khỏi roadmap ở P4). Cài từ file zip tự build (§1), hoặc từ GitHub Release.
 
 Yêu cầu:
 
@@ -78,6 +78,11 @@ Muốn chạy thử plugin từ mã nguồn trong một sandbox IDE: `pnpm run b
 - Theme của board theo theme IDE và đổi theo khi bạn đổi theme.
 - Thông báo (balloon nhóm `Orchestra`) theo cùng luật với VS Code (§2.1 của `usage-vscode.md`): câu hỏi quyền có nút trả lời, kế hoạch chờ duyệt có **Approve Plan**, và đều có **Open Board**. Không hiện khi IDE đang focus và board đang hiển thị.
 - Core chết giữa chừng thì plugin khởi chạy lại với thời gian chờ tăng dần, và board hiện dải "Connecting to Orchestra core..." cho tới khi nối lại được.
+- **Tiến độ task, Chạy tiếp, chọn agent và model** (P4) là phần của web-ui dùng chung, nên board trong IntelliJ giống hệt VS Code, không cần thêm gì ở plugin (mô tả đầy đủ ở §2.5–2.7 của `usage-vscode.md`):
+  - Thẻ task có thanh bước (Plan, Duyệt, Implement, Tích hợp, Kết quả) và dòng việc cuối cùng của từng subtask. Bấm thẻ mở màn chi tiết task với log hoạt động từng subtask, kế hoạch đã duyệt, review và tích hợp. Màn Hoạt động cũ không còn.
+  - Task `failed` có nút **Chạy tiếp** trên thẻ và màn chi tiết. Sau `main_repo_modified` hộp thoại hiện danh sách file đã đổi và bắt xác nhận trước khi chạy tiếp.
+  - Form tạo task có ô chọn planner và phần **Advanced** để ghim model; bước duyệt kế hoạch hiện dự kiến model; màn Agent hiện model, tier và cooldown.
+  - Thông báo balloon chưa có nút Chạy tiếp: mở board để làm.
 
 ## 4. Kết nối trợ lý chat
 
@@ -113,12 +118,12 @@ Core có sẵn agent `agy`, chạy `agy acp` qua ACP. Không cần khai báo tro
 
 - Core tìm `agy.exe` (Windows) hoặc `agy` trên `PATH`, rồi `~/.gemini/bin/agy(.exe)` mà bộ cài đặt dùng. Không thấy thì màn Agent báo agy chưa cài.
 - Đăng nhập: chạy `agy` tương tác một lần.
-- Core không bao giờ chọn mode `auto` của agy, và không bao giờ chạy agy với `--dangerously-skip-permissions`. Run chỉ đọc (lập kế hoạch, review) dùng mode `plan`; run sửa code dùng `default`, nên agy hỏi quyền trước khi chạy lệnh hay sửa file, và bạn trả lời trên board.
+- Core không bao giờ chọn mode `auto` của agy, và không bao giờ chạy agy với `--dangerously-skip-permissions`. Mọi run, kể cả run chỉ đọc (lập kế hoạch, review), dùng mode `default` (từ P4.7; trước đó run chỉ đọc dùng `plan`, làm agy rối vì mode đó chèn `/plan` vào prompt). Việc chặn ghi trong run chỉ đọc do `PermissionBroker` của core làm. Agy hỏi quyền trước khi chạy lệnh hay sửa file, và bạn trả lời trên board.
 - agy không có trong `roles.implementers`/`roles.reviewers` mặc định. Thêm nó vào `roles` của config, hoặc ghi `preferredAgent: "agy"` cho subtask trong mô tả task.
 - **Chi phí:** agy không báo token hay chi phí USD về core. Ngân sách task (`taskBudgetUsd`…) vì vậy không tính phần agy tiêu, và thống kê chi phí của agy luôn trống.
 - Khi agy review mà một lệnh bị policy chỉ đọc từ chối, agy hay kết thúc lượt mà không ghi verdict. Core khi đó nhắc agy một lần trong cùng session, để nó ghi review từ những gì đã đọc.
-- Health check của agy (màn Agent, `orchestra agents check`) chạy `agy acp` và mở một session thật, nên có thể để lại một cuộc hội thoại trong tài khoản Antigravity của bạn.
-- Nếu tài khoản Antigravity bị hạn chế, mọi lượt của agy kết thúc ngay với thông báo của dịch vụ và không có kết quả. Board thấy subtask `failed` (`invalid_report`); health check của agy vẫn báo sẵn sàng.
+- Health check của agy mở một session `agy acp` thật, nên có thể để lại một cuộc hội thoại trong tài khoản Antigravity của bạn. Từ P4.7 core chỉ kiểm agy tự động khi agy được cần (có trong `roles`, là planner, có trong `models.*.agent`, hoặc được giao cho subtask của task đang chạy); ngoài ra màn Agent hiện `unknown` ("health not checked yet") cho tới khi bạn bấm Kiểm tra.
+- Nếu tài khoản Antigravity bị hạn chế, mọi lượt của agy kết thúc ngay với thông báo của dịch vụ và không có kết quả. Từ P4.6 core nhận ra thông báo đó (lượt không có tool call và câu trả lời khớp mẫu như "service has been disabled"): run kết thúc với lỗi `unavailable` (`service_message: …`), health của agy chuyển `unhealthy` kèm câu đó, và subtask được giao cho agent khác thay vì hỏng ở `invalid_report`.
 
 ## 6. Chạy G3 tự động
 

@@ -51,7 +51,7 @@ Bản 1.0 cần đủ 9 yêu cầu P0 để một task đi trọn vòng từ lú
 | FR-07 | Chuyển yêu cầu xin quyền của agent lên IDE để người dùng duyệt theo chính sách | P0 |
 | FR-08 | Gộp nhánh subtask vào nhánh tích hợp và chạy lệnh kiểm thử đã cấu hình | P0 |
 | FR-09 | Hiển thị diff tổng trong diff viewer gốc của IDE; người dùng chấp nhận, từ chối hoặc yêu cầu sửa kèm góp ý | P0 |
-| FR-10 | Hủy, tạm dừng, tiếp tục task; khôi phục sau khi IDE hoặc core khởi động lại | P1 |
+| FR-10 | Hủy, tạm dừng, tiếp tục task; khôi phục sau khi IDE hoặc core khởi động lại; chạy tiếp một task đã `failed` từ chỗ nó hỏng (P4), không làm lại từ đầu, không tạo task mới, không đổi tên nhánh, không duyệt lại kế hoạch | P1 |
 | FR-11 | Theo dõi token và chi phí theo agent và task (khi agent có báo cáo), cảnh báo khi vượt ngân sách | P1 |
 | FR-12 | Lưu lịch sử task và transcript; xuất báo cáo Markdown | P1 |
 | FR-13 | Thêm agent tùy chỉnh bằng cấu hình (ACP hoặc headless), không sửa code | P1 |
@@ -224,12 +224,12 @@ Cùng adapter này dùng được cho CLI bất kỳ qua cấu hình: mẫu lệ
 | `codex` | ACP | `@zed-industries/codex-acp` | implementer, reviewer | Codex CLI đã cài và đăng nhập |
 | `agy` | ACP | `agy acp` (`agy` trên PATH, hoặc `~/.gemini/bin/agy` của bộ cài) | implementer, reviewer; không có trong `roles` mặc định, chọn qua `roles` hoặc `preferredAgent` | Đã chạy `agy` tương tác một lần để đăng nhập |
 
-agy được ánh xạ chế độ quyền sang mode của nó: run chỉ đọc dùng `plan`, còn lại dùng `default` (hỏi trước khi sửa file và chạy lệnh). Core không bao giờ chọn mode `auto` và không bao giờ chạy agy với `--dangerously-skip-permissions`. agy không báo token hay chi phí, nên ngân sách task không tính phần của agy.
+agy được ánh xạ chế độ quyền sang mode của nó: mọi chế độ dùng `default` (hỏi trước khi sửa file và chạy lệnh). Run chỉ đọc không dùng mode `plan` từ P4.7: `plan` chèn `/plan` vào prompt làm agy rối, còn `PermissionBroker` vốn đã từ chối ghi trong lượt chỉ đọc. Lượt kết thúc không có tool call nào mà câu trả lời là thông báo của dịch vụ (ví dụ "This service has been disabled…") thì run kết thúc với lỗi `unavailable` (lý do `service_message: <dòng đầu>`): agy bị đánh dấu không sẵn sàng và subtask chuyển cho agent khác. Core không bao giờ chọn mode `auto` và không bao giờ chạy agy với `--dangerously-skip-permissions`. agy không báo token hay chi phí, nên ngân sách task không tính phần của agy.
 
 Gói adapter ACP được cài sẵn kèm core với phiên bản cố định, không tải bằng `npx …@latest` lúc chạy, để hành vi ổn định và tránh gói bị chèn mã độc.
 
 ### Kiểm tra sức khỏe
-Khi mở workspace, `AgentRegistry` kiểm tra từng agent: CLI có trong PATH, phiên bản, và với ACP thì gọi `initialize`. Agent không đạt sẽ hiện trạng thái "chưa sẵn sàng" kèm hướng dẫn cài đặt hoặc đăng nhập, và Scheduler không giao việc cho nó.
+Khi mở workspace, `AgentRegistry` kiểm tra từng agent: CLI có trong PATH, phiên bản, và với ACP thì gọi `initialize`. Agent không đạt sẽ hiện trạng thái "chưa sẵn sàng" kèm hướng dẫn cài đặt hoặc đăng nhập, và Scheduler không giao việc cho nó. Riêng `agy` (mỗi lần kiểm mở một session thật và để lại một cuộc hội thoại) chỉ được kiểm tự động khi nó được cần: có trong `roles`, là `plannerAgent`, có trong `models.*.agent` hoặc được giao cho một subtask của task đang chạy. Ngoài ra health của agy là `unknown` cho tới khi người dùng bấm Kiểm tra (`agents.check`).
 
 ## 6. Mô hình dữ liệu và lưu trữ
 Trạng thái nằm trong một file SQLite cho mỗi repo, cộng một bảng `events` chỉ ghi thêm dùng để phát lại cho client và tra cứu lịch sử. ID dùng ULID để sắp xếp được theo thời gian.
@@ -357,7 +357,7 @@ CREATE INDEX idx_events_task ON events (task_id, seq);
 - Migration đánh số tuần tự, chạy tự động khi core khởi động, lưu phiên bản trong `PRAGMA user_version`.
 
 ## 7. Máy trạng thái
-Task có 7 trạng thái chính và subtask có 7; người dùng chặn ở đúng hai điểm: duyệt kế hoạch và duyệt kết quả cuối. Mọi trạng thái chưa kết thúc đều có thể chuyển sang `paused`, `cancelled` hoặc `failed`.
+Task có 7 trạng thái chính và subtask có 7; người dùng chặn ở đúng hai điểm: duyệt kế hoạch và duyệt kết quả cuối. Mọi trạng thái chưa kết thúc đều có thể chuyển sang `paused`, `cancelled` hoặc `failed`. `failed` vẫn là trạng thái cuối với recovery, lịch dọn dữ liệu và CLI `run`; từ P4 chỉ `task.continue` đưa task ra khỏi nó (xem bên dưới).
 
 _[Sơ đồ: máy trạng thái · task 7 trạng thái, subtask 7 trạng thái]_
 
@@ -379,7 +379,14 @@ Task chỉ rời `running` khi mọi subtask đã `merged`; lỗi kiểm thử t
 
 - Vượt ngân sách chuyển task sang `paused` (không phải `failed`), để người dùng nâng ngân sách rồi chạy tiếp.
 
-- Khi core khởi động lại, run đang `running` được đánh `failed` với lý do `core_restart`; subtask của nó quay về `ready` và chạy lại từ commit cuối trong worktree.
+- Khi core khởi động lại, run đang `running` được đánh `failed` với lý do `core_restart`; subtask của nó quay về `ready` và chạy lại từ commit cuối trong worktree. Task kẹt ở `running` mà không có run nào sống cũng được `recover()` chạy tiếp khi core mở repo (e2e "core restart mid-task").
+
+- **Chạy tiếp task `failed` (P4, FR-10).** `TaskService` ghi `failed_from` (và lý do) mỗi lần chuyển task sang `failed`; task hỏng khi đang `paused` ghi `pausedFrom`. Task `failed` cũ chưa có cột này thì lấy `from` của sự kiện `task.state_changed` cuối cùng có `to: failed`. RPC `task.continue` sửa theo lý do hỏng rồi chuyển `failed` về đúng `failedFrom` (`from: failed`, `reason: user continue`, kèm `failedReason` cũ và client đã bấm); cùng task, cùng nhánh, không duyệt lại kế hoạch. Việc sửa theo trạng thái đích:
+  - `draft`/`planning`: xoá worktree và nhánh `…-plan`, chụp lại mốc repo chính, lập kế hoạch lại (có thể đổi `plannerAgent`/`models`).
+  - `running`: chụp lại mốc, dựng lại worktree từ nhánh của subtask, đưa subtask bị task hỏng kéo theo về `ready` (`cancelled` vì `task failed`/`task ended`, `failed` vì `main_repo_modified`, hoặc kẹt ở `in_progress`/`in_review`; chỉ `task.continue` mở các đường này, bảng chuyển của subtask giữ nguyên). Subtask `merged`/`approved`/`skipped` giữ nguyên; subtask `failed`/`blocked` vì lý do của chính nó giữ nguyên để người dùng tự Retry/Skip.
+  - `integrating`: chụp lại mốc, dựng lại worktree tích hợp, tích hợp lại.
+  - `awaiting_plan_approval`/`awaiting_user_review`: chỉ chuyển trạng thái.
+  Từ chối bằng `InvalidState` nếu một nhánh cần dùng không còn (kèm danh sách nhánh; core không tự làm lại phần đã mất). Lý do hỏng `main_repo_modified` cần `confirmMainRepo: true` sau khi người dùng đã thấy lý do và danh sách file đổi (core ghi danh sách này vào payload của sự kiện lúc phát hiện); chạy tiếp lấy trạng thái hiện tại của repo chính làm mốc mới. Tiền đã tiêu vẫn tính: chạm trần ngân sách thì cần `budget` mới.
 
 ## 8. Luồng điều phối và hợp đồng đầu ra
 Một task đi qua 10 bước cố định; mọi trao đổi giữa các agent đi qua core dưới dạng JSON theo 3 schema `plan.v1`, `report.v1`, `review.v1`, không agent nào nói chuyện trực tiếp với agent khác.
@@ -524,9 +531,11 @@ Lời gọi đầu tiên phải là `hello` kèm token đọc từ `core.lock`; 
 | `agents.list` | — | Danh sách agent: id, kiểu kết nối, vai trò, sức khỏe, phiên bản |
 | `agents.check` | `agentId` | Trạng thái sức khỏe chi tiết |
 | `task.create` | `title`, `description`, `mode`, `scope?`, `budget?`, `plannerAgent?` | `taskId` |
-| `task.list` | `state?`, `limit?`, `cursor?` | `items`, `nextCursor` |
+| `task.list` | `state?`, `limit?`, `cursor?` | `items`, `nextCursor`; mỗi task có thể kèm `progress` (bước hiện tại, run và việc cuối cùng của từng subtask), và `failedFrom`/`failedReason` khi `failed` |
 | `task.get` | `taskId` | Task đầy đủ: kế hoạch, subtask, run, review |
 | `task.pause` / `task.resume` / `task.cancel` | `taskId` | — |
+| `task.continue` | `taskId`, `plannerAgent?`, `models?`, `budget?`, `confirmMainRepo?` | — ; chạy tiếp task `failed` (mục 7). `InvalidState` nếu task không `failed` hoặc không biết `failedFrom`, hoặc thiếu nhánh cần dùng (`missing_branches`, kèm danh sách nhánh); `InvalidParams` `confirm_main_repo` nếu lý do hỏng là `main_repo_modified` mà thiếu `confirmMainRepo: true` (kèm `changedFiles`, hoặc `changedFilesUnknown: true`); `budget_exceeded` nếu ngân sách đã chạm trần mà thiếu `budget` mới |
+| `task.events` | `taskId`, `afterSeq?`, `limit?` (mặc định 500, tối đa 2000) | `events`, `nextSeq` (`null` ở trang cuối): sự kiện của riêng task, theo `seq` tăng dần; màn chi tiết task dùng nó thay cho `events.subscribe {sinceSeq: 0}` |
 | `plan.update` | `taskId`, `baseVersion`, `body` (plan.v1) | `version` mới |
 | `plan.approve` | `taskId`, `version` | — |
 | `subtask.retry` | `subtaskId`, `agentId?` | `runId` |
@@ -593,13 +602,13 @@ Hai client dùng chung một Web UI, và mỗi client chỉ làm bốn việc: k
 
 | Màn hình | Nội dung |
 |---|---|
-| Bảng task | Danh sách task, trạng thái, tiến độ subtask, nút tạo task |
-| Tạo task | Mô tả, phạm vi thư mục, chế độ chạy, ngân sách, chọn planner |
-| Duyệt kế hoạch | Bảng subtask sửa được: agent, phụ thuộc, vùng file, tiêu chí; cảnh báo vùng file chồng nhau |
-| Dòng hoạt động | Mỗi run một cột: tin nhắn, tool call, lệnh terminal, trạng thái, chi phí |
+| Bảng task | Danh sách task, trạng thái, nút tạo task; mỗi thẻ có thanh bước (Plan, Duyệt, Implement, Tích hợp, Kết quả), một dòng việc cuối cùng cho từng subtask, và với task `failed` có lý do kèm nút Chạy tiếp (P4). Bấm thẻ mở màn Chi tiết task |
+| Tạo task | Mô tả, phạm vi thư mục, chế độ chạy, ngân sách, chọn planner; phần Nâng cao (gập sẵn) ghim agent và model cho từng loại run (P4) |
+| Duyệt kế hoạch | Bảng subtask sửa được: agent, phụ thuộc, vùng file, tiêu chí; cảnh báo vùng file chồng nhau; dự kiến model của từng subtask (`plan.forecast`: độ phức tạp, tier, model, nguồn) |
+| Chi tiết task (thay màn Dòng hoạt động từ P4) | Trạng thái, nhánh, chi phí so với ngân sách, thời gian, thanh bước, nút Pause/Resume/Chạy tiếp/Cancel; mỗi subtask một khối với log hoạt động theo run (tin nhắn, tool call, suy nghĩ gập sẵn, quyền, đổi model), review, nút Retry/Skip/Reassign/Stop run; khối Lập kế hoạch/Kế hoạch đã duyệt và khối Tích hợp. Dữ liệu từ `task.get` và `task.events` của riêng task, rồi sự kiện trực tiếp |
 | Duyệt quyền | Hộp thoại hiện lệnh hoặc file agent muốn đụng tới, các lựa chọn của agent |
 | Duyệt kết quả | Danh sách file thay đổi, tóm tắt từng subtask và review, kết quả kiểm thử, nút quyết định |
-| Agent | Sức khỏe, phiên bản, vai trò, hướng dẫn cài đặt và đăng nhập |
+| Agent | Sức khỏe, phiên bản, vai trò, hướng dẫn cài đặt và đăng nhập; model của từng agent kèm tier và cooldown nếu có |
 
 Web UI không mở kết nối mạng riêng. Nó gửi khung JSON-RPC qua cầu nối của host (`postMessage` trong VS Code, `JBCefJSQuery` trong IntelliJ); host chuyển nguyên khung tới core, trừ các method bắt đầu bằng `ide.` do host tự xử lý. Cách này vẫn chạy khi IDE làm việc với máy từ xa, vì core luôn nằm cạnh tiến trình extension.
 
@@ -660,7 +669,7 @@ Orchestra không tự làm khung chat mà cắm vào khung chat của trợ lý 
 | `orchestra_get_review` | `subtaskId` | `review.v1` mới nhất | `task.get` | Chỉ đọc |
 | `orchestra_get_result` | `taskId` | Danh sách file đổi, kết quả kiểm thử, tóm tắt từng subtask | `diff.list`, `task.get` | Chỉ đọc |
 | `orchestra_decide` | `taskId`, `decision` (keep_branch \| request_changes \| reject), `feedback?` | — | `review.decide` | Ghi, cần xác nhận |
-| `orchestra_control` | `taskId`, `action` (pause \| resume \| cancel) | — | `task.pause` / `task.resume` / `task.cancel` | Ghi |
+| `orchestra_control` | `taskId`, `action` (pause \| resume \| cancel \| continue), `confirmMainRepo?` | — | `task.pause` / `task.resume` / `task.cancel` / `task.continue` | Ghi |
 | `orchestra_open_in_board` | `taskId`, `view?` (board \| plan \| timeline \| diff) | — | `ui.reveal` (mới) | Điều hướng |
 
 Tool chỉ đọc khai báo `readOnlyHint: true` để trợ lý có thể cho chạy không cần hỏi; tool ghi để trợ lý hỏi người dùng theo cơ chế quyền của chính nó. `orchestra_decide` cố ý không có lựa chọn `merge`: gộp code chỉ làm được trong UI riêng, để một trợ lý bị prompt injection cũng không thể tự gộp.
@@ -783,7 +792,7 @@ Cấu hình gộp từ ba lớp theo thứ tự ưu tiên tăng dần: mặc đ�
       "args": ["acp"],
       "roles": ["implementer", "reviewer"],
       "maxConcurrent": 2,
-      "sessionModes": { "read_only": "plan", "ask": "default", "allow_listed": "default" }
+      "sessionModes": { "read_only": "default", "ask": "default", "allow_listed": "default" }
     }
   },
   "roles": {
