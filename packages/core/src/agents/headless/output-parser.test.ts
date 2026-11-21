@@ -71,6 +71,9 @@ describe('json', () => {
     expect(run('json', 'result', ['plain text']).answer).toBeUndefined();
     expect(run('json', 'result', []).answer).toBeUndefined();
   });
+  it('an empty string at answerPath is no answer', () => {
+    expect(run('json', 'result', ['{"result":""}']).answer).toBeUndefined();
+  });
 });
 
 describe('stream-json', () => {
@@ -116,6 +119,10 @@ describe('stream-json', () => {
     const r = run('stream-json', 'result', [fixture('stream-no-answer.jsonl')]);
     expect(r.answer).toBeUndefined();
     expect(r.badLines).toBe(0);
+  });
+  it('an empty string at answerPath does not overwrite an earlier answer', () => {
+    expect(run('stream-json', 'result', ['{"result":"real"}\n{"result":""}\n']).answer).toBe('real');
+    expect(run('stream-json', 'result', ['{"result":""}\n']).answer).toBeUndefined();
   });
   it('supports a nested answerPath', () => {
     expect(run('stream-json', 'm.text', ['{"m":{"text":"hi"}}\n']).answer).toBe('hi');

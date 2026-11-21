@@ -16,7 +16,8 @@ export function valueAt(obj: unknown, dotPath: string): unknown {
 
 function stringAt(obj: unknown, answerPath: string): string | undefined {
   const value = valueAt(obj, answerPath);
-  return typeof value === 'string' ? value : undefined;
+  // An empty string is no answer (like empty stdout in `text` mode), and must not overwrite an earlier one.
+  return typeof value === 'string' && value !== '' ? value : undefined;
 }
 
 function tryParse(text: string): { ok: true; value: unknown } | { ok: false } {
