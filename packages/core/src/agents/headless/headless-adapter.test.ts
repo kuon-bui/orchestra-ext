@@ -8,7 +8,7 @@ import type { TempDir } from '../../../test/helpers/mock-adapter.ts';
 import { isAlive } from '../../util/process-tree.ts';
 import { AgentCrashedError, RunTimeoutError } from '../errors.ts';
 import type { AgentSession, SessionHooks, StartSessionOptions } from '../types.ts';
-import { HeadlessAdapter, buildInvocation } from './headless-adapter.ts';
+import { HeadlessAdapter, HeadlessNoAnswerError, buildInvocation } from './headless-adapter.ts';
 import type { HeadlessAdapterOptions } from './headless-adapter.ts';
 
 const TEST_CLI = fileURLToPath(new URL('./test-cli.mjs', import.meta.url));
@@ -183,8 +183,10 @@ describe('output', () => {
     const session = await start(a);
     const { events, error } = await collect(session.prompt({ text: 'x' }, noAbort()));
     expect(done(events)).toMatchObject({ stopReason: 'error', finalText: '' });
-    expect(error).toBeInstanceOf(AgentCrashedError);
-    expect((error as AgentCrashedError).exitCode).toBe(0);
+    expect(error).toBeInstanceOf(HeadlessNoAnswerError);
+    expect(error).not.toBeInstanceOf(AgentCrashedError);
+    expect((error as Error).message).toBe('headless agent gave no answer (exit code 0, output json)');
+    expect((error as HeadlessNoAnswerError).stderrTail).toEqual([]);
   });
 
   it('stops and fails when stdout exceeds the output limit', async () => {
@@ -269,6 +271,37 @@ describe('timeouts and cancel', () => {
     const { events } = await collect(session.prompt({ text: 'x' }, ac.signal));
     expect(events).toEqual([{ kind: 'done', stopReason: 'cancelled', finalText: '' }]);
     expect(hooks.pids).toEqual([]);
+  });
+
+  it('an abort that arrives while the prompt file is being written spawns nothing', async () => {
+    const hooks = recordingHooks();
+    const session = await start(adapter('echo', { args: ['--prompt-file', '{promptFile}'] }), hooks);
+    const ac = new AbortController();
+    const result = collect(session.prompt({ text: 'x' }, ac.signal));
+    ac.abort();
+    const { events, error } = await result;
+    expect(error).toBeUndefined();
+    expect(events).toEqual([{ kind: 'done', stopReason: 'cancelled', finalText: '' }]);
+    expect(hooks.pids).toEqual([]);
+    await session.close();
+  });
+
+  it('close() during setup waits for the turn and nothing is spawned', async () => {
+    const hooks = recordingHooks();
+    const session = await start(adapter('hang', { args: ['--prompt-file', '{promptFile}'] }), hooks);
+    const result = collect(session.prompt({ text: 'x' }, noAbort()));
+    await session.close();
+    const { events } = await result;
+    expect(events).toEqual([{ kind: 'done', stopReason: 'cancelled', finalText: '' }]);
+    expect(hooks.pids).toEqual([]);
+  });
+
+  it('a spawn failure yields done{error} and then throws', async () => {
+    const session = await start(adapter('echo'), recordingHooks(), sessionOpts({ cwd: path.join(tmp.path, 'missing') }));
+    const { events, error } = await collect(session.prompt({ text: 'x' }, noAbort()));
+    expect(events).toEqual([{ kind: 'done', stopReason: 'error', finalText: '' }]);
+    expect(error).toBeInstanceOf(Error);
+    await session.close();
   });
 
   it('cancel() ends the running prompt; close() is idempotent', async () => {

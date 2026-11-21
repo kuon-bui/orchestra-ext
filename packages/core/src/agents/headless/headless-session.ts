@@ -55,6 +55,18 @@ export function buildInvocation(
   return used ? { args: out } : { args: out, stdin: prompt };
 }
 
+/** The CLI exited 0 but its output holds no answer (`json`/`stream-json`). A run failure with a readable reason. */
+export class HeadlessNoAnswerError extends Error {
+  /** Last stderr lines, oldest first. */
+  readonly stderrTail: string[];
+
+  constructor(output: HeadlessOutput, stderrTail: string[]) {
+    super(`headless agent gave no answer (exit code 0, output ${output})`);
+    this.name = 'HeadlessNoAnswerError';
+    this.stderrTail = stderrTail;
+  }
+}
+
 type Stop =
   | { kind: 'timeout'; timeout: RunTimeoutKind; ms: number }
   | { kind: 'cancelled' }
@@ -83,6 +95,8 @@ export class HeadlessSession implements AgentSession {
   private proc: AgentProcess | undefined;
   private turn: AbortController | undefined;
   private closing: Promise<void> | undefined;
+  /** The turn in progress (setup, process and cleanup), so `close()` can wait for it. */
+  private running: Promise<unknown> | undefined;
   private firstPrompt: string | undefined;
   private lastAnswer: string | undefined;
   private readonly config: HeadlessSessionConfig;
@@ -108,8 +122,15 @@ export class HeadlessSession implements AgentSession {
     else signal.addEventListener('abort', onAbort, { once: true });
     let result: TurnResult;
     try {
-      result = await this.runTurn(text, ctl.signal);
+      const turn = this.runTurn(text, ctl.signal);
+      this.running = turn;
+      result = await turn;
+    } catch (e) {
+      // Spawn or setup failed: end the turn like the other failures, then report why.
+      yield { kind: 'done', stopReason: 'error', finalText: '' };
+      throw e;
     } finally {
+      this.running = undefined;
       signal.removeEventListener('abort', onAbort);
       this.turn = undefined;
     }
@@ -128,10 +149,13 @@ export class HeadlessSession implements AgentSession {
         );
       case 'exit': {
         const { info, answer } = result;
-        const failed = info.exitCode !== 0 || (this.config.output !== 'text' && answer === undefined);
-        if (failed) {
+        if (info.exitCode !== 0) {
           yield { kind: 'done', stopReason: 'error', finalText: answer ?? '' };
           throw new AgentCrashedError(info.exitCode, info.signal, result.stderrTail);
+        }
+        if (this.config.output !== 'text' && answer === undefined) {
+          yield { kind: 'done', stopReason: 'error', finalText: '' };
+          throw new HeadlessNoAnswerError(this.config.output, result.stderrTail);
         }
         if (answer !== undefined) {
           this.lastAnswer = answer;
@@ -150,6 +174,8 @@ export class HeadlessSession implements AgentSession {
   close(): Promise<void> {
     this.closing ??= (async () => {
       this.turn?.abort();
+      // The turn kills its own process (also one that is still being spawned); wait for that.
+      await this.running?.catch(() => {});
       await this.proc?.kill();
     })();
     return this.closing;
@@ -187,6 +213,8 @@ export class HeadlessSession implements AgentSession {
         promptFile = path.join(promptDir, 'prompt.txt');
         await writeFile(promptFile, text, 'utf8');
       }
+      // Cancel, close or abort that arrived during the setup awaits: do not start the CLI at all.
+      if (signal.aborted) return { kind: 'cancelled' };
       const invocation = buildInvocation(config.args, text, promptFile);
       const command = resolveCommand(config.command, invocation.args, { platform: config.platform });
       proc = await AgentProcess.spawn(command, {

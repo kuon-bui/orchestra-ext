@@ -6,10 +6,10 @@ import type { ResolvedCommand } from '../../util/which.ts';
 import { AgentProcess } from '../acp/agent-process.ts';
 import { unavailable } from '../acp/acp-session.ts';
 import type { AgentAdapter, SessionHooks, StartSessionOptions } from '../types.ts';
-import { HeadlessSession, buildInvocation } from './headless-session.ts';
+import { HeadlessNoAnswerError, HeadlessSession, buildInvocation } from './headless-session.ts';
 import type { HeadlessOutput } from './output-parser.ts';
 
-export { buildInvocation };
+export { HeadlessNoAnswerError, buildInvocation };
 
 export type HeadlessAdapterOptions = {
   id: string;

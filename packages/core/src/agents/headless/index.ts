@@ -1,4 +1,4 @@
-export { HeadlessAdapter, buildInvocation } from './headless-adapter.ts';
+export { HeadlessAdapter, HeadlessNoAnswerError, buildInvocation } from './headless-adapter.ts';
 export type { HeadlessAdapterOptions } from './headless-adapter.ts';
 export { HeadlessSession } from './headless-session.ts';
 export { OutputCollector, valueAt } from './output-parser.ts';
