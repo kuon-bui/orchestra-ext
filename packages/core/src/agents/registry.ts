@@ -306,6 +306,14 @@ export class AgentRegistry {
   }
 
   /**
+   * Whether a default `ensureHealth` would have something to probe: some agent it covers has unknown health.
+   * An on-demand agent nothing wants stays unknown on purpose and does not count.
+   */
+  needsProbe(): boolean {
+    return this.defaultProbeIds().some((id) => this.healthState(id) === 'unknown');
+  }
+
+  /**
    * Probes the given agents (default: all but unwanted on-demand ones) that have no current cached health; others
    * are not touched.
    */

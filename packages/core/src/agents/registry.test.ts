@@ -353,6 +353,22 @@ describe('on-demand probes (P4.7)', () => {
     expect(registry.isHealthy('agy')).toBe(true);
   });
 
+  it('needsProbe ignores an unwanted agy but not a wanted one (P5.7)', async () => {
+    const unwanted = setup(() => false);
+    expect(unwanted.registry.needsProbe()).toBe(true); // claude never probed
+    await unwanted.registry.ensureHealth();
+    expect(unwanted.registry.healthState('agy')).toBe('unknown');
+    expect(unwanted.registry.needsProbe()).toBe(false);
+    const noWanted = setup();
+    await noWanted.registry.ensureHealth();
+    expect(noWanted.registry.needsProbe()).toBe(false);
+    const wanted = setup((id) => id === 'agy');
+    await wanted.registry.ensureHealth(['claude']);
+    expect(wanted.registry.needsProbe()).toBe(true);
+    await wanted.registry.ensureHealth();
+    expect(wanted.registry.needsProbe()).toBe(false);
+  });
+
   it('agents.check probes agy anyway', async () => {
     const { registry, probed } = setup(() => false);
     await registry.refreshHealth(['agy'], 'check');
