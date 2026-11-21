@@ -25,13 +25,25 @@ export function healthKindOf(agent: AgentInfo): HealthKind {
 export function selectableAgents(agents: AgentInfo[], role: AgentRole, keep?: string): AgentInfo[] {
   const withRole = agents.filter((a) => a.roles.includes(role));
   const ofKind = (kind: HealthKind) => withRole.filter((a) => healthKindOf(a) === kind);
-  return [...ofKind('healthy'), ...ofKind('unknown'), ...withRole.filter((a) => healthKindOf(a) === 'unhealthy' && a.id === keep)];
+  return [
+    ...ofKind('healthy'),
+    ...ofKind('unknown'),
+    ...withRole.filter((a) => healthKindOf(a) === 'unhealthy' && a.id === keep),
+  ];
 }
 
-/** The value after another agent was chosen: its model starts on the default. An empty id is the default agent. */
-export function pickAgent(value: PickerValue, agentId: string): PickerValue {
+/**
+ * The value after another agent was chosen: its model starts on `model` (the default when empty). An empty id is the
+ * default agent.
+ */
+export function pickAgent(value: PickerValue, agentId: string, model = ''): PickerValue {
   if (agentId === '') return undefined;
-  return value?.agent === agentId ? value : { agent: agentId, model: '' };
+  return value?.agent === agentId ? value : { agent: agentId, model };
+}
+
+/** Whether any agent offers a model to pin (an older core lists none, and then there is nothing to pin). */
+export function hasPinnableModels(agents: AgentInfo[]): boolean {
+  return agents.some((a) => (a.models?.length ?? 0) > 0 && healthKindOf(a) !== 'unhealthy');
 }
 
 /** The value after another model was chosen; an empty id is the agent's default model. */
@@ -62,6 +74,7 @@ export function AgentModelPicker({
   onChange,
   t,
   name = 'picker',
+  requireModel = false,
 }: {
   agents: AgentInfo[];
   role: AgentRole;
@@ -70,8 +83,17 @@ export function AgentModelPicker({
   t: TranslationDict;
   /** Names the two selects in the test ids. */
   name?: string;
+  /**
+   * For a picker whose only output is a model pin: only agents that list models are offered, choosing one picks its
+   * first model, and there is no "default model" option, so an agent alone (which would pin nothing) cannot be chosen.
+   */
+  requireModel?: boolean;
 }): React.ReactElement {
-  const choices = selectableAgents(agents, role, value?.agent);
+  const choices = selectableAgents(agents, role, value?.agent).filter(
+    (a) => !requireModel || (a.models?.length ?? 0) > 0,
+  );
+  const firstModel = (agentId: string) =>
+    requireModel ? choices.find((a) => a.id === agentId)?.models?.[0]?.id : '';
   const models = choices.find((a) => a.id === value?.agent)?.models ?? [];
 
   return (
@@ -79,7 +101,7 @@ export function AgentModelPicker({
       <select
         aria-label={t.pickerAgentLabel}
         value={value?.agent ?? ''}
-        onChange={(e) => onChange(pickAgent(value, e.target.value))}
+        onChange={(e) => onChange(pickAgent(value, e.target.value, firstModel(e.target.value)))}
         data-testid={TESTIDS.agentPicker(name)}
         className={SELECT_CLASS}
       >
@@ -98,7 +120,7 @@ export function AgentModelPicker({
           data-testid={TESTIDS.modelPicker(name)}
           className={SELECT_CLASS}
         >
-          <option value="">{t.pickerDefaultModel}</option>
+          {!requireModel && <option value="">{t.pickerDefaultModel}</option>}
           {models.map((m) => (
             <option key={m.id} value={m.id}>
               {modelLabel(m)}

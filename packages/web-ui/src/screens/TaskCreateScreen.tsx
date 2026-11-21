@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { AgentInfo, ModelPins, TaskMode } from '@orchestra/protocol';
-import { AgentModelPicker, pinOf, selectableAgents } from '../components/AgentModelPicker.tsx';
+import { AgentModelPicker, hasPinnableModels, pinOf, selectableAgents } from '../components/AgentModelPicker.tsx';
 import type { PickerValue } from '../components/AgentModelPicker.tsx';
 import { Button } from '../components/Button.tsx';
 import { TESTIDS } from '../testids.ts';
@@ -193,6 +193,7 @@ export function TaskCreateScreen({
           </div>
         )}
 
+        {hasPinnableModels(agents) && (
         <div className="space-y-2 min-w-0">
           <button
             type="button"
@@ -220,12 +221,14 @@ export function TaskCreateScreen({
                     onChange={(pin) => setAdvanced((prev) => ({ ...prev, [kind]: pin }))}
                     t={t}
                     name={kind}
+                    requireModel
                   />
                 </div>
               ))}
             </div>
           )}
         </div>
+        )}
 
         <div className="flex items-center justify-end gap-3 pt-3 border-t border-neutral-800">
           <Button variant="ghost" onClick={onCancel} disabled={submitting}>

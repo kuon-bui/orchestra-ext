@@ -29,6 +29,7 @@ import {
 import type { ContinueStep } from '../src/components/ContinueDialog.tsx';
 import {
   AgentModelPicker,
+  hasPinnableModels,
   healthKindOf,
   pickAgent,
   pickModel,
@@ -1355,6 +1356,48 @@ describe('Web UI 7 Canonical Screens', () => {
         <TaskCreateScreen onSubmit={() => Promise.resolve()} onCancel={() => {}} agents={agents} t={translations.vi} />,
       );
       expect(vi).toContain(translations.vi.advancedLabel);
+    });
+
+    it('Advanced is hidden when no agent lists models (older core); an agent alone cannot be chosen there', () => {
+      const old = [
+        mkAgent('claude', ['planner', 'implementer', 'reviewer'], { ready: true, authenticated: true }),
+        mkAgent('codex', ['implementer'], { ready: true, authenticated: true }),
+      ];
+      expect(hasPinnableModels(old)).toBe(false);
+      expect(hasPinnableModels(agents)).toBe(true);
+      // An agent that only has models but is unhealthy pins nothing either.
+      expect(hasPinnableModels([agents[2]!])).toBe(false);
+      const html = renderToString(
+        <TaskCreateScreen onSubmit={() => Promise.resolve()} onCancel={() => {}} agents={old} t={t} />,
+      );
+      expect(html).not.toContain(`data-testid="${TESTIDS.createAdvancedToggle}"`);
+      // The planner picker stays: an agent alone is a plannerAgent.
+      expect(html).toContain(`data-testid="${TESTIDS.agentPicker('planner')}"`);
+    });
+
+    it('a picker that requires a model offers only agents with models, picks the first model and has no default model', () => {
+      const html = renderToString(
+        <AgentModelPicker
+          agents={agents}
+          role="implementer"
+          value={{ agent: 'claude', model: 'opus-5' }}
+          onChange={() => {}}
+          t={t}
+          name="implement"
+          requireModel
+        />,
+      );
+      // codex lists no models: not offered; claude and agy are.
+      expect(html).not.toContain('value="codex"');
+      expect(html).toContain('value="claude"');
+      expect(html).toContain('value="agy"');
+      // The agent select keeps its default, the model select has none.
+      const model = /<select [^>]*modelPicker-implement[^>]*>(.*?)<\/select>/.exec(html)?.[1] ?? '';
+      expect(model).not.toContain(t.pickerDefaultModel);
+      expect(model).toContain('opus-5 (quality)');
+      // Choosing an agent takes its first model, so the choice is always a pin.
+      expect(pickAgent(undefined, 'claude', 'opus-5')).toEqual({ agent: 'claude', model: 'opus-5' });
+      expect(pinOf(pickAgent(undefined, 'claude', 'opus-5'))).toEqual({ agent: 'claude', model: 'opus-5' });
     });
 
     it('plan approval shows the forecast', () => {
