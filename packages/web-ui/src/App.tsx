@@ -13,7 +13,7 @@ import { detailTask, TaskDetailScreen } from './screens/TaskDetailScreen.tsx';
 import { PermissionScreen } from './screens/PermissionScreen.tsx';
 import { ResultReviewScreen } from './screens/ResultReviewScreen.tsx';
 import { AgentsScreen } from './screens/AgentsScreen.tsx';
-import { ContinueDialog, needsPlanner, openContinueDialog } from './components/ContinueDialog.tsx';
+import { ContinueDialog, firstContinueStep, openContinueDialog } from './components/ContinueDialog.tsx';
 import type { ContinueStep } from './components/ContinueDialog.tsx';
 import { Modal } from './components/Modal.tsx';
 import { TESTIDS } from './testids.ts';
@@ -121,14 +121,16 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
   const skipSubtask = (id: string, reason?: string) => noticeOnFailure(store, store.getState().skipSubtask(id, reason));
   const reassignSubtask = (id: string, agent: string) =>
     noticeOnFailure(store, store.getState().reassignSubtask(id, agent));
-  // Continue (board card and task screen): a failure before planning asks for the planner first; any other runs at
-  // once and opens the one dialog only when the core needs a decision. A second click while it runs is ignored.
+  // Continue (board card and task screen): a task with model pins asks to keep or unpin them first, then a failure
+  // before planning asks for the planner; any other runs at once and opens the one dialog only when the core needs a
+  // decision. A second click while it runs is ignored.
   const [continueDialog, setContinueDialog] = useState<{ taskId: string; step: ContinueStep } | null>(null);
   const continuing = useRef(new Set<string>());
   const continueTask = (id: string) => {
     if (continuing.current.has(id)) return;
-    if (needsPlanner(store.getState().tasks.find((task) => task.id === id))) {
-      setContinueDialog((cur) => openContinueDialog(cur, { taskId: id, step: { need: 'planner' } }));
+    const first = firstContinueStep(store.getState().tasks.find((task) => task.id === id));
+    if (first) {
+      setContinueDialog((cur) => openContinueDialog(cur, { taskId: id, step: first }));
       return;
     }
     continuing.current.add(id);
