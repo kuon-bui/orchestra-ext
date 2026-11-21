@@ -64,7 +64,7 @@ export function ResultReviewScreen({
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-neutral-800">
         <div className="min-w-0">
           <h2 className="text-lg font-semibold text-neutral-100">{t.resultTitle}</h2>
-          <p className="text-xs text-neutral-400">
+          <p className="text-xs text-neutral-400 [overflow-wrap:anywhere]">
             {task.title} (<span className="font-mono">{task.integrationBranch}</span>)
           </p>
         </div>
@@ -100,14 +100,18 @@ export function ResultReviewScreen({
         {diffs.length === 0 ? (
           <p className="text-xs text-neutral-500 italic">No files changed</p>
         ) : (
-          <div className="border border-neutral-800 rounded-lg overflow-hidden divide-y divide-neutral-800 bg-neutral-900 text-xs">
+          <div className="min-w-0 border border-neutral-800 rounded-lg overflow-hidden divide-y divide-neutral-800 bg-neutral-900 text-xs">
             {diffs.map((d) => (
-              <div key={d.path} className="flex items-center justify-between p-2.5 hover:bg-neutral-800/40">
-                <div className="flex items-center gap-2 font-mono">
+              <div
+                key={d.path}
+                data-testid={TESTIDS.resultFileRow(d.path)}
+                className="flex min-w-0 flex-wrap items-center justify-between gap-2 p-2.5 hover:bg-neutral-800/40"
+              >
+                <div className="flex min-w-0 items-center gap-2 font-mono">
                   <Badge variant={d.status === 'added' ? 'success' : d.status === 'deleted' ? 'error' : 'warning'}>
                     {d.status}
                   </Badge>
-                  <span className="text-neutral-200">{d.path}</span>
+                  <span className="min-w-0 text-neutral-200 [overflow-wrap:anywhere]">{d.path}</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <Button size="sm" variant="ghost" onClick={() => onOpenFile(d.path)}>
@@ -133,26 +137,26 @@ export function ResultReviewScreen({
         <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
           {t.subtasks} &amp; {t.reviews}
         </h3>
-        <div className="grid gap-2">
+        <div className="grid grid-cols-1 gap-2">
           {subtasks.map((s) => {
             const rev = reviews.filter((r) => r.subtaskId === s.id).at(-1);
             return (
               <div
                 key={s.id}
                 data-testid={TESTIDS.subtaskRow(s.key)}
-                className="p-3 bg-neutral-900 border border-neutral-800 rounded-lg space-y-1.5 text-xs"
+                className="min-w-0 p-3 bg-neutral-900 border border-neutral-800 rounded-lg space-y-1.5 text-xs"
               >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <span className="font-mono font-bold text-blue-400">{s.key}</span>
-                    <span className="font-medium text-neutral-200">{s.title}</span>
+                    <span className="min-w-0 font-medium text-neutral-200 [overflow-wrap:anywhere]">{s.title}</span>
                     <span data-testid={TESTIDS.subtaskState(s.key)}>
                       <Badge variant={s.state === 'failed' ? 'error' : s.state === 'merged' ? 'merged' : 'default'}>
                         {s.state}
                       </Badge>
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <SubtaskActions
                       subtask={s}
                       onRetry={onRetrySubtask}
@@ -169,7 +173,7 @@ export function ResultReviewScreen({
                   </div>
                 </div>
                 {rev?.body.summary && (
-                  <p className="text-neutral-400 text-xs pl-2 border-l border-neutral-800">
+                  <p className="min-w-0 text-neutral-400 text-xs pl-2 border-l border-neutral-800 [overflow-wrap:anywhere]">
                     {rev.body.summary}
                   </p>
                 )}
@@ -178,13 +182,14 @@ export function ResultReviewScreen({
                     {rev.body.issues.map((issue, idx) => (
                       <div
                         key={idx}
+                        data-testid={TESTIDS.resultIssue(s.key, idx)}
                         onClick={() => issue.path && onOpenFile(issue.path, issue.line)}
-                        className={`flex items-start justify-between gap-2 p-1.5 rounded bg-neutral-950 border border-neutral-800/80 ${
+                        className={`flex min-w-0 flex-wrap items-start justify-between gap-2 p-1.5 rounded bg-neutral-950 border border-neutral-800/80 ${
                           issue.path ? 'cursor-pointer hover:border-neutral-700' : ''
                         }`}
                       >
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-1.5">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                             <Badge
                               variant={
                                 issue.severity === 'blocker' || issue.severity === 'major'
@@ -194,14 +199,14 @@ export function ResultReviewScreen({
                             >
                               {issue.severity}
                             </Badge>
-                            <span className="text-neutral-300">{issue.message}</span>
+                            <span className="min-w-0 text-neutral-300 [overflow-wrap:anywhere]">{issue.message}</span>
                           </div>
                           {issue.suggestion && (
-                            <p className="text-neutral-400 font-mono text-xs">{issue.suggestion}</p>
+                            <p className="min-w-0 text-neutral-400 font-mono text-xs [overflow-wrap:anywhere]">{issue.suggestion}</p>
                           )}
                         </div>
                         {issue.path && (
-                          <span className="font-mono text-xs text-blue-400 shrink-0">
+                          <span className="min-w-0 font-mono text-xs text-blue-400 [overflow-wrap:anywhere]">
                             {issue.path}
                             {issue.line ? `:${issue.line}` : ''}
                           </span>
@@ -233,7 +238,7 @@ export function ResultReviewScreen({
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-3 pt-2 border-t border-neutral-800/80">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-neutral-800/80">
           <Button
             variant="danger"
             disabled={deciding}
@@ -242,7 +247,7 @@ export function ResultReviewScreen({
             {t.decisionReject}
           </Button>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <Button
               variant="outline"
               disabled={deciding}

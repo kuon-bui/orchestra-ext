@@ -138,7 +138,7 @@ export function TaskControlsView({
       onClick={(e) => e.stopPropagation()}
     >
       {paused && (
-        <span data-testid={TESTIDS.taskPausedReason} className="text-amber-300 break-words">
+        <span data-testid={TESTIDS.taskPausedReason} className="min-w-0 text-amber-300 [overflow-wrap:anywhere]">
           {pausedReasonText(pause, t)}
         </span>
       )}

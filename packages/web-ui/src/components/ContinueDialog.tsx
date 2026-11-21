@@ -126,7 +126,7 @@ export function ContinueDialogView({
     <Modal title={t.continueDialogTitle} isOpen onClose={onClose} maxWidth="max-w-md">
       <div data-testid={TESTIDS.continueDialog} className="min-w-0 space-y-3 text-xs text-neutral-300">
         {reason && step.need !== 'missing_branches' && (
-          <p className="min-w-0 break-words text-amber-300">{reason}</p>
+          <p className="min-w-0 [overflow-wrap:anywhere] text-amber-300">{reason}</p>
         )}
 
         {step.need === 'planner' && (

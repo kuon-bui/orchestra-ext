@@ -1584,4 +1584,122 @@ describe('Web UI 7 Canonical Screens', () => {
       expect(group.split(' ')).toEqual(expect.arrayContaining(['flex-wrap', 'min-w-0']));
     });
   });
+
+  describe('narrow sidebar overflow (renderToString cannot measure layout, so the classes are asserted)', () => {
+    const longBranch = 'orchestra/01M7XVTZWJMZS341ARMC3QB5';
+    const longPath = `packages/${'deeply-nested-directory-name/'.repeat(4)}file-with-a-long-name.ts`;
+    /** Classes of the first element whose opening tag contains `marker` (a testid or a unique attribute text). */
+    const classesOf = (html: string, marker: string): string[] => {
+      const tag = new RegExp(`<[^>]*${marker.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}[^>]*>`).exec(html)?.[0] ?? '';
+      return (/class="([^"]*)"/.exec(tag)?.[1] ?? '').split(' ');
+    };
+    /** Classes of the element whose text is exactly `text`. */
+    const classesOfText = (html: string, text: string): string[] => {
+      const escaped = text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+      const tag = new RegExp(`<[a-z0-9]+[^>]*class="([^"]*)"[^>]*>${escaped}</`).exec(html);
+      return (tag?.[1] ?? '').split(' ');
+    };
+    const shrinks = ['min-w-0', '[overflow-wrap:anywhere]'];
+    const longBranchTask: TaskRecord = { ...sampleTask, integrationBranch: longBranch, title: longPath };
+
+    it('board card: the branch row and the title shrink and break anywhere', () => {
+      const html = renderToString(
+        <TaskBoardScreen tasks={[longBranchTask]} activeTaskId="t-123" onSelectTask={() => {}} onNewTask={() => {}} t={t} />,
+      );
+      expect(classesOf(html, `data-testid="${TESTIDS.taskBranch}"`)).toEqual(expect.arrayContaining(shrinks));
+      expect(classesOfText(html, longPath)).toEqual(expect.arrayContaining(shrinks));
+      expect(html).not.toContain('break-words');
+    });
+
+    it('result review: long paths, titles, issue messages and suggestions break instead of widening the screen', () => {
+      const detail: TaskDetail = {
+        ...sampleDetail,
+        task: { ...longBranchTask, title: 'Search' },
+        reviews: [
+          {
+            id: 'rv-1',
+            subtaskId: 's-1',
+            runId: 'r-1',
+            round: 1,
+            verdict: 'request_changes',
+            body: {
+              verdict: 'request_changes',
+              summary: longPath,
+              issues: [
+                { severity: 'major', path: longPath, line: 3, message: longPath, suggestion: longPath },
+              ],
+              acceptanceCheck: [],
+            },
+          },
+        ],
+      };
+      const html = renderToString(
+        <ResultReviewScreen
+          detail={detail}
+          diffs={[{ path: longPath, status: 'modified', leftRef: 'a', rightRef: 'b' }]}
+          onDecide={() => Promise.resolve()}
+          onOpenDiff={() => {}}
+          onOpenFile={() => {}}
+          t={t}
+        />,
+      );
+      expect(classesOf(html, TESTIDS.resultFileRow(longPath))).toEqual(
+        expect.arrayContaining(['min-w-0', 'flex-wrap']),
+      );
+      expect(classesOfText(html, longPath).filter((c) => shrinks.includes(c))).toEqual(shrinks);
+      expect(classesOf(html, TESTIDS.subtaskRow('S1'))).toContain('min-w-0');
+      expect(classesOf(html, TESTIDS.resultIssue('S1', 0))).toEqual(expect.arrayContaining(['min-w-0', 'flex-wrap']));
+      // Message, suggestion and path inside an issue each break anywhere (the same long text is in all of them).
+      const breaking = [...html.matchAll(new RegExp(`class="([^"]*)"[^>]*>${longPath.replace(/[./]/g, '\\$&')}[^<]*<`, 'g'))];
+      expect(breaking.length).toBeGreaterThanOrEqual(5);
+      for (const m of breaking) expect(m[1]!.split(' ')).toEqual(expect.arrayContaining(shrinks));
+      expect(html).not.toContain('shrink-0');
+    });
+
+    it('plan approval: the subtask table scrolls sideways at its natural width instead of being clipped', () => {
+      const html = renderToString(
+        <PlanApprovalScreen
+          task={sampleTask}
+          plan={sampleDetail.plans[0]!.body}
+          version={1}
+          onApprove={() => Promise.resolve()}
+          onEdit={() => {}}
+          t={t}
+        />,
+      );
+      const wrap = classesOf(html, `data-testid="${TESTIDS.planTable}"`);
+      expect(wrap).toEqual(expect.arrayContaining(['overflow-x-auto', 'rounded-lg', 'border']));
+      expect(wrap).not.toContain('overflow-hidden');
+      const table = /<table class="([^"]*)"/.exec(html)?.[1]?.split(' ') ?? [];
+      expect(table).toEqual(expect.arrayContaining(['w-full', 'min-w-[40rem]']));
+      const ths = [...html.matchAll(/<th class="([^"]*)"/g)].map((m) => m[1]!);
+      expect(ths).toHaveLength(6);
+      for (const th of ths) expect(th.split(' ')).toContain('whitespace-nowrap');
+      // The overlap warning breaks long files too.
+      const overlap = classesOfText(html, 'src/search.ts');
+      expect(overlap).toEqual(expect.arrayContaining(shrinks));
+    });
+
+    it('agents: ids, versions and health details break anywhere', () => {
+      const html = renderToString(
+        <AgentsScreen
+          agents={[
+            {
+              id: longPath,
+              transport: 'acp',
+              roles: ['planner'],
+              version: longPath,
+              health: { ready: false, installed: true, authenticated: false, detail: longPath },
+            },
+          ]}
+          onRefresh={() => Promise.resolve()}
+          t={t}
+        />,
+      );
+      expect(classesOfText(html, longPath)).toEqual(expect.arrayContaining(shrinks));
+      expect(classesOfText(html, `v<!-- -->${longPath}`)).toEqual(expect.arrayContaining(shrinks));
+      expect(html).toContain('grid grid-cols-1');
+      expect(html).not.toContain('break-words');
+    });
+  });
 });

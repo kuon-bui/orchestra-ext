@@ -1156,6 +1156,44 @@ describe('task screen, live progress and continue (P4.9)', () => {
     expect(store.getState().detail?.events.map((e) => e.seq)).toEqual([1, 2]);
   });
 
+  it('a late task.get does not pull the user back to the task screen after they navigated elsewhere', async () => {
+    const gate = new Promise<void>((r) => (release = r));
+    const { store, calls } = setup({
+      'task.get': async () => {
+        await gate;
+        return detail;
+      },
+      'task.events': () => ({ events: [ev(1, 'run.started', {})], nextSeq: null }),
+    });
+    const opened = store.getState().openTask('t-1');
+    await expect.poll(() => calls.some((c) => c.method === 'task.get')).toBe(true);
+    expect(store.getState().currentScreen).toBe('board');
+    store.getState().navigate('agents');
+    release();
+    await opened;
+    expect(store.getState().currentScreen).toBe('agents');
+    expect(store.getState().detail).toBeNull();
+    expect(calls.some((c) => c.method === 'task.events')).toBe(false);
+  });
+
+  it('a late task.get of an older card click does not replace the newer one', async () => {
+    let releaseFirst!: () => void;
+    const first = new Promise<void>((r) => (releaseFirst = r));
+    const { store } = setup({
+      'task.get': async (p) => {
+        if (p['taskId'] === 't-1') await first;
+        return { ...detail, task: { ...detail.task, id: p['taskId'] as string } };
+      },
+      'task.events': () => ({ events: [], nextSeq: null }),
+    });
+    const older = store.getState().openTask('t-1');
+    await store.getState().openTask('t-2');
+    releaseFirst();
+    await older;
+    expect(store.getState().currentScreen).toBe('task');
+    expect(store.getState().detail?.taskId).toBe('t-2');
+  });
+
   it('leaving the task screen drops detail', async () => {
     const { store } = setup({ 'task.events': () => ({ events: [], nextSeq: null }) });
     await store.getState().openTask('t-1');

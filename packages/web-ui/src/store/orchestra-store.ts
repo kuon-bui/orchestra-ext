@@ -184,6 +184,8 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
   const forcedLive = new Set<number>();
   /** Counts openTask calls, so the pages of an older call never land in the detail of a newer one. */
   let openCount = 0;
+  /** Counts the user's navigations, so a late task.get never pulls them back to the task screen from where they went. */
+  let navCount = 0;
   /** State each paused task was paused from: the step a task shows when it fails or is cancelled while paused. */
   const pausedFromOf = new Map<string, TaskState>();
 
@@ -278,7 +280,10 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     },
     setLanguage: (lang) => set({ language: lang }),
     setTheme: (theme) => set({ theme }),
-    navigate: (screen) => set({ currentScreen: screen, taskPrefill: null }),
+    navigate: (screen) => {
+      navCount++;
+      set({ currentScreen: screen, taskPrefill: null });
+    },
     prefillTask: (description) =>
       set({ currentScreen: 'create', taskPrefill: { description, key: ++prefillSeq } }),
     dismissNotice: (seq) => set((s) => ({ notices: s.notices.filter((n) => n.seq !== seq) })),
@@ -320,10 +325,16 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
 
     openTask: async (taskId: string) => {
       const mine = ++openCount;
+      const navAtClick = navCount;
       const current = () => openCount === mine && get().detail?.taskId === taskId;
       set({ detail: { taskId, events: [], loading: true, legacy: false } });
       await get().selectTask(taskId);
       if (!current()) return;
+      if (navCount !== navAtClick) {
+        // The user went elsewhere while task.get was under way: stay there and drop what this call began.
+        set({ detail: null });
+        return;
+      }
       set({ currentScreen: 'task', taskPrefill: null });
       const update = (patch: Partial<TaskDetailView>) =>
         set((s) => (s.detail && current() ? { detail: { ...s.detail, ...patch } } : {}));

@@ -149,14 +149,14 @@ export function TaskBoardScreen({
                       </span>
                       <Badge variant="default">{task.mode}</Badge>
                     </div>
-                    <h3 className="text-sm font-medium text-neutral-100 break-words">{task.title}</h3>
+                    <h3 className="min-w-0 text-sm font-medium text-neutral-100 [overflow-wrap:anywhere]">{task.title}</h3>
                   </div>
                   <div className="text-right text-xs text-neutral-400 shrink-0">
                     {new Date(task.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                   </div>
                 </div>
                 {task.description && (
-                  <p className="mt-2 text-xs text-neutral-400 line-clamp-2">{task.description}</p>
+                  <p className="mt-2 min-w-0 text-xs text-neutral-400 line-clamp-2 [overflow-wrap:anywhere]">{task.description}</p>
                 )}
                 {task.progress && (
                   <div className="mt-3">
@@ -203,8 +203,9 @@ export function TaskBoardScreen({
                     />
                   </div>
                 )}
-                <div className="mt-3 flex items-center gap-4 text-xs text-neutral-400 pt-2 border-t border-neutral-800/60">
-                  <span>{t.branch}: <span className="font-mono text-neutral-300">{task.integrationBranch ?? 'none'}</span></span>
+                <div className="mt-3 flex min-w-0 items-center gap-4 text-xs text-neutral-400 pt-2 border-t border-neutral-800/60">
+                  {/* A branch is one unbroken token: it breaks anywhere instead of widening the card. */}
+                  <span data-testid={TESTIDS.taskBranch} className="min-w-0 [overflow-wrap:anywhere]">{t.branch}: <span className="font-mono text-neutral-300">{task.integrationBranch ?? 'none'}</span></span>
                 </div>
 
                 {lines.length > 0 && (

@@ -133,13 +133,13 @@ export function PlanApprovalScreen({
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between pb-3 border-b border-neutral-800">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-neutral-800">
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h2 className="text-lg font-semibold text-neutral-100">{t.plan}</h2>
             <Badge variant="info">v{version}</Badge>
           </div>
-          <p className="text-xs text-neutral-400 mt-0.5">Task: {task.title}</p>
+          <p className="text-xs text-neutral-400 mt-0.5 [overflow-wrap:anywhere]">Task: {task.title}</p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" onClick={onEdit} disabled={approving}>
@@ -171,9 +171,9 @@ export function PlanApprovalScreen({
           <p className="text-xs text-amber-200/80">{t.overlapDesc}</p>
           <div className="space-y-1">
             {overlaps.map((o) => (
-              <div key={o.file} className="text-xs text-amber-300 font-mono flex items-center gap-2">
+              <div key={o.file} className="min-w-0 text-xs text-amber-300 font-mono flex flex-wrap items-baseline gap-x-2">
                 <span className="font-bold">[{o.subtasks.join(', ')}]</span>
-                <span>{o.file}</span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">{o.file}</span>
               </div>
             ))}
           </div>
@@ -183,22 +183,26 @@ export function PlanApprovalScreen({
       {plan.summary && (
         <div className="p-3 bg-neutral-900 border border-neutral-800 rounded-md">
           <h4 className="text-xs font-semibold text-neutral-300 mb-1">{t.planGoal}</h4>
-          <p className="text-xs text-neutral-200">{plan.summary}</p>
+          <p className="text-xs text-neutral-200 [overflow-wrap:anywhere]">{plan.summary}</p>
         </div>
       )}
 
       {forecast.length > 0 && <ForecastList rows={forecast} t={t} />}
 
-      <div className="border border-neutral-800 rounded-lg overflow-hidden bg-neutral-900">
-        <table className="w-full text-left text-xs border-collapse">
+      {/* A wide table scrolls sideways inside its rounded border; the columns keep a readable width. */}
+      <div
+        data-testid={TESTIDS.planTable}
+        className="min-w-0 max-w-full border border-neutral-800 rounded-lg overflow-x-auto bg-neutral-900"
+      >
+        <table className="w-full min-w-[40rem] text-left text-xs border-collapse">
           <thead>
             <tr className="bg-neutral-800/60 border-b border-neutral-800 text-neutral-300">
-              <th className="p-3 font-medium w-16">{t.subtaskKey}</th>
-              <th className="p-3 font-medium">{t.subtaskTitle}</th>
-              <th className="p-3 font-medium">{t.subtaskPaths}</th>
-              <th className="p-3 font-medium w-28">{t.subtaskDeps}</th>
-              <th className="p-3 font-medium w-32">{t.subtaskAgent}</th>
-              <th className="p-3 font-medium">{t.subtaskCriteria}</th>
+              <th className="p-3 font-medium w-16 whitespace-nowrap">{t.subtaskKey}</th>
+              <th className="p-3 font-medium whitespace-nowrap">{t.subtaskTitle}</th>
+              <th className="p-3 font-medium whitespace-nowrap">{t.subtaskPaths}</th>
+              <th className="p-3 font-medium w-28 whitespace-nowrap">{t.subtaskDeps}</th>
+              <th className="p-3 font-medium w-32 whitespace-nowrap">{t.subtaskAgent}</th>
+              <th className="p-3 font-medium whitespace-nowrap">{t.subtaskCriteria}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-neutral-800 text-neutral-200">

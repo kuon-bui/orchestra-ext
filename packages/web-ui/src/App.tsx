@@ -65,7 +65,7 @@ export function ConnectionBanner({
         <span
           className={`w-2 h-2 shrink-0 rounded-full ${crashed ? 'bg-rose-400' : 'bg-amber-400 animate-ping'}`}
         />
-        <span className="min-w-0 break-words">
+        <span className="min-w-0 [overflow-wrap:anywhere]">
           {crashed ? t.coreCrashing : t.coreConnecting}
           {crashed && coreCrash.error ? <span className="block opacity-80">{coreCrash.error}</span> : null}
         </span>
@@ -217,7 +217,7 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
                   : 'bg-amber-950/80 border-amber-800 text-amber-200'
               }`}
             >
-              <span className="min-w-0 break-words">
+              <span className="min-w-0 [overflow-wrap:anywhere]">
                 {noticeText(n, t)}
               </span>
               <button

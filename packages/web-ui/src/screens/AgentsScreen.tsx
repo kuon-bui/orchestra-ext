@@ -71,20 +71,20 @@ export function AgentsScreen({
         </div>
       </div>
 
-      <div className="grid gap-3">
+      <div className="grid grid-cols-1 gap-3">
         {agents.map((agent) => {
           const h = agent.health;
           return (
             <div
               key={agent.id}
-              className="p-4 bg-neutral-900 border border-neutral-800 rounded-lg space-y-3"
+              className="min-w-0 p-4 bg-neutral-900 border border-neutral-800 rounded-lg space-y-3"
             >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-neutral-100">{agent.id}</span>
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="min-w-0 text-sm font-semibold text-neutral-100 [overflow-wrap:anywhere]">{agent.id}</span>
                   <Badge variant="default">{agent.transport}</Badge>
                   {agent.version && (
-                    <span className="font-mono text-neutral-400">v{agent.version}</span>
+                    <span className="min-w-0 font-mono text-neutral-400 [overflow-wrap:anywhere]">v{agent.version}</span>
                   )}
                 </div>
                 <Badge variant={h.ready ? 'success' : 'error'}>
@@ -92,7 +92,7 @@ export function AgentsScreen({
                 </Badge>
               </div>
 
-              <div className="flex items-center gap-4 text-neutral-300">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-neutral-300">
                 <span>
                   {t.roles}:{' '}
                   <span className="font-medium text-neutral-100">{agent.roles.join(', ')}</span>
@@ -142,7 +142,7 @@ export function AgentsScreen({
               )}
 
               {h.detail && (
-                <div className="p-2.5 bg-neutral-950 border border-neutral-800 rounded text-neutral-400 font-mono text-xs">
+                <div className="min-w-0 p-2.5 bg-neutral-950 border border-neutral-800 rounded text-neutral-400 font-mono text-xs [overflow-wrap:anywhere]">
                   {h.detail}
                 </div>
               )}
