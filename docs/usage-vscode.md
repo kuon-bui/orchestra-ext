@@ -186,7 +186,8 @@ CLI không có ACP thêm được bằng cấu hình, không sửa code (FR-13, 
     "idleTimeoutSec": 120,
     "hardTimeoutSec": 900
   }
-}
+},
+"roles": { "reviewers": ["claude", "codex", "gem"] }
 ```
 
 Đối số trên chỉ để minh hoạ; xem `--help` của CLI bạn dùng. Chưa có lần chạy nào với CLI thật.
@@ -197,10 +198,10 @@ CLI không có ACP thêm được bằng cấu hình, không sửa code (FR-13, 
 | `output` | `stream-json` | `text` (cả stdout là câu trả lời), `json` (một JSON), `stream-json` (mỗi dòng một JSON) |
 | `answerPath` | `result` | Đường dẫn chấm (`a.b.c`) tới câu trả lời cuối trong JSON; bỏ qua với `text` |
 | `healthArgs` | không có | Đối số khi bấm Check Health, **thay** `args` (ví dụ `["--version"]`). Không có thì chỉ kiểm lệnh có tồn tại. Kiểm tra không bao giờ gửi prompt |
-| `roles` | `["reviewer"]` | Chỉ `reviewer` được nhận; `planner`/`implementer` bị bỏ, màn Agent ghi chú "headless agents only review; ignored roles: …" |
+| `roles` | `["reviewer"]` (chỉ khi bỏ trống) | Chỉ `reviewer` được nhận; `planner`/`implementer` bị bỏ, màn Agent ghi chú "headless agents only review; ignored roles: …". Chỉ liệt kê `planner`/`implementer` thì agent không còn vai trò nào, không dùng được (ghi chú đó nói lý do) |
 | `idleTimeoutSec`, `hardTimeoutSec` | `limits.runIdleTimeoutSec` (300), `limits.runHardTimeoutSec` (1800) | Không có output quá `idleTimeoutSec` giây, hoặc tổng quá `hardTimeoutSec` giây thì core giết cả cây tiến trình và run lỗi |
 
-Để agent làm reviewer, thêm nó vào `roles.reviewers` hoặc để mặc định (mọi agent có vai trò reviewer). Reviewer vẫn phải khác agent đã implement subtask khi `orchestration.requireDifferentReviewer` bật (mặc định). Các điều cần biết:
+Để agent được chọn làm reviewer, **phải** liệt kê nó trong `roles.reviewers` (ví dụ trên): mặc định là `["claude", "codex"]` và danh sách bạn khai thay hẳn mặc định, nên giữ `claude`/`codex` nếu vẫn muốn dùng chúng. Reviewer vẫn phải khác agent đã implement subtask khi `orchestration.requireDifferentReviewer` bật (mặc định). Các điều cần biết:
 
 - **Rủi ro chỉ đọc.** CLI headless không hỏi quyền, nên core không chặn được giữa chừng. Sau mỗi run review core hoàn tác mọi file CLI sửa hay commit trong worktree (không hoàn tác được thì run `failed`), nên thay đổi đó không bao giờ vào nhánh. Nhưng lệnh mà CLI tự chạy **ngoài worktree** (ghi file ở nơi khác, gọi mạng) thì core không thấy. Hãy bật chế độ chỉ đọc hoặc sandbox của chính CLI trong `args` nếu nó có.
 - **Windows:** prompt review nhiều dòng qua `{prompt}` dễ hỏng khi lệnh là shim `.cmd`. Ưu tiên stdin (bỏ `{prompt}`) hoặc `{promptFile}`.

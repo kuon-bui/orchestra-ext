@@ -62,7 +62,7 @@ pnpm run build:web && pnpm run build:sea && pnpm run build:vscode
 node scripts/g4/run-g4.mjs --mock                       # G4 mock PASS 7/7
 ```
 
-- `pnpm run typecheck && pnpm run lint && pnpm test` sau P5.10 (báo cáo của task): thoát 0, **127 file test, 2107 pass, 3 skip**. Trên Windows nó chạy khoảng 6 phút, nên chạy ở chế độ nền. P5.11 chỉ đổi tài liệu (chạy lại `typecheck` và `lint`). Gradle và driver mock G4 chưa chạy lại sau P5 (việc của P5.12).
+- `pnpm run typecheck && pnpm run lint && pnpm test` sau P5.10 (báo cáo của task): thoát 0, **127 file test, 2107 pass, 3 skip** (con số này có trước commit tài liệu P5.11, không tính lại). Trên Windows nó chạy khoảng 6 phút, nên chạy ở chế độ nền. P5.11 chỉ đổi tài liệu (chạy lại `typecheck` và `lint`). Gradle và driver mock G4 chưa chạy lại sau P5 (việc của P5.12).
 - Chạy test tập trung: vào thư mục package rồi `pnpm vitest run <file>` (ví dụ `cd packages/core && pnpm vitest run src/agents/headless/`); dạng `pnpm vitest run packages/...` ở gốc không tìm thấy test. e2e: `cd e2e && pnpm vitest run core/headless-reviewer.test.ts`.
 - **Đếm file hội thoại của agy** trong `~/.gemini/antigravity-cli/conversations` trước và sau `pnpm test`: **phải giữ 28** (các báo cáo task đều thấy 28). Đổi tức là có test đã chạm agy thật; dừng lại và tìm nguyên nhân. Không test nào được chạy CLI thật, agy thật hay dùng mạng.
 - Test hay hỏng ngẫu nhiên trên Windows (EPERM khi dọn thư mục tạm, test nhạy với tải): xem `docs/handover-p4.md` §5. Trong P5 đã thấy `e2e/core` "4 pinned model unavailable" (EPERM) và "core restart mid-task" hỏng một lần; chạy riêng thì xanh.

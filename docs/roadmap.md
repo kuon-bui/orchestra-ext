@@ -174,7 +174,7 @@ Bản 1.0 dành cho chính người dùng, không nhắm phát hành rộng (ng�
 - **Sửa agy:** thông báo dịch vụ (ví dụ tài khoản bị khoá) coi như agent không dùng được; run chỉ đọc dùng mode `default` thay cho `plan`; health của agy chỉ thăm dò khi agy được cần.
 - **Vận hành:** task kẹt `running` được `recover()` chạy tiếp khi core mở repo (có e2e), `purgeOldTasks` theo `retentionDays`, log JSON xoay vòng (`util/log.ts`) đều đã có sẵn, P4 chỉ kiểm lại (xem `docs/decisions.md`, P4.15).
 
-**Để sau 1.0** (người dùng đồng ý 2026-11-20; `HeadlessAdapter` và FR-13 cho reviewer chỉ đọc đã làm ở P5): `HeadlessAdapter` (`agy -p`) và FR-13; FR-14; bảng thống kê theo agent; xuất báo cáo Markdown (FR-12 phần xuất); kết nối trợ lý chat ở phạm vi người dùng và tự phát hiện trợ lý đã cài; lệnh "Xuất gói chẩn đoán"; kiểm tay trên DataGrip 2026.2; probe agy chỉ `initialize` (cần agy thật để kiểm).
+**Để sau 1.0** (người dùng đồng ý 2026-11-20; `HeadlessAdapter` và FR-13 cho reviewer chỉ đọc đã làm ở P5, còn lại để sau: agent headless làm planner hoặc implementer, `node-pty`): FR-14; bảng thống kê theo agent; xuất báo cáo Markdown (FR-12 phần xuất); kết nối trợ lý chat ở phạm vi người dùng và tự phát hiện trợ lý đã cài; lệnh "Xuất gói chẩn đoán"; kiểm tay trên DataGrip 2026.2; probe agy chỉ `initialize` (cần agy thật để kiểm).
 
 **Bỏ hẳn** (chỉ có ích khi phát hành cho người khác): JetBrains Marketplace và ký plugin (plugin vẫn cài từ zip trên GitHub Release); ký số và notarize macOS; kiểm tra khói hằng đêm với agent thật; rà soát điều khoản sử dụng của từng CLI.
 

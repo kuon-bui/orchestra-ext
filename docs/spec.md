@@ -221,7 +221,7 @@ Dành cho CLI chưa có ACP: khai `transport: "headless"` trong `agents.<id>` l�
 - **Hai mốc thời gian:** không có byte stdout/stderr nào quá `idleTimeoutSec`, hoặc tổng quá `hardTimeoutSec` (mặc định `limits.runIdleTimeoutSec` và `limits.runHardTimeoutSec`) thì giết cả cây tiến trình và run lỗi `RunTimeoutError`. Hủy hoặc đóng session cũng giết cả cây. Phương án dự phòng nếu một CLI thật treo khi không có terminal là chạy nó trong pseudo-terminal (`node-pty`), để sau.
 - **Lượt hỏi lại** (khi review thiếu `review.v1`): CLI headless không nhớ hội thoại, nên tiến trình mới nhận prompt đầu, câu trả lời trước của agent và prompt hỏi lại, phân cách rõ.
 - **Chi phí:** agent headless không báo token hay tiền, ngân sách task không tính phần của nó (như agy).
-- **Vai trò:** `roles` mặc định là `["reviewer"]` và vai trò duy nhất được nhận là `reviewer`. `planner`/`implementer` trong cấu hình bị bỏ, kèm ghi chú trong `hint` của health ("headless agents only review; ignored roles: …"); không báo lỗi cấu hình, để một dòng sai không làm hỏng cả workspace. `subtask.retry {agentId}` và `subtask.reassign` từ chối (`InvalidParams`) agent không có vai trò `implementer`.
+- **Vai trò:** `roles` mặc định là `["reviewer"]` và vai trò duy nhất được nhận là `reviewer`. `planner`/`implementer` trong cấu hình bị bỏ, kèm ghi chú trong `hint` của health ("headless agents only review; ignored roles: …"); không báo lỗi cấu hình, để một dòng sai không làm hỏng cả workspace. Nếu `roles` chỉ liệt kê `planner`/`implementer` thì agent không còn vai trò nào (không dùng được, `hint` của health nói lý do); `["reviewer"]` là mặc định chỉ khi bỏ trống `roles`. Agent cũng phải có trong `roles.reviewers` thì scheduler mới chọn nó làm reviewer (xem ví dụ dưới). `subtask.retry {agentId}` và `subtask.reassign` từ chối (`InvalidParams`) agent không có vai trò `implementer`.
 - **Health:** lệnh không tìm thấy (`PATH`, hoặc đường dẫn tuyệt đối không có) là `unhealthy` kèm hướng dẫn cài CLI hoặc sửa `command`. Có `healthArgs` thì chạy lệnh với **chính các đối số đó** (chúng thay `args`, không nối thêm) trong giới hạn của health check: mã thoát 0 là `healthy` (dòng stdout đầu là `version`), khác 0 hoặc quá hạn là `unhealthy` kèm dòng stderr cuối. Không có `healthArgs` thì tìm thấy lệnh là `healthy`. `authenticated` luôn `unknown`. Health **không bao giờ** gửi prompt, vì kiểm health không được tốn hạn mức hay tạo hội thoại (bài học agy, P4.7).
 - **Chỉ đọc:** run review dùng mode `read_only`, nhưng CLI headless không hỏi quyền nên core không chặn được giữa chừng. Lớp chặn là `keepReadOnly` sau run (áp cho mọi reviewer): mọi file reviewer sửa hay commit trong worktree bị hoàn tác, không hoàn tác được thì run `failed`, nên thay đổi đó không bao giờ tới bước sửa hay merge. Lệnh mà CLI tự chạy **ngoài worktree** thì core không thấy; hãy bật chế độ chỉ đọc hoặc sandbox của chính CLI trong `args`.
 - **Tin cậy:** `command`/`args`/`env` của agent headless khai ở lớp repo đi qua cùng cơ chế duyệt tin cậy với agent ACP (mục 13).
@@ -240,6 +240,12 @@ Ví dụ minh hoạ (đối số của từng CLI khác nhau; `{prompt}` có th�
   "idleTimeoutSec": 120,
   "hardTimeoutSec": 900
 }
+```
+
+Scheduler chỉ chọn reviewer trong `roles.reviewers`, mà mặc định là `["claude", "codex"]` (`DEFAULT_CONFIG`) và danh sách khai trong cấu hình **thay** hẳn danh sách mặc định. Muốn agent headless được dùng, liệt kê nó cùng các agent muốn giữ:
+
+```json
+"roles": { "reviewers": ["claude", "codex", "gem"] }
 ```
 
 Chưa có lần chạy với CLI thật nào (tốn hạn mức, phải chọn CLI cùng người dùng); các test dùng một CLI giả (`packages/core/src/agents/headless/test-cli.mjs`, `e2e/fixtures/headless-reviewer.mjs`).
@@ -863,11 +869,11 @@ Cấu hình gộp từ ba lớp theo thứ tự ưu tiên tăng dần: mặc đ�
 | `agents.<id>.answerPath` | `result` | Agent headless: đường dẫn chấm (`a.b.c`) tới câu trả lời cuối trong JSON (`json`, `stream-json`); bỏ qua với `text` |
 | `agents.<id>.healthArgs` | không có | Agent headless: đối số chạy khi kiểm health, thay hẳn `args` (ví dụ `["--version"]`). Không có thì health chỉ kiểm lệnh có tồn tại. Health không bao giờ gửi prompt |
 | `agents.<id>.idleTimeoutSec`, `hardTimeoutSec` | `limits.runIdleTimeoutSec`, `limits.runHardTimeoutSec` | Agent headless: không có output quá `idleTimeoutSec` giây, hoặc tổng quá `hardTimeoutSec` giây thì giết tiến trình và run lỗi |
-| `agents.<id>.roles` | `implementer` (headless: `reviewer`) | Vai trò agent được nhận. Agent headless chỉ nhận `reviewer`; vai trò khác bị bỏ kèm ghi chú trong `hint` của health, không phải lỗi cấu hình |
+| `agents.<id>.roles` | `implementer` (headless: `reviewer`, chỉ khi bỏ trống `roles`) | Vai trò agent được nhận. Agent headless chỉ nhận `reviewer`; vai trò khác bị bỏ kèm ghi chú trong `hint` của health, không phải lỗi cấu hình; chỉ liệt kê vai trò bị bỏ thì agent không còn vai trò nào |
 | `agents.<id>.maxConcurrent` | 1 | Số run đồng thời tối đa của agent này |
 | `agents.<id>.model` | theo agent | Mô hình muốn dùng, nếu agent cho chọn |
 | `roles.planner` | `claude` | Agent lập kế hoạch |
-| `roles.implementers`, `roles.reviewers` | mọi agent có vai trò đó | Danh sách theo thứ tự ưu tiên |
+| `roles.implementers`, `roles.reviewers` | `["codex", "claude"]`, `["claude", "codex"]` | Danh sách theo thứ tự ưu tiên; scheduler chỉ chọn agent có trong danh sách và có vai trò đó. Danh sách khai trong cấu hình thay hẳn mặc định (mảng không gộp), nên agent mới như `agy` hay agent headless phải được liệt kê ở đây (hoặc subtask chọn `preferredAgent` với implementer) |
 | `orchestration.mode` | `step` | `step`: dừng chờ duyệt kế hoạch; `auto`: tự duyệt kế hoạch hợp lệ |
 | `orchestration.maxParallelRuns` | 3 | Tổng số run đồng thời của một task |
 | `orchestration.maxReviewRounds` | 2 | Số vòng sửa tối đa mỗi subtask |
