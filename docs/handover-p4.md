@@ -21,7 +21,7 @@ Tài liệu này nối tiếp `docs/handover-p3.md`. Nó ghi trạng thái sau k
 
 | Task | Commit | Nội dung |
 |---|---|---|
-| Tài liệu | `5af3d7e`, `1f7bfcc`, `c3bc110` | Thiết kế, kế hoạch, bàn giao thực thi |
+| Tài liệu | `5af3d7e`, `1f7bfcc`, `c3bc110`, `cb95a97` | Thiết kế, kế hoạch, hai bàn giao thực thi |
 | P4.1 | `406ca2b` | Giao thức: `TaskProgress`, `failedFrom`/`failedReason`, `task.events`, `task.continue` |
 | P4.2 | `846a7f0` | `tasks.failed_from` (migration 010), `TaskService.continueTask` |
 | P4.3 | `920ce43` | Danh sách file đổi khi `main_repo_modified` |
@@ -37,9 +37,10 @@ Tài liệu này nối tiếp `docs/handover-p3.md`. Nó ghi trạng thái sau k
 | P4.13 | `87297d0`, `d8156bb` | Bộ chọn agent và model (tạo task, Advanced, forecast, màn Agent) |
 | P4.14 | `34c0490` | Checklist G4, `scripts/g4/evidence.mjs`, driver `scripts/g4/run-g4.mjs --mock` |
 | Sửa UI | `10a85a7` | Thanh bên hẹp (~340 px) không tràn; race bấm thẻ |
-| P4.15 | `a3a5f2e`, `docs(P4.15)` | Sửa test `k1`; tài liệu và file này |
+| P4.15 | `a3a5f2e`, `4fc32c9`, `4d0705f` | Sửa test `k1`; tài liệu và file này |
+| Sửa sau review toàn nhánh | `5d471ac`, `1f59282`, `docs(P4.15)` cuối | `task.events` dùng chỉ mục theo task, `progress` bỏ qua payload hỏng, MCP nói bước tiếp theo, test engine cho từng dòng bảng sửa; hộp thoại Chạy tiếp (tên task, kết quả muộn, "Giữ model hiện tại"), mọi lần chuyển màn đi qua bộ đếm điều hướng; tài liệu |
 
-Có thể thêm commit `fix(P4.15): …` của đợt review toàn nhánh. Dùng `git log main..HEAD` làm nguồn đúng.
+Dùng `git log origin/main..HEAD` làm nguồn đúng (`main` ở máy này đã cũ, xem §4).
 
 ---
 
@@ -57,7 +58,7 @@ Có thể thêm commit `fix(P4.15): …` của đợt review toàn nhánh. Dùng
 - **Chọn agent và model.** Ô chọn planner và phần Advanced (gập sẵn, ghim model theo loại run) khi tạo task; `plan.forecast` ở bước duyệt kế hoạch; model, tier và cooldown ở màn Agent; `run.model_changed` trong log.
 - **Sửa agy.** Thông báo dịch vụ thành lỗi `unavailable` (agy bị đánh dấu không sẵn sàng, subtask chuyển sang agent khác); run chỉ đọc dùng mode `default`; health của agy chỉ tự động kiểm khi agy được cần, ngoài ra là `unknown`.
 - **Vận hành (chỉ kiểm, không đổi code):** `recover()` chạy tiếp task kẹt `running` khi repo mở; `purgeOldTasks` theo `retentionDays`; log xoay vòng đã có. Chi tiết ở decisions P4.15.
-- **Tương thích:** thay đổi giao thức đều là bổ sung, `PROTOCOL_VERSION` vẫn là 1. Web-ui mới gặp core cũ: không có nút Chạy tiếp (không có `failedFrom`), board hiện thẻ theo trạng thái, màn chi tiết dùng `task.get` (mỗi run chỉ có câu trả lời cuối). Core cũ trả `null` (không phải lỗi `-32601`) cho method nó không có handler; mã client coi cả hai là "core cũ".
+- **Tương thích:** thay đổi giao thức đều là bổ sung, `PROTOCOL_VERSION` vẫn là 1. Web-ui mới gặp core cũ: không có nút Chạy tiếp (không có `failedFrom`), board hiện thẻ theo trạng thái, màn chi tiết dùng `task.get` (mỗi run chỉ có câu trả lời cuối). Core cũ trả lỗi `-32601` cho method không có trong `RPC_METHODS` của nó, và trả `null` cho method nó liệt kê mà chưa có handler; web-ui coi cả hai là "core cũ".
 - **Tài liệu:** `docs/roadmap.md` (P4), `docs/spec.md` (FR-10, mục 7, 9, 10, 11, agy, ví dụ cấu hình), `docs/usage-vscode.md` §2.5–2.7, `docs/usage-intellij.md`, `docs/usage-mcp.md`, `docs/decisions.md`.
 
 ---
@@ -74,7 +75,7 @@ node scripts/g2/run-g2.mjs --ide vscode --mock --dev    # G2 PASS 8/8
 node scripts/g3/run-g3.mjs --mock                       # G3 PASS 8/8
 ```
 
-- `pnpm run typecheck && pnpm run lint && pnpm test` ngày 2026-11-21 (sau P4.15): thoát 0, 124 file test, **1988 pass, 3 skip**, khoảng 364 s. Trên Windows nó chạy vài phút, nên chạy ở chế độ nền. Gradle và các driver mock chạy lại sau đợt review toàn nhánh (controller).
+- `pnpm run typecheck && pnpm run lint && pnpm test` ngày 2026-11-21 (sau đợt sửa review toàn nhánh): thoát 0, 124 file test, **1998 pass, 3 skip**, khoảng 372 s. Trên Windows nó chạy vài phút, nên chạy ở chế độ nền. Gradle và các driver mock chạy lại sau đợt review toàn nhánh (controller).
 - **Đếm file hội thoại của agy** trong `~/.gemini/antigravity-cli/conversations` trước và sau `pnpm test` và sau các driver mock: **phải giữ 28**. Đổi tức là có test đã chạm agy thật; dừng lại và tìm nguyên nhân. Core thật trong test phải trỏ `agents.agy.command` vào đường dẫn không tồn tại; mock home của G2/G3/G4 khai agy là chưa cài.
 - Không test nào trong `pnpm test` hay `./gradlew test` được gọi agent thật, mở IDE thật hay dùng mạng. Các driver mock mở VS Code thật (G4, G2) và IntelliJ sandbox thật (G3), và người dùng nhìn màn hình, nên báo trước khi chạy. Chúng không tốn hạn mức agent.
 - Driver G4 mock (`scripts/g4/run-g4.mjs`): mở VS Code trên repo mẫu mới, tạo task hai subtask (kịch bản `e2e/fixtures/scenarios/g4`, sinh từ `e2e/fixtures/write-scenarios.mjs`; đừng sửa JSON bằng tay), sửa README.md ở repo chính để task hỏng `main_repo_modified`, hoàn tác, bấm Chạy tiếp và xác nhận, `keep_branch`, tải lại cửa sổ rồi kiểm board và màn chi tiết. Kết quả ở `dist/g4-results/mock-<ts>/` (`run.json`, ảnh, `evidence.json`, `evidence.txt`). Chỉ `--mock` là tự động.
@@ -88,7 +89,7 @@ node scripts/g3/run-g3.mjs --mock                       # G3 PASS 8/8
 1. **Hỏi người dùng trước khi chạy G4 thật** (Claude + 9router, không Codex, `~/.orchestra` thật, khoảng 15–20 phút, tốn hạn mức). Không có driver tự động cho chế độ thật; làm tay theo checklist ở `docs/roadmap.md` (G4) và spec §5.7, trên bản sao repo mẫu `e2e/fixtures/sample-repo` (như G1–G3, hàm `prepareSampleRepo` trong `scripts/g1/task.mjs`). Cấu hình repo mẫu để review của S1 chạy trong lúc S2 còn implement (`maxParallelRuns: 3`, xem `ORCHESTRATION` trong `scripts/g4/run-g4.mjs`). Dùng một repo mẫu riêng; đừng chạm các repo thử nghiệm đang có sẵn trong `~/.orchestra/repos/`.
 2. Trong lúc chạy: tạo task hai subtask; theo dõi thanh bước và dòng việc cuối trên board; mở màn chi tiết; trong lúc implement sửa một file tracked ở repo chính để task hỏng `main_repo_modified`; hoàn tác thay đổi; bấm Chạy tiếp và xác nhận; chờ `awaiting_user_review`, verify xanh, `keep_branch`; đóng và mở lại VS Code, kiểm board và màn chi tiết. Chụp ảnh từng bước.
 3. Chấm bằng `scripts/g4/evidence.mjs`, lưu kết quả và ảnh dưới `dist/g4-results/real-<ts>/` (thư mục `dist/` không commit). Báo bằng chứng cho người dùng (bảng `evidence.json`, ảnh, task ID, hash commit) rồi **chờ người dùng xác nhận G4**.
-4. **Hỏi người dùng trước khi push** `feat/p4-g4` và mở PR (repo công khai). Sau khi mở PR, kiểm CI xanh trên cả ba hệ điều hành và các job IntelliJ: đó là mục 1 của G4. Các job CI mới của P3 (`intellij`) cũng chưa từng chạy; lần chạy đầu là ở PR này (xem `docs/handover-p3.md`).
+4. **Hỏi người dùng trước khi push** `feat/p4-g4` và mở PR (repo công khai). PR nhắm `origin/main` (`4315334`, commit P3 đã merge); nhánh `main` ở máy này đã cũ, đừng so hay rebase lên nó. Sau khi mở PR, kiểm CI xanh trên cả ba hệ điều hành và các job IntelliJ: đó là mục 1 của G4. Các job CI mới của P3 (`intellij`) cũng chưa từng chạy; lần chạy đầu là ở PR này (xem `docs/handover-p3.md`).
 5. Sau khi review xong cả nhánh, xoá workspace `.superpowers/sdd/2026-11-20-p4-g4/` (git bỏ qua thư mục này).
 
 Agent thật trong lần chạy này dùng Claude Code cài ở `~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude.exe` (không có trong `PATH`) và 9router ở `C:\Users\kuon\code\9router-acp` (`node dist/cli.js --check` phải thoát `0`). Chỉ đọc kết quả lệnh, không đọc config hay key.
@@ -97,7 +98,7 @@ Agent thật trong lần chạy này dùng Claude Code cài ở `~/.vscode/exten
 
 ## 5. Test hay hỏng ngẫu nhiên trên Windows (không do P4)
 
-Chạy riêng test đó để xác nhận trước khi coi là lỗi:
+Bốn test e2e dưới đây giờ hỏng ngẫu nhiên trên Windows (ba vì EPERM khi dọn thư mục tạm, một vì thời gian). Chạy riêng test đó để xác nhận trước khi coi là lỗi, và để ý các shard Windows của CI ở PR:
 
 - `e2e/core` "budget exceeded → paused → resume": EPERM khi `rmSync` dọn thư mục tạm.
 - `e2e/core` "core restart mid-task": poll trong 5 s, nhạy với tải máy.
@@ -115,8 +116,8 @@ Chạy riêng test đó để xác nhận trước khi coi là lỗi:
 
 **Góp ý nhỏ từ review từng task (chưa sửa, theo mức đáng chú ý):**
 
-- Core: suy `failedFrom` cho task `failed` cũ gây truy vấn N+1 khi liệt kê nhiều task; `EventStore.since` có thể không dùng được chỉ mục theo task nên trang `task.events` đầu có thể quét rộng; scheduler chạy các vòng kiểm health thừa khi agy không được cần.
-- web-ui: mỗi sự kiện dựng lại cả timeline và render lại mọi dòng (nên `React.memo` theo khối run); kết quả `task.continue` của task A có thể thay hộp thoại đang mở của task B; `continueOptions` có thể dựng `{maxUsd: NaN}` nếu gọi không qua guard của UI; đổi planner về "(Default model)" trong hộp thoại Chạy tiếp không gửi `models.plan` nên core giữ pin cũ; `hasPinnableModels` bỏ qua `roles` (agent chỉ có vai trò planner vẫn làm hiện Advanced với ô trống); `ui.show` và các lần tự chuyển màn plan/result chưa tính vào bộ đếm điều hướng chống race bấm thẻ.
+- Core: suy `failedFrom` cho task `failed` cũ gây truy vấn N+1 khi liệt kê nhiều task; scheduler chạy các vòng kiểm health thừa khi agy không được cần (`needsProbe()`); chưa có cách bổ sung trong giao thức để xoá một pin (hộp thoại Chạy tiếp chỉ ghi "Giữ model hiện tại" thay vì cho xoá); chưa có cờ `hello.capabilities`; `in_review → ready` lúc Chạy tiếp chưa cho người dùng chọn.
+- web-ui: mỗi sự kiện dựng lại cả timeline và render lại mọi dòng (nên `React.memo` cho `ActivityLog`/`RunBlock`); `continueOptions` có thể dựng `{maxUsd: NaN}` nếu gọi không qua guard của UI; `hasPinnableModels` bỏ qua `roles` (agent chỉ có vai trò planner vẫn làm hiện Advanced với ô trống).
 - Test: `reached_review` của checklist G4 không neo `integration.result` cuối sau lần Chạy tiếp; thiếu vài ca âm (đếm bù, lý do hỏng khác, mặc định của `evidence.mjs`); test `g4-evidence` chậm thêm ~37 s.
 - Driver: `--dev` của `run-g4.mjs` là cờ không làm gì (chỉ nói rõ ý).
 

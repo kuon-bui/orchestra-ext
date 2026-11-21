@@ -952,13 +952,13 @@ Cổng G1 là mốc quan trọng nhất: nếu hai agent chưa phối hợp tr�
 | ACP thay đổi (v2 đang là bản nháp) | Adapter ngừng hoạt động sau khi agent cập nhật | Cô lập trong `AcpAdapter`, cố định phiên bản SDK và adapter, test hợp đồng |
 | agy thay đổi hành vi giữa các phiên bản (đã có ACP từ 1.5.x) | Agent thứ ba không dùng được | Chạy qua `AcpAdapter` với mode cố định, không bao giờ `auto`; review chỉ đọc mà agy dừng không verdict thì core nhắc một lần trong cùng session; kiểm lại bằng G3 khi agy cập nhật |
 | Agent sửa trùng file | Xung đột nhiều, tốn vòng sửa | `paths` trong kế hoạch, cảnh báo chồng lấn, ép phụ thuộc |
-| Chi phí tăng nhanh khi nhiều agent review lẫn nhau | Người dùng bỏ công cụ | Ngân sách mỗi task, `maxReviewRounds`, thống kê hiệu quả theo agent |
+| Chi phí tăng nhanh khi nhiều agent review lẫn nhau | Người dùng bỏ công cụ | Ngân sách mỗi task, `maxReviewRounds`, thống kê hiệu quả theo agent (sau 1.0) |
 | Điều khoản sử dụng của từng nhà cung cấp về việc tự động hóa CLI | Rủi ro pháp lý khi phát hành | Mỗi CLI dùng đăng nhập của chính người dùng; rà soát điều khoản trước khi phát hành rộng (đã bỏ khỏi roadmap 1.0, vì bản 1.0 dành cho chính người dùng) |
 | API webview hoặc JCEF của IDE thay đổi | Client hỏng sau khi IDE cập nhật | Dùng ít API, test tự động trên bản IDE mới nhất |
 
 ### Câu hỏi mở
 
-- Tên sản phẩm chính thức và tài khoản publisher trên ba marketplace.
+- Tên sản phẩm chính thức và tài khoản publisher trên hai marketplace (VS Code Marketplace, Open VSX; JetBrains Marketplace đã bỏ khỏi 1.0).
 
 - Bản 1.0 có cần chạy khi IDE làm việc với máy từ xa (Remote SSH, Dev Container) không?
 

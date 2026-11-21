@@ -163,7 +163,7 @@ Chạy tiếp từ trợ lý chat: tool MCP `orchestra_control` có `action: con
 
 ### 2.7. Chọn agent và model
 
-- **Tạo task:** ô **Planner Agent** chọn agent lập kế hoạch (agent khoẻ có vai trò planner) và model của nó. Phần **Advanced** (gập sẵn, chỉ hiện khi agent có danh sách model) ghim agent và model cho từng loại run: lập kế hoạch, implement, review, fix, fix tích hợp. Để mặc định thì Orchestra tự chọn; ghim phải có model.
+- **Tạo task:** ô **Planner Agent** chọn agent lập kế hoạch (agent khoẻ có vai trò planner) và model của nó; model chọn ở đây là ghim cho run lập kế hoạch. Phần **Advanced** (gập sẵn, chỉ hiện khi agent có danh sách model) ghim agent và model cho các loại run còn lại: implement, review, fix, fix tích hợp. Để mặc định thì Orchestra tự chọn; ghim phải có model.
 - **Duyệt kế hoạch:** dưới bảng subtask có **Model forecast** (core cung cấp `plan.forecast`): mỗi subtask có độ phức tạp, tier, model dự kiến và nguồn (ghim của task, kế hoạch, cấu hình, tự động, mặc định). Core cũ không có thì không hiện gì.
 - **Agent:** mỗi agent liệt kê model kèm tier và, nếu model đang bị cho nghỉ, giờ hết cooldown. agy chưa được kiểm hiện `unknown` ("health not checked yet") cho tới khi bạn bấm Kiểm tra.
 - **Màn chi tiết:** lần core đổi model hiện trong log ("Model A → B (lý do)").

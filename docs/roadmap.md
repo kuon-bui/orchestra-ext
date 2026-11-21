@@ -206,7 +206,7 @@ Bản 1.0 dành cho chính người dùng, không nhắm phát hành rộng (ng�
 - **G0:** `orchestra-core run-once --agent claude --repo e2e/fixtures/sample-repo --prompt "…"`, sau đó kiểm tra `sqlite3 ~/.orchestra/repos/<hash>/orchestra.db "select type from events"`, file transcript và `git log orchestra/*`.
 - **G1:** `orchestra run "<task mẫu>"` trên sample-repo, đi trọn vòng như mô tả ở §3; sau đó `git status` của repo chính sạch và nhánh `orchestra/<task-id>` chứa kết quả. Lặp lại qua Claude Code CLI với `orchestra-mcp` (`claude mcp add orchestra -- orchestra-core mcp`).
 - **E2E tự động:** `pnpm --filter e2e test` với 3 mock-agent, đủ các kịch bản lỗi ở §13.
-- **G2–G4:** checklist thủ công trên IDE thật + test tự động (`@vscode/test-electron`, IntelliJ Platform test framework) + nhật ký kiểm tra khói hằng đêm.
+- **G2–G4:** checklist thủ công trên IDE thật + test tự động (`@vscode/test-electron`, IntelliJ Platform test framework). Kiểm tra khói hằng đêm đã bỏ (P4: G4 định nghĩa lại là một lần chạy thật theo checklist).
 
 ## 7. Bước đầu tiên sau khi duyệt
 
