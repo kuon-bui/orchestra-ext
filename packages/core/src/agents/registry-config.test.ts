@@ -77,13 +77,13 @@ describe('health cache', () => {
     expect(calls).toEqual([]);
   });
 
-  it('reports headless agents as not ready (unsupported until P3) and gives them no adapter', async () => {
-    const registry = new AgentRegistry([cfg('h', { transport: 'headless' })]);
+  it('gives a headless agent an adapter and reports it by what its command does', async () => {
+    const registry = new AgentRegistry([cfg('h', { transport: 'headless', output: 'text', roles: ['reviewer'] })]);
     const [info] = await registry.listAgents();
-    expect(info).toMatchObject({ id: 'h', transport: 'headless', health: { ready: false } });
-    expect(info?.health.detail).toContain('P3');
-    expect(info?.capabilities).toBeUndefined();
-    expect(registry.adapters().has('h')).toBe(false);
+    expect(info).toMatchObject({ id: 'h', transport: 'headless', health: { ready: false, installed: false } });
+    expect(info?.health.detail).not.toContain('P3');
+    expect(info?.capabilities).toMatchObject({ loadSession: false });
+    expect(registry.adapters().has('h')).toBe(true);
     expect(registry.isHealthy('h')).toBe(false);
   });
 });
@@ -402,7 +402,7 @@ describe('createConfiguredRegistry', () => {
     expect(registry.config('mine')).toMatchObject({ command: 'my-agent', roles: ['reviewer'] });
     expect(registry.config('old')?.transport).toBe('headless');
     expect(registry.config('codex')).toMatchObject({ maxConcurrent: 4, roles: ['implementer'] });
-    expect(registry.adapters().has('old')).toBe(false);
+    expect(registry.adapters().has('old')).toBe(true);
 
     writeHome({});
     service.reload();

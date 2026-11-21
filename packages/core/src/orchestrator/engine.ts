@@ -740,6 +740,16 @@ export class Engine {
     return missing;
   }
 
+  /** Retry and reassign hand a subtask to an agent to implement: it must exist and have the `implementer` role. */
+  private assertImplementer(agentId: string): void {
+    if (this.registry.config(agentId)?.roles.includes('implementer')) return;
+    throw new OrchestraError(
+      ErrorCodes.InvalidParams,
+      `agent ${agentId} cannot implement subtasks: it is unknown or lacks the implementer role`,
+      { agentId, role: 'implementer' },
+    );
+  }
+
   async retrySubtask(subtaskId: string, agentId?: string): Promise<{ runId: string }> {
     const subtask = this.store.subtasks.get(subtaskId);
     if (!subtask) throw new OrchestraError(ErrorCodes.NotFound, `subtask ${subtaskId} not found`);
@@ -755,6 +765,8 @@ export class Engine {
     if (TERMINAL_TASK_STATES.includes(task.state)) {
       throw new OrchestraError(ErrorCodes.InvalidState, 'cannot modify subtask of finished task');
     }
+
+    if (agentId) this.assertImplementer(agentId);
 
     const worktree = this.options.workspace.worktreePath(taskId, subtask.key);
     if (existsSync(worktree)) {
@@ -808,6 +820,8 @@ export class Engine {
         `cannot reassign subtask in state ${subtask.state}`,
       );
     }
+
+    this.assertImplementer(agentId);
 
     if (subtask.state === 'blocked') {
       const worktree = this.options.workspace.worktreePath(taskId, subtask.key);

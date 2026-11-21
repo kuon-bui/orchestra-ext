@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MOCK_AGENT_MAIN, scenarioPath } from '@orchestra/mock-agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CoreEvent } from '@orchestra/protocol';
@@ -8,6 +9,7 @@ import type { NewEvent } from '../store/index.ts';
 import { recordingHooks } from '../../test/helpers/mock-adapter.ts';
 import { DEFAULT_CONFIG } from '../config/defaults.ts';
 import { AGY_HINT } from './agy-executable.ts';
+import { HeadlessAdapter } from './headless/index.ts';
 import { AgentRegistry, builtinAgents, resolveBundledBin } from './registry.ts';
 import type { AgentConfig } from './registry.ts';
 import type { HealthStatus } from '@orchestra/protocol';
@@ -357,5 +359,95 @@ describe('on-demand probes (P4.7)', () => {
     expect(probed).toEqual(['agy']);
     await registry.ensureHealth(['agy']);
     expect(registry.isHealthy('agy')).toBe(true);
+  });
+});
+
+describe('headless agent (P5.4)', () => {
+  const testCli = fileURLToPath(new URL('./headless/test-cli.mjs', import.meta.url));
+  const headless = (patch: Partial<AgentConfig> = {}): AgentConfig => ({
+    id: 'h',
+    transport: 'headless',
+    command: process.execPath,
+    args: [testCli, '--version'],
+    env: { HEADLESS_TEST_MODE: 'version' },
+    output: 'text',
+    healthArgs: [testCli, '--version'],
+    roles: ['reviewer'],
+    maxConcurrent: 1,
+    ...patch,
+  });
+
+  it('is ready after a health run of the CLI, and has a HeadlessAdapter', async () => {
+    const registry = new AgentRegistry([headless()]);
+    const [info] = await registry.listAgents();
+    expect(info).toMatchObject({
+      id: 'h',
+      transport: 'headless',
+      roles: ['reviewer'],
+      health: { ready: true, installed: true, authenticated: 'unknown', version: 'test-cli 1.2.3' },
+    });
+    expect(info?.capabilities).toMatchObject({ loadSession: false });
+    expect(registry.adapters().get('h')).toBeInstanceOf(HeadlessAdapter);
+    expect(registry.isHealthy('h')).toBe(true);
+  });
+
+  it('is not ready when the health run fails, with the last stderr line', async () => {
+    const registry = new AgentRegistry([headless({ env: { HEADLESS_TEST_MODE: 'version-fail' }, healthArgs: [testCli] })]);
+    const health = await registry.healthCheck('h');
+    expect(health).toMatchObject({ ready: false, installed: true, detail: 'bad' });
+  });
+
+  it('is not installed when the command is missing', async () => {
+    const registry = new AgentRegistry([headless({ command: 'orchestra-no-such-cli', healthArgs: undefined })]);
+    const health = await registry.healthCheck('h');
+    expect(health).toMatchObject({ ready: false, installed: false });
+    expect(health.hint).toContain('Install the CLI');
+  });
+
+  it('without healthArgs only checks that the command resolves', async () => {
+    const registry = new AgentRegistry([headless({ healthArgs: undefined, env: { HEADLESS_TEST_MODE: 'version-fail' } })]);
+    expect(await registry.healthCheck('h')).toMatchObject({ ready: true, installed: true });
+  });
+
+  it('names the dropped roles in the hint, wherever the health is reported', async () => {
+    const dropped = headless({ droppedRoles: ['planner', 'implementer'] });
+    const registry = new AgentRegistry([dropped]);
+    const note = 'headless agents only review; ignored roles: planner, implementer';
+    expect((await registry.healthCheck('h')).hint).toBe(note);
+    const [info] = await registry.listAgents();
+    expect(info?.health.hint).toBe(note);
+
+    const failing = new AgentRegistry([{ ...dropped, env: { HEADLESS_TEST_MODE: 'version-fail' }, healthArgs: [testCli] }]);
+    expect((await failing.healthCheck('h')).hint).toBe(note);
+    const missing = new AgentRegistry([{ ...dropped, command: 'orchestra-no-such-cli', healthArgs: undefined }]);
+    expect((await missing.healthCheck('h')).hint).toBe(`Install the CLI or fix agents.h.command; ${note}`);
+  });
+
+  it('adds no note without dropped roles', async () => {
+    expect((await new AgentRegistry([headless()]).healthCheck('h')).hint).toBeUndefined();
+  });
+
+  it('is not ready when untrusted, with the trust hint, and does not run the CLI', async () => {
+    const registry = new AgentRegistry([headless({ untrusted: true, command: 'orchestra-no-such-cli' })]);
+    expect(await registry.healthCheck('h')).toMatchObject({
+      ready: false,
+      installed: true,
+      hint: 'run `orchestra trust`',
+    });
+  });
+
+  it('lets the probe override win', async () => {
+    const answer: HealthStatus = { ready: true, installed: true, authenticated: 'unknown', detail: 'override' };
+    const registry = new AgentRegistry([headless({ command: 'orchestra-no-such-cli' })], { probe: async () => answer });
+    expect(await registry.healthCheck('h')).toEqual(answer);
+  });
+
+  it('gives up on a health run that hangs', async () => {
+    const registry = new AgentRegistry([headless({ env: { HEADLESS_TEST_MODE: 'hang' }, healthArgs: [testCli, '--hang'] })], {
+      healthTimeoutMs: 400,
+    });
+    const health = await registry.healthCheck('h');
+    expect(health).toMatchObject({ ready: false, installed: true });
+    expect(health.detail).toContain('timed out');
   });
 });

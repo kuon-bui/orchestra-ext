@@ -1676,3 +1676,66 @@ describe('continue a failed task (P4.4)', () => {
     });
   });
 });
+
+describe('retry and reassign need an implementer (P5.4)', () => {
+  const addAgents = (h: Harness) =>
+    h.reload((config) => ({
+      ...config,
+      agents: {
+        ...config.agents,
+        rev: { ...mockAgent('rev', { scenario: IMPLEMENT }, ['reviewer']), transport: 'acp' as const },
+        beta: mockAgent('beta', { scenario: IMPLEMENT }, ['implementer']),
+      },
+    }));
+
+  async function failedSubtask(h: Harness): Promise<{ taskId: string; subtaskId: string; worktree: string }> {
+    const task = await runTask(h);
+    const s1 = subtaskOf(task.id, 'S1');
+    // A user's retry of a failed subtask: back to a task still running with a failed subtask.
+    store.tasks.update(task.id, { state: 'running' });
+    store.subtasks.update(s1.id, { state: 'failed' });
+    return { taskId: task.id, subtaskId: s1.id, worktree: h.workspace.worktreePath(task.id, 'S1') };
+  }
+
+  it('refuses a reviewer-only or unknown agent with InvalidParams, before touching the worktree', async () => {
+    const h = start({ agents: { alpha: { scenario: IMPLEMENT } }, plan: planOf(subtask('S1')) });
+    addAgents(h);
+    const { subtaskId, worktree } = await failedSubtask(h);
+    const leftover = path.join(worktree, 'leftover.txt');
+    writeFileSync(leftover, 'dirty');
+
+    for (const agentId of ['rev', 'nobody']) {
+      await expect(h.engine.retrySubtask(subtaskId, agentId)).rejects.toMatchObject({
+        code: ErrorCodes.InvalidParams,
+        data: { agentId, role: 'implementer' },
+      });
+    }
+    expect(existsSync(leftover)).toBe(true);
+    expect(store.subtasks.get(subtaskId)).toMatchObject({ state: 'failed', assignedAgent: 'alpha' });
+
+    store.subtasks.update(subtaskId, { state: 'blocked' });
+    for (const agentId of ['rev', 'nobody']) {
+      await expect(h.engine.reassignSubtask(subtaskId, agentId)).rejects.toMatchObject({
+        code: ErrorCodes.InvalidParams,
+        data: { agentId, role: 'implementer' },
+      });
+    }
+    expect(existsSync(leftover)).toBe(true);
+    expect(store.subtasks.get(subtaskId)).toMatchObject({ state: 'blocked', assignedAgent: 'alpha' });
+  });
+
+  it('still retries and reassigns to an implementer', async () => {
+    const h = start({ agents: { alpha: { scenario: IMPLEMENT } }, plan: planOf(subtask('S1')) });
+    addAgents(h);
+    const { subtaskId } = await failedSubtask(h);
+
+    await h.engine.retrySubtask(subtaskId, 'beta');
+    expect(store.subtasks.get(subtaskId)?.assignedAgent).toBe('beta');
+    await h.engine.settled();
+
+    store.subtasks.update(subtaskId, { state: 'blocked' });
+    await h.engine.reassignSubtask(subtaskId, 'alpha');
+    expect(store.subtasks.get(subtaskId)?.assignedAgent).toBe('alpha');
+    await h.engine.settled();
+  });
+});

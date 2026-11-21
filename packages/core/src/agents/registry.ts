@@ -11,12 +11,13 @@ import { AcpAdapter } from './acp/acp-adapter.ts';
 import { AGY_HINT, AGY_SESSION_MODES, resolveAgyCommand } from './agy-executable.ts';
 import { defaultClaudeDeps, prepareClaudeEnv } from './claude-executable.ts';
 import { EMBEDDED_ADAPTERS } from './embedded-adapters.ts';
+import { HeadlessAdapter } from './headless/index.ts';
 import { providerOf, tierOf } from './model-catalog.ts';
 import type { AgentAdapter, InstallStatus, PrepareContext, PreparedEnv, PrepareMode } from './types.ts';
 
 export type AgentConfig = {
   id: string;
-  /** `headless` agents are listed but never ready until P3. */
+  /** `headless` agents are CLIs run once per prompt (reviewers only); see `HeadlessAdapter`. */
   transport: 'acp' | 'headless';
   /** Executable name (resolved on PATH) or absolute path. */
   command: string;
@@ -159,17 +160,34 @@ const UNKNOWN_HEALTH: HealthStatus = {
 /** `unknown` is not `unhealthy`: nothing is known (never probed, or the config changed since). */
 export type HealthState = 'healthy' | 'unhealthy' | 'unknown';
 
-const HEADLESS_UNSUPPORTED: HealthStatus = {
-  ready: false,
-  installed: false,
-  authenticated: 'unknown',
-  detail: 'headless agents are unsupported until P3',
-  hint: 'Configure the agent with transport "acp".',
+/** Spec §4.1: shown with a headless agent's health when configured roles were dropped. */
+const droppedRolesNote = (config: AgentConfig): string | undefined =>
+  config.transport === 'headless' && config.droppedRoles && config.droppedRoles.length > 0
+    ? `headless agents only review; ignored roles: ${config.droppedRoles.join(', ')}`
+    : undefined;
+
+const hintWithNote = (hint: string | undefined, note: string | undefined): { hint?: string } => {
+  const joined = hint && note ? `${hint}; ${note}` : (hint ?? note);
+  return joined ? { hint: joined } : {};
 };
 
 // Fields that decide whether the cached health still describes the agent (roles and capacity do not).
 const launchKey = (c: AgentConfig): string =>
-  JSON.stringify([c.transport, c.command, c.args, c.env, c.sessionModes, c.hint, c.untrusted === true]);
+  JSON.stringify([
+    c.transport,
+    c.command,
+    c.args,
+    c.env,
+    c.sessionModes,
+    c.hint,
+    c.untrusted === true,
+    c.output,
+    c.answerPath,
+    c.healthArgs,
+    c.idleTimeoutSec,
+    c.hardTimeoutSec,
+    c.droppedRoles,
+  ]);
 
 const sameHealth = (a: HealthStatus, b: HealthStatus): boolean =>
   a.ready === b.ready && a.detail === b.detail && a.hint === b.hint;
@@ -247,8 +265,7 @@ export class AgentRegistry {
       this.configs.set(config.id, config);
       if (launchKey(previous) === launchKey(config)) continue;
       this.adapterMap.delete(config.id);
-      const adapter = this.adapterFor(config);
-      if (adapter) this.adapterMap.set(config.id, adapter);
+      this.adapterMap.set(config.id, this.adapterFor(config));
       const entry = this.entries.get(config.id);
       if (entry) entry.stale = true;
       this.probing.delete(config.id);
@@ -323,7 +340,7 @@ export class AgentRegistry {
         installed: previous?.installed ?? false,
         authenticated: previous?.authenticated ?? 'unknown',
         detail,
-        ...(config.hint ? { hint: config.hint } : {}),
+        ...hintWithNote(config.hint, droppedRolesNote(config)),
       },
       true,
     );
@@ -375,8 +392,7 @@ export class AgentRegistry {
   async listAgents(): Promise<AgentInfo[]> {
     await this.ensureHealth();
     return [...this.configs.values()].map((config) => {
-      const health =
-        this.cachedHealth(config.id) ?? (config.transport === 'acp' ? UNKNOWN_HEALTH : HEADLESS_UNSUPPORTED);
+      const health = this.cachedHealth(config.id) ?? UNKNOWN_HEALTH;
       const info: AgentInfo = { id: config.id, transport: config.transport, roles: config.roles, health };
       const adapter = this.adapterMap.get(config.id);
       if (adapter) info.capabilities = adapter.capabilities;
@@ -422,10 +438,16 @@ export class AgentRegistry {
         hint: 'run `orchestra trust`',
       };
     }
-    if (config.transport !== 'acp') return HEADLESS_UNSUPPORTED;
+    const status = await this.probeStatus(config, mode);
+    const note = droppedRolesNote(config);
+    return note ? { ...status, ...hintWithNote(status.hint, note) } : status;
+  }
+
+  private async probeStatus(config: AgentConfig, mode: Exclude<PrepareMode, 'launch'>): Promise<HealthStatus> {
     if (this.probeOverride) return this.probeOverride(config);
     // A dedicated adapter so the short startup bound does not apply to real sessions.
-    const probe = this.adapterFor(config, this.healthTimeoutMs) as AcpAdapter;
+    const probe = this.adapterFor(config, this.healthTimeoutMs);
+    if (probe instanceof HeadlessAdapter) return probe.healthCheck();
     const status = await probe.healthCheck(mode);
     if (!status.ready && status.installed && config.hint) return { ...status, hint: status.hint ?? config.hint };
     return status;
@@ -433,8 +455,7 @@ export class AgentRegistry {
 
   private install(config: AgentConfig): void {
     this.configs.set(config.id, config);
-    const adapter = this.adapterFor(config);
-    if (adapter) this.adapterMap.set(config.id, adapter);
+    this.adapterMap.set(config.id, this.adapterFor(config));
   }
 
   private bump(id: string): void {
@@ -507,8 +528,21 @@ export class AgentRegistry {
     );
   }
 
-  private adapterFor(config: AgentConfig, startupTimeoutMs?: number): AcpAdapter | undefined {
-    if (config.transport !== 'acp') return undefined;
+  private adapterFor(config: AgentConfig, startupTimeoutMs?: number): AcpAdapter | HeadlessAdapter {
+    if (config.transport === 'headless') {
+      return new HeadlessAdapter({
+        id: config.id,
+        command: config.command,
+        args: config.args,
+        env: config.env,
+        output: config.output ?? 'stream-json',
+        answerPath: config.answerPath,
+        healthArgs: config.healthArgs,
+        idleTimeoutMs: config.idleTimeoutSec === undefined ? undefined : config.idleTimeoutSec * 1000,
+        hardTimeoutMs: config.hardTimeoutSec === undefined ? undefined : config.hardTimeoutSec * 1000,
+        healthTimeoutMs: startupTimeoutMs,
+      });
+    }
     const prepare = config.prepareEnv;
     const info = this.logger?.info?.bind(this.logger);
     const log = info ? (message: string) => info(message, { agentId: config.id }) : undefined;
