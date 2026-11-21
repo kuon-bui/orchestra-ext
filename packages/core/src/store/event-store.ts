@@ -44,13 +44,25 @@ export function createEventStore(db: Db): EventStore {
     },
 
     since(seq, taskId, limit) {
-      const rows = sqlite
-        .prepare(
-          `SELECT seq, task_id, run_id, type, payload_json, ts FROM events
-           WHERE seq > ? AND (? IS NULL OR task_id = ?)
-           ORDER BY seq LIMIT ?`,
-        )
-        .all(seq, taskId ?? null, taskId ?? null, limit ?? -1) as EventRow[];
+      // Two statements: `(? IS NULL OR task_id = ?)` makes SQLite scan by rowid instead of
+      // seeking idx_events_task (task_id, seq), so one task's replay would read the whole log.
+      // `?? null`: events.subscribe passes the JSON value through, and null means every task.
+      const task = taskId ?? null;
+      const rows = (
+        task === null
+          ? sqlite
+              .prepare(
+                `SELECT seq, task_id, run_id, type, payload_json, ts FROM events
+                 WHERE seq > ? ORDER BY seq LIMIT ?`,
+              )
+              .all(seq, limit ?? -1)
+          : sqlite
+              .prepare(
+                `SELECT seq, task_id, run_id, type, payload_json, ts FROM events
+                 WHERE task_id = ? AND seq > ? ORDER BY seq LIMIT ?`,
+              )
+              .all(task, seq, limit ?? -1)
+      ) as EventRow[];
       return rows.map(toEvent);
     },
 

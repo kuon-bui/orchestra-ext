@@ -566,14 +566,16 @@ function explainContinueError(
   }
   if (err.message === 'budget_exceeded') {
     return text(
-      `Không thể tiếp tục task ${taskId}: đã đạt giới hạn ngân sách (${String(data['metric'])}: hiện tại ${String(data['current'])}, giới hạn ${String(data['limit'])}).`,
+      `Không thể tiếp tục task ${taskId}: đã đạt giới hạn ngân sách (${String(data['metric'])}: hiện tại ${String(data['current'])}, giới hạn ${String(data['limit'])}).\n` +
+        'Tool này không nhận tham số ngân sách: hãy nhờ người dùng nâng giới hạn trong hộp thoại Chạy tiếp của task trên bảng IDE (VS Code hoặc IntelliJ); task sẽ chạy tiếp từ đó.',
       true,
     );
   }
   if (err.message === 'missing_branches') {
     const branches = Array.isArray(data['branches']) ? (data['branches'] as string[]) : [];
     return text(
-      `Không thể tiếp tục task ${taskId}: các nhánh sau không còn tồn tại:\n${branches.join('\n')}`,
+      `Không thể tiếp tục task ${taskId}: các nhánh sau không còn tồn tại:\n${branches.join('\n')}\n` +
+        'Orchestra không tự làm lại phần đã mất. Khôi phục các nhánh này (ví dụ từ `git reflog`) rồi gọi lại continue, hoặc tạo task mới.',
       true,
     );
   }

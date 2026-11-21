@@ -23,7 +23,10 @@ function lastOf(store: Store, runId: string): LastActivity | undefined {
     )
     .all(runId, OUTPUT_WINDOW) as OutputRow[];
   for (const row of rows) {
-    const found = lastActivityOf(JSON.parse(row.payload_json) as AgentEvent, row.ts);
+    const payload: unknown = JSON.parse(row.payload_json);
+    // One malformed row must not break task.list for the whole board.
+    if (typeof payload !== 'object' || payload === null) continue;
+    const found = lastActivityOf(payload as AgentEvent, row.ts);
     if (found) return found;
   }
   return undefined;

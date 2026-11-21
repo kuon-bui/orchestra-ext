@@ -100,6 +100,8 @@ if (mode === 'check') {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   writeFileSync(args[0], String(child.pid));
   setInterval(() => {}, 1000);
+} else if (mode === 'once') {
+  if (!existsSync(args[0])) writeFileSync(args[0], 'x');
 } else if (mode === 'hang-once') {
   if (!existsSync(args[0])) {
     writeFileSync(args[0], 'started');
@@ -1127,5 +1129,63 @@ describe('verify command policy', () => {
       expect(h.engine.selector.consumeSwitch(key)).toBe(true);
       expect(h.engine.selector.consumeSwitch(key)).toBe(false);
     });
+  });
+});
+
+describe('continue a failed task (P4 spec §5.3 repair table)', () => {
+  it('continue into integrating takes a new baseline, makes the integration worktree again and integrates', async () => {
+    const intruder = path.join(repo.path, 'intruder.txt');
+    // The first verify writes into the main repo, so the task fails from integrating; later ones do not.
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1')]),
+      verify: [verify('once', intruder), check('src/S1.txt')],
+    });
+    const task = await runTask(h);
+    expect(taskOf(task.id)).toMatchObject({ state: 'failed', failedFrom: 'integrating' });
+    expect(lastStateChange(task.id, 'failed')).toMatchObject({ reason: 'main_repo_modified' });
+    const integration = h.workspace.worktreePath(task.id, 'integration');
+    expect(existsSync(integration)).toBe(false);
+    expect(h.verifyCalls).toHaveLength(2);
+
+    await h.engine.continueTask(task.id, { confirmMainRepo: true });
+    await h.engine.settled();
+
+    expect(lastStateChange(task.id, 'integrating')).toMatchObject({ reason: 'user continue' });
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    expect(lastStateChange(task.id, 'awaiting_user_review')).toMatchObject({ reason: 'verification passed' });
+    // Verified again in a new integration worktree; the intruder is part of the new baseline.
+    expect(h.verifyCalls).toHaveLength(4);
+    expect(h.verifyCalls.at(-1)?.cwd).toBe(integration);
+    expect(existsSync(integration)).toBe(true);
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+    expect(runsOf(task.id)).toHaveLength(1);
+  });
+
+  it('continue into awaiting_user_review only changes the state', async () => {
+    const h = start({
+      agents: { alpha: { scenario: IMPLEMENT } },
+      plan: planOf([subtask('S1')]),
+      verify: [check('src/S1.txt')],
+    });
+    const task = await runTask(h);
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    await h.engine.taskService.transitionTask(task.id, 'failed', 'plan_amend_failed: boom');
+    await h.engine.settled();
+    expect(taskOf(task.id)).toMatchObject({ state: 'failed', failedFrom: 'awaiting_user_review' });
+
+    await h.engine.continueTask(task.id);
+    await h.engine.settled();
+
+    expect(lastStateChange(task.id, 'awaiting_user_review')).toMatchObject({
+      reason: 'user continue',
+      failedReason: 'plan_amend_failed: boom',
+    });
+    expect(taskOf(task.id).state).toBe('awaiting_user_review');
+    // Neither verified nor run again: the user decides at the result review as before.
+    expect(h.verifyCalls).toHaveLength(1);
+    expect(runsOf(task.id)).toHaveLength(1);
+    await h.engine.decideReview({ taskId: task.id, decision: 'keep_branch' });
+    expect(taskOf(task.id).state).toBe('completed');
   });
 });

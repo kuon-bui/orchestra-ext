@@ -332,6 +332,21 @@ describe('EventStore', () => {
     expect(s.events.lastSeq()).toBe(a3.seq);
   });
 
+  it('a task-scoped since reads through idx_events_task instead of scanning the log', () => {
+    const s = open();
+    s.events.append({ taskId: 'A', type: 'task.created', ts: 1, payload: {} });
+    const prepare = vi.spyOn(s.db.sqlite, 'prepare');
+    s.events.since(0, 'A', 10);
+    const sql = prepare.mock.calls.at(-1)?.[0];
+    prepare.mockRestore();
+    expect(sql).toBeDefined();
+    const plan = s.db.sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all('A', 0, 10)
+      .map((r) => String((r as { detail: string }).detail));
+    expect(plan.join('\n')).toContain('idx_events_task');
+  });
+
   it('keeps global events (no task) as taskId null and out of per-task replays', () => {
     const s = open();
     const g = s.events.append({

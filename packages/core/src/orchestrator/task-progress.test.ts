@@ -135,6 +135,15 @@ describe('computeProgress', () => {
     expect(progress().subtasks[0]?.last).toBeUndefined();
   });
 
+  it('skips run.output rows whose payload is null or not an object', () => {
+    const run = addRun('implement', true);
+    output(run, answer('still found'));
+    fx.store.events.append({ taskId: fx.taskId, runId: run, type: 'run.output', ts: ts++, payload: null });
+    fx.store.events.append({ taskId: fx.taskId, runId: run, type: 'run.output', ts: ts++, payload: 'text' });
+    fx.store.events.append({ taskId: fx.taskId, runId: run, type: 'run.output', ts: ts++, payload: 7 });
+    expect(progress().subtasks[0]?.last).toEqual({ kind: 'message', text: 'still found', ts: 1000 });
+  });
+
   it('long text is cut at 160 characters', () => {
     const run = addRun('implement', true);
     output(run, answer('z'.repeat(400)));

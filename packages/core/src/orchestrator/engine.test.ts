@@ -1617,6 +1617,51 @@ describe('continue a failed task (P4.4)', () => {
     expect(subtaskOf(task.id, 'S1').state).toBe('merged');
   });
 
+  it('continue from draft takes a new baseline and plans the task', async () => {
+    const h = start({ agents: { alpha: { scenario: IMPLEMENT } }, plan: planOf(subtask('S1')) });
+    const snapshot = vi.spyOn(h.workspace, 'statusSnapshot').mockRejectedValueOnce(new Error('git status broke'));
+    const task = await runTask(h);
+    expect(taskOf(task.id)).toMatchObject({ state: 'failed', failedFrom: 'draft' });
+    expect(store.runs.listByTask(task.id)).toHaveLength(0);
+    const baselines = snapshot.mock.calls.length;
+
+    await h.engine.continueTask(task.id);
+    await h.engine.settled();
+
+    expect(continueEvent(task.id)?.payload).toMatchObject({
+      to: 'draft',
+      reason: 'user continue',
+      failedReason: 'main_repo_unchecked: git status broke',
+    });
+    expect(snapshot.mock.calls.length).toBeGreaterThan(baselines);
+    expect(store.runs.listByTask(task.id).map((r) => r.kind)).toEqual(['plan', 'implement']);
+    expect(taskOf(task.id).state).toBe('running');
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+  });
+
+  it('continue into awaiting_plan_approval only changes the state', async () => {
+    const h = start({ agents: { alpha: { scenario: IMPLEMENT } }, plan: planOf(subtask('S1')) });
+    const task = await newTask(h, 'step');
+    await h.engine.settled();
+    expect(taskOf(task.id).state).toBe('awaiting_plan_approval');
+    await h.engine.taskService.transitionTask(task.id, 'failed', 'orchestrator_error: boom');
+    await h.engine.settled();
+    expect(taskOf(task.id)).toMatchObject({ state: 'failed', failedFrom: 'awaiting_plan_approval' });
+
+    await h.engine.continueTask(task.id);
+    await h.engine.settled();
+
+    expect(continueEvent(task.id)?.payload).toMatchObject({ to: 'awaiting_plan_approval', reason: 'user continue' });
+    expect(taskOf(task.id).state).toBe('awaiting_plan_approval');
+    // Not planned again, nothing started.
+    expect(store.runs.listByTask(task.id).map((r) => r.kind)).toEqual(['plan']);
+
+    // The user approves the plan as before and the task runs.
+    await h.engine.taskService.approvePlan(task.id, 1);
+    await h.engine.settled();
+    expect(subtaskOf(task.id, 'S1').state).toBe('merged');
+  });
+
   it('continue after a core restart reads changedFiles from the failure event', async () => {
     const first = startFailing();
     const task = await failedTask(first);

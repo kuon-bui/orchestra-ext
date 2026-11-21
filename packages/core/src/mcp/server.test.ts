@@ -703,6 +703,9 @@ describe('Orchestra MCP Server tools registration', () => {
       expect(textOf(budgetRes)).toContain('usd');
       expect(textOf(budgetRes)).toContain('5.2');
       expect(textOf(budgetRes)).toContain('5');
+      // The tool takes no budget: the next step is the Continue dialog in the IDE.
+      expect(textOf(budgetRes)).toContain('hộp thoại Chạy tiếp');
+      expect(textOf(budgetRes)).toContain('IDE');
       await budget.close();
 
       const branches = await connect(() => {
@@ -716,6 +719,8 @@ describe('Orchestra MCP Server tools registration', () => {
       });
       expect(branchRes.isError).toBe(true);
       expect(textOf(branchRes)).toContain('orchestra/task-9\norchestra/task-9/S1');
+      expect(textOf(branchRes)).toContain('Khôi phục các nhánh này');
+      expect(textOf(branchRes)).toContain('tạo task mới');
       await branches.close();
     });
   });
