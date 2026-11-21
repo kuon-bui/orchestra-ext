@@ -3,6 +3,7 @@ import { renderToString } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { TaskDetail, TaskRecord } from '@orchestra/protocol';
 import { detailTask, TaskDetailScreen } from '../src/screens/TaskDetailScreen.tsx';
+import { ActivityLine, RunBlockView } from '../src/components/ActivityLog.tsx';
 import { AgentsScreen } from '../src/screens/AgentsScreen.tsx';
 import { checkFileScopeOverlap, PlanApprovalScreen } from '../src/screens/PlanApprovalScreen.tsx';
 import { PermissionScreen } from '../src/screens/PermissionScreen.tsx';
@@ -1740,5 +1741,10 @@ describe('Web UI 7 Canonical Screens', () => {
       expect(html).toContain('grid grid-cols-1');
       expect(html).not.toContain('break-words');
     });
+  });
+
+  it('RunBlockView and ActivityLine are memo components (P5.8)', () => {
+    for (const c of [RunBlockView, ActivityLine])
+      expect((c as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for('react.memo'));
   });
 });

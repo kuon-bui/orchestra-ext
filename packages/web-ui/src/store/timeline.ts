@@ -307,6 +307,79 @@ export function buildTaskTimeline(detail: TaskDetail, events: CoreEvent[], legac
   };
 }
 
+/** Field-wise structural equality of the plain data a timeline holds (primitives, arrays, plain objects). */
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => same(x, b[i]))
+    );
+  }
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  const rb = b as Record<string, unknown>;
+  return ka.every((k) => Object.hasOwn(rb, k) && same((a as Record<string, unknown>)[k], rb[k]));
+}
+
+/** `next`'s value, or `prev`'s object when it is structurally the same. */
+const keep = <T>(prev: T | undefined, next: T): T => (prev !== undefined && same(prev, next) ? prev : next);
+
+/** `next`'s array, or `prev` itself when both hold the very same objects in the same order. */
+function keepList<T>(prev: readonly T[] | undefined, next: T[]): T[] {
+  return prev && prev.length === next.length && next.every((x, i) => x === prev[i]) ? (prev as T[]) : next;
+}
+
+function reuseBlocks(prev: RunBlock[] | undefined, next: RunBlock[]): RunBlock[] {
+  const byRun = new Map((prev ?? []).map((b) => [b.run.id, b]));
+  return keepList(
+    prev,
+    next.map((b) => {
+      const old = byRun.get(b.run.id);
+      if (!old) return b;
+      const items = keepList(
+        old.items,
+        b.items.map((item, i) => keep(old.items[i], item)),
+      );
+      const run = keep(old.run, b.run);
+      return run === old.run && items === old.items ? old : { run, items };
+    }),
+  );
+}
+
+/**
+ * `next` with every part that did not change since `prev` replaced by `prev`'s object, so a memoized view re-renders
+ * only the runs that changed: run blocks (matched by run id), their items (by position), subtask entries (by subtask
+ * id), reviews and the integration result. Returns `prev` itself when nothing changed.
+ */
+export function reuseTimeline(prev: TaskTimeline | null, next: TaskTimeline): TaskTimeline {
+  if (!prev) return next;
+  const oldSubtasks = new Map(prev.subtasks.map((s) => [s.subtask.id, s]));
+  const subtasks = keepList(
+    prev.subtasks,
+    next.subtasks.map((entry) => {
+      const old = oldSubtasks.get(entry.subtask.id);
+      if (!old) return entry;
+      const subtask = keep(old.subtask, entry.subtask);
+      const runs = reuseBlocks(old.runs, entry.runs);
+      const review = entry.review ? keep(old.review, entry.review) : undefined;
+      return subtask === old.subtask && runs === old.runs && review === old.review
+        ? old
+        : { subtask, runs, ...(review ? { review } : {}) };
+    }),
+  );
+  const planning = reuseBlocks(prev.planning, next.planning);
+  const runs = reuseBlocks(prev.integration.runs, next.integration.runs);
+  const result = next.integration.result ? keep(prev.integration.result, next.integration.result) : undefined;
+  const integration =
+    runs === prev.integration.runs && result === prev.integration.result
+      ? prev.integration
+      : { runs, ...(result ? { result } : {}) };
+  return planning === prev.planning && subtasks === prev.subtasks && integration === prev.integration
+    ? prev
+    : { planning, subtasks, integration };
+}
+
 /** What the task has spent so far: the sum of its runs' latest cost and tokens. */
 export function spentOf(timeline: TaskTimeline): { usd: number; tokens: number } {
   const all = [

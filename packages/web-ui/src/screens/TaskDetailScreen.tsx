@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PlanRecord, TaskBudget, TaskDetail, TaskRecord, TaskState } from '@orchestra/protocol';
 // Not the package barrel: it compiles Ajv validators, which the webview CSP (no 'unsafe-eval') rejects.
 import { stepOf } from '@orchestra/protocol/progress';
@@ -20,7 +20,7 @@ import { PAUSABLE_STATES, TaskControls } from '../components/TaskControls.tsx';
 import { failReasonText, stateBadgeVariant } from '../components/task-status.ts';
 import { TESTIDS } from '../testids.ts';
 import type { TranslationDict } from '../store/i18n.ts';
-import { buildTaskTimeline, spentOf } from '../store/timeline.ts';
+import { buildTaskTimeline, reuseTimeline, spentOf } from '../store/timeline.ts';
 import type { TaskTimeline } from '../store/timeline.ts';
 import type { PauseInfo, TaskDetailView } from '../store/types.ts';
 
@@ -137,10 +137,16 @@ export function TaskDetailScreen({
   const clock = useNow(fixedNow === undefined && !ended);
   const now = fixedNow ?? clock;
   // Rebuilt only when the task's runs or events change, not on every store update the screen sees.
-  const timeline = useMemo(
-    () => (ready ? buildTaskTimeline(detail, view.events, view.legacy) : null),
-    [ready, detail, view?.events, view?.legacy],
-  );
+  // Blocks and lines that did not change keep their objects, so only the run that got an event renders again.
+  const previous = useRef<TaskTimeline | null>(null);
+  const timeline = useMemo(() => {
+    if (!ready) return null;
+    const next = reuseTimeline(previous.current, buildTaskTimeline(detail, view.events, view.legacy));
+    previous.current = next;
+    return next;
+  }, [ready, detail, view?.events, view?.legacy]);
+  const cancelRun = useCallback((runId: string) => onCancelRun(runId), [onCancelRun]);
+  const openPermission = useCallback((requestId: string) => onOpenPermission(requestId), [onOpenPermission]);
 
   const back = (
     <button
@@ -166,7 +172,7 @@ export function TaskDetailScreen({
   const spend = spendTexts(task, timeline, (end - task.createdAt) / 1000, t);
   const step = task.progress?.step ?? stepOf(task.state, undefined, task.failedFrom);
   const plan = currentPlan(detail.plans);
-  const actions: Actions = { onCancelRun, onOpenPermission };
+  const actions: Actions = { onCancelRun: cancelRun, onOpenPermission: openPermission };
   const planningActive = timeline.planning.some((b) => isActiveRun(b.run));
 
   return (
