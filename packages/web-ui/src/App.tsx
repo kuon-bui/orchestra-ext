@@ -13,7 +13,7 @@ import { detailTask, TaskDetailScreen } from './screens/TaskDetailScreen.tsx';
 import { PermissionScreen } from './screens/PermissionScreen.tsx';
 import { ResultReviewScreen } from './screens/ResultReviewScreen.tsx';
 import { AgentsScreen } from './screens/AgentsScreen.tsx';
-import { ContinueDialog, needsPlanner } from './components/ContinueDialog.tsx';
+import { ContinueDialog, needsPlanner, openContinueDialog } from './components/ContinueDialog.tsx';
 import type { ContinueStep } from './components/ContinueDialog.tsx';
 import { Modal } from './components/Modal.tsx';
 import { TESTIDS } from './testids.ts';
@@ -128,13 +128,14 @@ export function App({ store }: { store: OrchestraStoreInstance }): React.ReactEl
   const continueTask = (id: string) => {
     if (continuing.current.has(id)) return;
     if (needsPlanner(store.getState().tasks.find((task) => task.id === id))) {
-      setContinueDialog({ taskId: id, step: { need: 'planner' } });
+      setContinueDialog((cur) => openContinueDialog(cur, { taskId: id, step: { need: 'planner' } }));
       return;
     }
     continuing.current.add(id);
     void tryContinue(store, id)
       .then((res) => {
-        if (res && !res.ok) setContinueDialog({ taskId: id, step: res });
+        // A late answer for this task never replaces the dialog open for another one.
+        if (res && !res.ok) setContinueDialog((cur) => openContinueDialog(cur, { taskId: id, step: res }));
       })
       .finally(() => continuing.current.delete(id));
   };

@@ -52,6 +52,20 @@ export function defaultPlanner(
 }
 
 /**
+ * The model of the task's stored `plan` pin when continuing with `planner` and no model keeps it: the core drops that
+ * pin only for another planner (`TaskService.continueTask`), so "(Default model)" would not be what runs.
+ */
+export function keptPlanModel(task: Pick<TaskRecord, 'models'> | undefined, planner: PickerValue): string | undefined {
+  const pin = task?.models?.plan;
+  return pin?.agent !== undefined && pin.agent === planner?.agent ? pin.model : undefined;
+}
+
+/** The dialog to show after a Continue: one already open (another task's, or a step of its own) stays. */
+export function openContinueDialog<T extends { taskId: string }>(current: T | null, next: T): T {
+  return current ?? next;
+}
+
+/**
  * The options of the next `task.continue` call, on top of what earlier steps already chose: the planner step adds the
  * planner (and its `plan` pin only when a model was chosen: a new planner alone makes the core drop the old pin), the
  * main-repo step the confirmation, the budget step the raised limit.
@@ -107,7 +121,7 @@ export function ContinueDialogView({
   t,
 }: {
   step: ContinueStep;
-  task?: Pick<TaskRecord, 'failedReason' | 'createdAt'>;
+  task?: Pick<TaskRecord, 'failedReason' | 'createdAt'> & Partial<Pick<TaskRecord, 'title' | 'models'>>;
   agents: AgentInfo[];
   planner: PickerValue;
   onPlannerChange: (value: PickerValue) => void;
@@ -121,10 +135,16 @@ export function ContinueDialogView({
   const budgetOk =
     step.need !== 'budget' || canResume(budgetPause(step), parseAmount(budget), task?.createdAt, Date.now());
   const reason = task?.failedReason ? failReasonText(task.failedReason, t) : undefined;
+  const keptModel = keptPlanModel(task, planner);
 
   return (
     <Modal title={t.continueDialogTitle} isOpen onClose={onClose} maxWidth="max-w-md">
       <div data-testid={TESTIDS.continueDialog} className="min-w-0 space-y-3 text-xs text-neutral-300">
+        {task?.title && (
+          <p data-testid={TESTIDS.continueTaskTitle} className="min-w-0 [overflow-wrap:anywhere] font-medium text-neutral-100">
+            {task.title}
+          </p>
+        )}
         {reason && step.need !== 'missing_branches' && (
           <p className="min-w-0 [overflow-wrap:anywhere] text-amber-300">{reason}</p>
         )}
@@ -139,6 +159,7 @@ export function ContinueDialogView({
               onChange={onPlannerChange}
               t={t}
               name="continue"
+              {...(keptModel !== undefined ? { defaultModelLabel: t.pickerKeepModel.replace('{model}', () => keptModel) } : {})}
             />
           </div>
         )}

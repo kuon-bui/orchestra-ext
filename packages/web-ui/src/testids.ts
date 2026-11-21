@@ -55,6 +55,7 @@ export const TESTIDS = {
   integrationBlock: 'integrationBlock',
   openResult: 'openResult',
   continueDialog: 'continueDialog',
+  continueTaskTitle: 'continueTaskTitle',
   continueConfirm: 'continueConfirm',
   continueSubmit: 'continueSubmit',
   continueClose: 'continueClose',

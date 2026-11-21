@@ -75,6 +75,7 @@ export function AgentModelPicker({
   t,
   name = 'picker',
   requireModel = false,
+  defaultModelLabel,
 }: {
   agents: AgentInfo[];
   role: AgentRole;
@@ -88,6 +89,8 @@ export function AgentModelPicker({
    * first model, and there is no "default model" option, so an agent alone (which would pin nothing) cannot be chosen.
    */
   requireModel?: boolean;
+  /** Replaces "(Default model)" when choosing no model keeps a model the core already holds. */
+  defaultModelLabel?: string;
 }): React.ReactElement {
   const choices = selectableAgents(agents, role, value?.agent).filter(
     (a) => !requireModel || (a.models?.length ?? 0) > 0,
@@ -120,7 +123,7 @@ export function AgentModelPicker({
           data-testid={TESTIDS.modelPicker(name)}
           className={SELECT_CLASS}
         >
-          {!requireModel && <option value="">{t.pickerDefaultModel}</option>}
+          {!requireModel && <option value="">{defaultModelLabel ?? t.pickerDefaultModel}</option>}
           {models.map((m) => (
             <option key={m.id} value={m.id}>
               {modelLabel(m)}

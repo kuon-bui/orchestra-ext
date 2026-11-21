@@ -1176,6 +1176,35 @@ describe('task screen, live progress and continue (P4.9)', () => {
     expect(calls.some((c) => c.method === 'task.events')).toBe(false);
   });
 
+  it('a late task.get of a card click does not undo a screen change the host asked for meanwhile', async () => {
+    const gate = new Promise<void>((r) => (release = r));
+    const { store, calls } = setup({
+      'task.get': async (p) => {
+        if (p['taskId'] === 't-1') await gate;
+        return { ...detail, task: { ...detail.task, id: p['taskId'] as string } };
+      },
+      'task.events': () => ({ events: [], nextSeq: null }),
+    });
+    const opened = store.getState().openTask('t-1');
+    await expect.poll(() => calls.some((c) => c.method === 'task.get')).toBe(true);
+    // ui.reveal from the MCP while the card's task.get is under way.
+    await store.getState().handleEvent({
+      seq: 0,
+      taskId: 't-2',
+      type: 'ui.reveal_requested',
+      ts: 1,
+      payload: { taskId: 't-2', view: 'plan' },
+    });
+    expect(store.getState().currentScreen).toBe('plan');
+    release();
+    await opened;
+    expect(store.getState().currentScreen).toBe('plan');
+    expect(store.getState().detail).toBeNull();
+    // The plan screen keeps the task the host revealed.
+    expect(store.getState().activeTask?.task.id).toBe('t-2');
+    expect(calls.some((c) => c.method === 'task.events')).toBe(false);
+  });
+
   it('a late task.get of an older card click does not replace the newer one', async () => {
     let releaseFirst!: () => void;
     const first = new Promise<void>((r) => (releaseFirst = r));

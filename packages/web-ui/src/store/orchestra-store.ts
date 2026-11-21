@@ -184,7 +184,10 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
   const forcedLive = new Set<number>();
   /** Counts openTask calls, so the pages of an older call never land in the detail of a newer one. */
   let openCount = 0;
-  /** Counts the user's navigations, so a late task.get never pulls them back to the task screen from where they went. */
+  /**
+   * Counts screen changes (the user's and the host's, all through `goTo`), so a late task.get never pulls the view
+   * back to the task screen from where it went.
+   */
   let navCount = 0;
   /** State each paused task was paused from: the step a task shows when it fails or is cancelled while paused. */
   const pausedFromOf = new Map<string, TaskState>();
@@ -280,12 +283,8 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
     },
     setLanguage: (lang) => set({ language: lang }),
     setTheme: (theme) => set({ theme }),
-    navigate: (screen) => {
-      navCount++;
-      set({ currentScreen: screen, taskPrefill: null });
-    },
-    prefillTask: (description) =>
-      set({ currentScreen: 'create', taskPrefill: { description, key: ++prefillSeq } }),
+    navigate: (screen) => goTo(screen, { taskPrefill: null }),
+    prefillTask: (description) => goTo('create', { taskPrefill: { description, key: ++prefillSeq } }),
     dismissNotice: (seq) => set((s) => ({ notices: s.notices.filter((n) => n.seq !== seq) })),
     pushNotice: (kind, text) =>
       set((s) => ({ notices: [...s.notices, { kind, text, at: Date.now(), seq: --localNoticeSeq }] })),
@@ -317,6 +316,8 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
         } catch {
           // ignore if branch diff not ready
         }
+        // A newer selection (another card, a host reveal) made meanwhile keeps its task.
+        if (get().activeTaskId !== taskId) return;
         set({ activeTask: detail, diffs, loading: false });
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err), loading: false });
@@ -335,7 +336,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
         set({ detail: null });
         return;
       }
-      set({ currentScreen: 'task', taskPrefill: null });
+      goTo('task', { taskPrefill: null });
       const update = (patch: Partial<TaskDetailView>) =>
         set((s) => (s.detail && current() ? { detail: { ...s.detail, ...patch } } : {}));
       const fallBack = () => update({ events: [], loading: false, legacy: true });
@@ -398,7 +399,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
         await get().fetchTasks();
         if (input.mode === 'step') {
           await get().selectTask(res.taskId);
-          set({ currentScreen: 'plan' });
+          goTo('plan');
         } else {
           await showTask(res.taskId);
         }
@@ -440,7 +441,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       try {
         await client.call('review.decide', { taskId, decision, feedback });
         await get().selectTask(taskId);
-        set({ currentScreen: 'board', loading: false });
+        goTo('board', { loading: false });
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err), loading: false });
         throw err;
@@ -764,7 +765,7 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
             await showTask(payload.taskId);
           } else {
             await get().selectTask(payload.taskId);
-            set({ currentScreen: screen });
+            goTo(screen);
           }
           break;
         }
@@ -774,6 +775,12 @@ export function createOrchestraStore(options: OrchestraStoreOptions) {
       }
     },
   }));
+
+  /** Every screen change goes through here (see `navCount`). */
+  function goTo(screen: ScreenType, patch: Partial<OrchestraState> = {}): void {
+    navCount++;
+    store.setState({ ...patch, currentScreen: screen });
+  }
 
   /**
    * Opens the task screen with the log of the task: every way onto that screen goes through `openTask`. A failure is

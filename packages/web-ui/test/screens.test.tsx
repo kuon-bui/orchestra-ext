@@ -24,7 +24,9 @@ import {
   ContinueDialogView,
   continueOptions,
   defaultPlanner,
+  keptPlanModel,
   needsPlanner,
+  openContinueDialog,
 } from '../src/components/ContinueDialog.tsx';
 import type { ContinueStep } from '../src/components/ContinueDialog.tsx';
 import {
@@ -1103,11 +1105,14 @@ describe('Web UI 7 Canonical Screens', () => {
       agent('codex', ['implementer']),
       agent('gemini', ['planner']),
     ];
-    const view = (step: ContinueStep, extra: { planner?: PickerValue; budget?: string; busy?: boolean } = {}) =>
+    const view = (
+      step: ContinueStep,
+      extra: { planner?: PickerValue; budget?: string; busy?: boolean; task?: Partial<TaskRecord> } = {},
+    ) =>
       renderToString(
         <ContinueDialogView
           step={step}
-          task={{ failedReason: 'main_repo_modified', createdAt: 0 }}
+          task={{ title: 'Fix the parser', failedReason: 'main_repo_modified', createdAt: 0, ...extra.task }}
           agents={agents}
           planner={extra.planner}
           onPlannerChange={() => {}}
@@ -1136,6 +1141,40 @@ describe('Web UI 7 Canonical Screens', () => {
       expect(html).not.toContain(`data-testid="${TESTIDS.agentPicker('continue')}"`);
       // Paths wrap inside a narrow sidebar.
       expect(html).toContain('min-w-0 [overflow-wrap:anywhere]');
+    });
+
+    it('names the task it continues', () => {
+      const html = view({ ok: false, need: 'confirm_main_repo', changedFiles: [] });
+      expect(html).toContain(`data-testid="${TESTIDS.continueTaskTitle}"`);
+      expect(html).toContain('Fix the parser');
+      expect(view({ need: 'planner' })).toContain('Fix the parser');
+    });
+
+    it('a late result for another task does not replace the open dialog', () => {
+      const open = { taskId: 'task-b', step: { need: 'planner' } as ContinueStep };
+      const late = {
+        taskId: 'task-a',
+        step: { ok: false, need: 'confirm_main_repo', changedFiles: [] } as ContinueStep,
+      };
+      expect(openContinueDialog(open, late)).toBe(open);
+      expect(openContinueDialog(null, late)).toBe(late);
+    });
+
+    it('the default model option says the stored plan pin stays while its planner is chosen', () => {
+      const task = { models: { plan: { agent: 'claude', model: 'opus' } } };
+      expect(keptPlanModel(task, { agent: 'claude', model: '' })).toBe('opus');
+      // Another planner (the core drops the pin), no pin, or no planner chosen: the default is the default.
+      expect(keptPlanModel(task, { agent: 'gemini', model: '' })).toBeUndefined();
+      expect(keptPlanModel({}, { agent: 'claude', model: '' })).toBeUndefined();
+      expect(keptPlanModel({ models: { plan: { model: 'opus' } } }, { agent: 'claude', model: '' })).toBeUndefined();
+
+      const kept = view({ need: 'planner' }, { planner: { agent: 'claude', model: '' }, task });
+      expect(kept).toContain(t.pickerKeepModel.replace('{model}', 'opus'));
+      expect(kept).not.toContain(t.pickerDefaultModel);
+      const fresh = view({ need: 'planner' }, { planner: { agent: 'claude', model: '' } });
+      expect(fresh).toContain(t.pickerDefaultModel);
+      expect(fresh).not.toContain(t.pickerKeepModel.replace('{model}', 'opus'));
+      expect(translations.vi.pickerKeepModel).toContain('{model}');
     });
 
     it('confirm_main_repo with unknown changed files says so and still needs the confirmation', () => {
