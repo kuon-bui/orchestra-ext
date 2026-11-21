@@ -603,6 +603,67 @@ describe('failing and continuing', () => {
     await expect(service.continueTask('t-paused')).resolves.toMatchObject({ state: 'running' });
   });
 
+  it('listing legacy failed tasks reads events once', () => {
+    for (let i = 0; i < 5; i++) {
+      const id = `t-legacy-${i}`;
+      store.tasks.insert({
+        id,
+        title: 'old',
+        description: 'd',
+        state: 'failed',
+        mode: 'auto',
+        baseCommit: 'c1',
+        integrationBranch: `orchestra/${id}`,
+        createdAt: 1 + i,
+        updatedAt: 1 + i,
+      });
+      const change = (payload: Record<string, unknown>) =>
+        store.events.append({ taskId: id, type: 'task.state_changed', ts: 1, payload });
+      if (i % 2 === 0) {
+        change({ from: 'running', to: 'paused', pausedFrom: 'running', reason: 'budget exceeded' });
+        change({ from: 'paused', to: 'failed', reason: `orchestrator_error ${i}` });
+      } else {
+        change({ from: 'awaiting_plan_approval', to: 'running', reason: 'plan approved' });
+        change({ from: 'running', to: 'failed', reason: `main_repo_modified ${i}` });
+      }
+    }
+    // A stored failure (nothing to derive) and a non-failed task are not part of the events query.
+    store.tasks.insert({
+      id: 't-stored',
+      title: 'new',
+      description: 'd',
+      state: 'failed',
+      mode: 'auto',
+      baseCommit: 'c1',
+      integrationBranch: 'orchestra/t-stored',
+      failedFrom: 'running',
+      failedReason: 'stored',
+      createdAt: 10,
+      updatedAt: 10,
+    });
+    expect(
+      store.db.sqlite.prepare('SELECT COUNT(*) AS n FROM tasks WHERE failed_from IS NULL').get(),
+    ).toEqual({ n: 5 });
+
+    const expected = new Map(
+      [0, 1, 2, 3, 4].map((i) => [`t-legacy-${i}`, service.getTask(`t-legacy-${i}`).task]),
+    );
+    const prepare = vi.spyOn(store.db.sqlite, 'prepare');
+    const { items } = service.listTasks();
+    const eventReads = prepare.mock.calls.filter(([sql]) => String(sql).includes('FROM events'));
+    prepare.mockRestore();
+
+    expect(eventReads).toHaveLength(1);
+    expect(items).toHaveLength(6);
+    for (const [id, task] of expected) {
+      const item = items.find((t) => t.id === id)!;
+      expect(item.failedFrom).toBe('running');
+      expect(item.failedReason).toBe(task.failedReason);
+      expect(item.failedFrom).toBe(task.failedFrom);
+    }
+    expect(items.find((t) => t.id === 't-stored')).toMatchObject({ failedFrom: 'running', failedReason: 'stored' });
+  });
+
   it('continueTask returns a failed task to failedFrom', async () => {
     const task = await runningTask();
     await service.transitionTask(task.id, 'failed', 'main_repo_modified', { changedFiles: ['README.md'] });
