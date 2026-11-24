@@ -222,8 +222,8 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
 }
 
 /**
- * Builds AgentConfig array for AgentRegistry from LoadedConfig (headless agents included: the registry
- * lists them as not ready).
+ * Builds AgentConfig array for AgentRegistry from LoadedConfig (headless agents included: they only review,
+ * and their health check never sends a prompt).
  * Sets untrusted: true for agents listed in loaded.untrustedAgents
  * without mutating the underlying loaded.config.
  */
@@ -271,7 +271,8 @@ export function buildRegistryAgentConfigs(loaded: LoadedConfig): AgentConfig[] {
       modelTiers: agent.modelTiers,
       modelByKind: agent.modelByKind,
       sessionModes: agent.sessionModes,
-      hint: builtin?.hint,
+      // The hints describe the built-in ACP launch (`agy acp --login`, ...): not a headless agent of the same id.
+      hint: builtin && agent.transport === builtin.transport ? builtin.hint : undefined,
       untrusted: untrustedSet.has(id),
     });
   }

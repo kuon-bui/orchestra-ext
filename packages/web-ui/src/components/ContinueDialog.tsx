@@ -16,7 +16,7 @@ type Need = Exclude<ContinueResult, { ok: true }>;
 export type ContinueStep = { need: 'pins' } | { need: 'planner' } | Need;
 
 /** The run kinds in the order the pins step lists them (the web bundle cannot import the protocol's runtime list). */
-const KIND_ORDER: readonly RunKind[] = ['plan', 'implement', 'review', 'fix', 'integrate_fix'];
+export const KIND_ORDER: readonly RunKind[] = ['plan', 'implement', 'review', 'fix', 'integrate_fix'];
 
 /** The run kinds the task has a stored pin for, in a fixed order. */
 function pinnedKinds(models: TaskRecord['models']): RunKind[] {

@@ -1,7 +1,9 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { RUN_KINDS } from '@orchestra/protocol';
 import { describe, expect, it } from 'vitest';
+import { KIND_ORDER } from '../src/components/ContinueDialog.tsx';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 
@@ -22,5 +24,13 @@ describe('web-ui imports from @orchestra/protocol', () => {
       /^import\s+(?!type\b)[^;]*?from\s+'@orchestra\/protocol';/m.test(readFileSync(file, 'utf8')),
     );
     expect(offenders.map((f) => path.relative(SRC, f))).toEqual([]);
+  });
+});
+
+describe('web-ui copies of the protocol run kinds', () => {
+  // The bundle cannot import RUN_KINDS at runtime (the CSP rule above), so ContinueDialog keeps its own list.
+  it('ContinueDialog KIND_ORDER has exactly the members of RUN_KINDS', () => {
+    expect([...KIND_ORDER].sort()).toEqual([...RUN_KINDS].sort());
+    expect(new Set(KIND_ORDER).size).toBe(KIND_ORDER.length);
   });
 });

@@ -28,9 +28,14 @@ export class ScriptedAdapter implements AgentAdapter {
   private waiter: Waiter | undefined;
   private releaseStart: (() => void) | undefined;
   private readonly startGate: Promise<void> | undefined;
+  private readonly pid: number;
 
-  /** `gateStart`: `startSession` stays pending until `openStart()` is called. */
-  constructor(options: { gateStart?: boolean } = {}) {
+  /**
+   * `gateStart`: `startSession` stays pending until `openStart()` is called. `pid` (default 4242): the session's
+   * pid; 0 stands for a headless session, whose process only starts with the first prompt (no `onProcess` yet).
+   */
+  constructor(options: { gateStart?: boolean; pid?: number } = {}) {
+    this.pid = options.pid ?? 4242;
     if (options.gateStart) this.startGate = new Promise((resolve) => (this.releaseStart = resolve));
   }
 
@@ -45,11 +50,11 @@ export class ScriptedAdapter implements AgentAdapter {
   async startSession(opts: StartSessionOptions, hooks: SessionHooks): Promise<AgentSession> {
     this.hooks = hooks;
     this.startOptions = opts;
-    hooks.onProcess?.(4242);
+    if (this.pid !== 0) hooks.onProcess?.(this.pid);
     await this.startGate;
     return {
       sessionId: 'scripted-session',
-      pid: 4242,
+      pid: this.pid,
       prompt: (input, signal) => {
         this.prompts.push(input.text);
         return this.run(signal);

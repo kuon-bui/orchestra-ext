@@ -381,14 +381,42 @@ describe('follow-up', () => {
     await session.close();
   });
 
-  it('after a turn without an answer the next prompt is sent as is', async () => {
+  it('after a failed turn the next prompt still carries the first prompt', async () => {
     const stateFile = path.join(tmp.path, 'flaky.state');
     const session = await start(adapter('flaky', {}, { HEADLESS_TEST_STATE_FILE: stateFile }));
     const first = await collect(session.prompt({ text: 'one' }, noAbort()));
     expect(first.error).toBeInstanceOf(AgentCrashedError);
     const second = await collect(session.prompt({ text: 'two' }, noAbort()));
     expect(second.error).toBeUndefined();
-    expect(done(second.events).finalText).toBe('two');
+    // The echo CLI answers with the whole prompt it got: the review instructions of the first prompt are kept.
+    expect(done(second.events).finalText).toBe(
+      'one\n\n--- Your previous answer ---\n(no answer)\n--- End of previous answer ---\n\ntwo',
+    );
+    await session.close();
+  });
+
+  it('after an empty text answer the follow-up still carries the first prompt', async () => {
+    const stateFile = path.join(tmp.path, 'empty-then-echo.state');
+    // The first run prints nothing (an empty answer); later runs print the prompt they got.
+    const script =
+      "const fs = require('fs'); let d = ''; process.stdin.on('data', (c) => (d += c)).on('end', () => {" +
+      ' if (!fs.existsSync(process.env.STATE)) fs.writeFileSync(process.env.STATE, "1"); else process.stdout.write(d); });';
+    const a = new HeadlessAdapter({
+      id: 'fake',
+      command: process.execPath,
+      args: ['-e', script],
+      output: 'text',
+      env: { STATE: stateFile },
+    });
+    const session = await start(a);
+    const first = await collect(session.prompt({ text: 'review this' }, noAbort()));
+    expect(first.error).toBeUndefined();
+    expect(done(first.events)).toMatchObject({ stopReason: 'end_turn', finalText: '' });
+    const second = await collect(session.prompt({ text: 'please answer' }, noAbort()));
+    expect(second.error).toBeUndefined();
+    expect(done(second.events).finalText).toBe(
+      'review this\n\n--- Your previous answer ---\n(no answer)\n--- End of previous answer ---\n\nplease answer',
+    );
     await session.close();
   });
 });

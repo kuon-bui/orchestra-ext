@@ -228,7 +228,8 @@ export class RunManager {
       );
       this.store.runs.update(runId, {
         sessionId: session.sessionId,
-        pid: session.pid,
+        // A headless session has no process before its first prompt (pid 0): stays unset until `onProcess`.
+        ...(session.pid > 0 ? { pid: session.pid } : {}),
         state: 'running',
         model: session.model ?? null,
       });

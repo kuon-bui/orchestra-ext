@@ -400,6 +400,22 @@ describe('loadConfig', () => {
     expect(custom?.prepareEnv).toBeUndefined();
   });
 
+  it('a headless agent with a built-in id does not inherit the hint of the built-in ACP launch', () => {
+    const builtin = buildRegistryAgentConfigs(loadConfig(repoDir, { homeDir })).find((c) => c.id === 'agy');
+    expect(builtin?.hint).toContain('agy');
+    writeFileSync(
+      path.join(repoDir, '.orchestra', 'orchestra.config.json'),
+      JSON.stringify({
+        agents: {
+          agy: { transport: 'headless', command: 'agy', args: ['-p', '{prompt}'], output: 'text', roles: ['reviewer'] },
+        },
+      }),
+    );
+    const headless = buildRegistryAgentConfigs(loadConfig(repoDir, { homeDir })).find((c) => c.id === 'agy');
+    expect(headless).toMatchObject({ transport: 'headless', roles: ['reviewer'] });
+    expect(headless?.hint).toBeUndefined();
+  });
+
   it('builds registry agent configs with untrusted: true for untrusted agents without mutating config', () => {
     const repoConfig = {
       agents: {

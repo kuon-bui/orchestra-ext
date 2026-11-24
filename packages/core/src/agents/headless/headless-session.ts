@@ -144,6 +144,8 @@ export class HeadlessSession implements AgentSession {
     if (this.turn) throw new Error('a prompt is already running in this session');
     if (this.closing) throw new Error('session is closed');
     const text = this.compose(input.text);
+    // Only this turn's own answer may be the "previous answer" of the next one.
+    this.lastAnswer = undefined;
     const ctl = new AbortController();
     this.turn = ctl;
     const onAbort = () => ctl.abort();
@@ -210,13 +212,17 @@ export class HeadlessSession implements AgentSession {
     return this.closing;
   }
 
-  /** The text to send: the new prompt, behind the first prompt and the previous answer on a follow-up. */
+  /**
+   * The text to send: the first prompt of the session as is; every later one behind the first prompt and the
+   * previous answer (`(no answer)` when that turn gave none), so the instructions of the first prompt are never lost.
+   */
   private compose(text: string): string {
-    if (this.lastAnswer === undefined || this.firstPrompt === undefined) {
+    if (this.firstPrompt === undefined) {
       this.firstPrompt = text;
       return text;
     }
-    return `${this.firstPrompt}\n\n--- Your previous answer ---\n${this.lastAnswer}\n--- End of previous answer ---\n\n${text}`;
+    const previous = this.lastAnswer === undefined || this.lastAnswer === '' ? '(no answer)' : this.lastAnswer;
+    return `${this.firstPrompt}\n\n--- Your previous answer ---\n${previous}\n--- End of previous answer ---\n\n${text}`;
   }
 
   private async runTurn(text: string, signal: AbortSignal): Promise<TurnResult> {
