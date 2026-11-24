@@ -144,7 +144,13 @@ if (mode === 'mock') {
   ({ home: mockHome } = writeG4MockHome(path.join(tmpRoot, 'orchestra-home')));
   log(`Mock ORCHESTRA_HOME: ${mockHome} (scenario g4)`);
 } else if (NINEROUTER_CLI) {
-  const check = spawnSync(process.execPath, [NINEROUTER_CLI, '--check'], { stdio: 'ignore', timeout: 60_000 });
+  // The router's /v1/models sometimes answers slowly on the first call: up to three tries.
+  let check;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    check = spawnSync(process.execPath, [NINEROUTER_CLI, '--check'], { stdio: 'ignore', timeout: 60_000 });
+    if (check.status === 0) break;
+    log(`9router check attempt ${attempt} exited ${check.status ?? check.signal}`);
+  }
   if (check.status !== 0) {
     console.error(`9router check failed (node ${NINEROUTER_CLI} --check exited ${check.status ?? check.signal})`);
     process.exit(1);
@@ -340,7 +346,10 @@ try {
   /** Opens the task's detail screen from its card and checks the tool-call log and review of both subtasks. */
   const checkDetail = async (when) => {
     await click(tid(TESTIDS.navTab('board')));
-    await click(card);
+    // Near the card's top-left corner: a click in the middle can land on a subtask row, which keeps its clicks to
+    // itself (stopPropagation) and does not open the detail screen. Real cards are tall enough for that.
+    await answerPermission();
+    await loc(card).click({ position: { x: 12, y: 12 }, timeout: 10_000 });
     await loc(tid(TESTIDS.taskDetail)).waitFor({ state: 'visible', timeout: 15_000 });
     const tools = (key) => frame.locator(`${tid(TESTIDS.subtaskBlock(key))} ${tid(TESTIDS.activityItem)}[data-kind="tool"]`);
     const counts = await waitFor(`tool-call log lines of S1 and S2 on the detail screen ${when}`, 20_000, async () => {
