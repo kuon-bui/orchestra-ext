@@ -153,7 +153,7 @@ describe('createTask', () => {
   it('records HEAD as base commit, creates the integration branch and a draft task with its event', async () => {
     const head = repo.git(['rev-parse', 'HEAD']);
     const task = await service.createTask(
-      input({ scope: ['src'], budget: { maxUsd: 5 }, plannerAgent: 'claude' }),
+      input({ scope: ['src'], budget: { maxUsd: 5 }, plannerAgent: 'router' }),
     );
 
     expect(task).toMatchObject({
@@ -165,7 +165,7 @@ describe('createTask', () => {
       integrationBranch: `orchestra/${task.id}`,
       scope: ['src'],
       budget: { maxUsd: 5 },
-      plannerAgent: 'claude',
+      plannerAgent: 'router',
       createdAt: clock.now(),
     });
     expect(repo.git(['rev-parse', task.integrationBranch])).toBe(head);
@@ -179,7 +179,7 @@ describe('createTask', () => {
     expect(rest).toEqual([]);
     expect(created).toMatchObject({
       type: 'task.created',
-      payload: { baseCommit: head, integrationBranch: task.integrationBranch, plannerAgent: 'claude' },
+      payload: { baseCommit: head, integrationBranch: task.integrationBranch, plannerAgent: 'router' },
     });
     expect(emitted).toEqual([created]);
   });
@@ -278,6 +278,25 @@ describe('createTask', () => {
     expect(err.code).toBe(ErrorCodes.InvalidParams);
     expect(err.message).toBe('plan pin agent "router" differs from plannerAgent "other"');
     expect(store.tasks.list()).toHaveLength(0);
+  });
+
+  it('rejects a plannerAgent that is unknown or lacks the planner role before any side effect', async () => {
+    const roleCtx: PinContext = {
+      ...pinContext,
+      agents: (id) =>
+        id === 'worker'
+          ? { id, transport: 'headless', command: 'worker', roles: ['reviewer'], maxConcurrent: 1 }
+          : pinContext.agents(id),
+    };
+    const svc = makeService(undefined, () => roleCtx);
+    for (const agentId of ['worker', 'ghost']) {
+      const err = await rejection(svc.createTask(input({ plannerAgent: agentId })));
+      expect(err.code).toBe(ErrorCodes.InvalidParams);
+      expect(err.data).toEqual({ agentId, role: 'planner' });
+      expect(err.message).toBe(`agent ${agentId} cannot plan tasks: it is unknown or lacks the planner role`);
+    }
+    expect(store.tasks.list()).toHaveLength(0);
+    expect(repo.git(['branch', '--list', 'orchestra/*'])).toBe('');
   });
 
   it('accepts a plan pin equal to plannerAgent', async () => {
@@ -603,6 +622,67 @@ describe('failing and continuing', () => {
     await expect(service.continueTask('t-paused')).resolves.toMatchObject({ state: 'running' });
   });
 
+  it('listing legacy failed tasks reads events once', () => {
+    for (let i = 0; i < 5; i++) {
+      const id = `t-legacy-${i}`;
+      store.tasks.insert({
+        id,
+        title: 'old',
+        description: 'd',
+        state: 'failed',
+        mode: 'auto',
+        baseCommit: 'c1',
+        integrationBranch: `orchestra/${id}`,
+        createdAt: 1 + i,
+        updatedAt: 1 + i,
+      });
+      const change = (payload: Record<string, unknown>) =>
+        store.events.append({ taskId: id, type: 'task.state_changed', ts: 1, payload });
+      if (i % 2 === 0) {
+        change({ from: 'running', to: 'paused', pausedFrom: 'running', reason: 'budget exceeded' });
+        change({ from: 'paused', to: 'failed', reason: `orchestrator_error ${i}` });
+      } else {
+        change({ from: 'awaiting_plan_approval', to: 'running', reason: 'plan approved' });
+        change({ from: 'running', to: 'failed', reason: `main_repo_modified ${i}` });
+      }
+    }
+    // A stored failure (nothing to derive) and a non-failed task are not part of the events query.
+    store.tasks.insert({
+      id: 't-stored',
+      title: 'new',
+      description: 'd',
+      state: 'failed',
+      mode: 'auto',
+      baseCommit: 'c1',
+      integrationBranch: 'orchestra/t-stored',
+      failedFrom: 'running',
+      failedReason: 'stored',
+      createdAt: 10,
+      updatedAt: 10,
+    });
+    expect(
+      store.db.sqlite.prepare('SELECT COUNT(*) AS n FROM tasks WHERE failed_from IS NULL').get(),
+    ).toEqual({ n: 5 });
+
+    const expected = new Map(
+      [0, 1, 2, 3, 4].map((i) => [`t-legacy-${i}`, service.getTask(`t-legacy-${i}`).task]),
+    );
+    const prepare = vi.spyOn(store.db.sqlite, 'prepare');
+    const { items } = service.listTasks();
+    const eventReads = prepare.mock.calls.filter(([sql]) => String(sql).includes('FROM events'));
+    prepare.mockRestore();
+
+    expect(eventReads).toHaveLength(1);
+    expect(items).toHaveLength(6);
+    for (const [id, task] of expected) {
+      const item = items.find((t) => t.id === id)!;
+      expect(item.failedFrom).toBe('running');
+      expect(item.failedReason).toBe(task.failedReason);
+      expect(item.failedFrom).toBe(task.failedFrom);
+    }
+    expect(items.find((t) => t.id === 't-stored')).toMatchObject({ failedFrom: 'running', failedReason: 'stored' });
+  });
+
   it('continueTask returns a failed task to failedFrom', async () => {
     const task = await runningTask();
     await service.transitionTask(task.id, 'failed', 'main_repo_modified', { changedFiles: ['README.md'] });
@@ -757,6 +837,90 @@ describe('failing and continuing', () => {
 
     await service.continueTask(task.id, { plannerAgent: 'router' });
     expect(store.tasks.get(task.id)?.models).toEqual({ plan: { agent: 'router', model: 'cx/b' } });
+  });
+
+  describe('clearModels', () => {
+    async function failedWithPins(over: Partial<CreateTaskInput> = {}) {
+      const task = await service.createTask(
+        input({ models: { implement: { model: 'ds/a' }, review: { model: 'cx/b' } }, ...over }),
+      );
+      await service.transitionTask(task.id, 'planning');
+      await service.transitionTask(task.id, 'failed', 'planning failed');
+      return task;
+    }
+    const continueEvent = (taskId: string) =>
+      stored(taskId)
+        .filter((e) => e.type === 'task.state_changed')
+        .at(-1)!;
+
+    it('removes the pins of the listed kinds and records it in the continue event', async () => {
+      const task = await failedWithPins();
+      const continued = await service.continueTask(task.id, { clearModels: ['review'] });
+      expect(store.tasks.get(task.id)?.models).toEqual({ implement: { agent: 'router', model: 'ds/a' } });
+      expect(continued.models).toEqual({ implement: { agent: 'router', model: 'ds/a' } });
+      expect(continueEvent(task.id).payload).toMatchObject({ reason: 'user continue', clearedModels: ['review'] });
+    });
+
+    it('clears before merging, so a new pin for another kind is added', async () => {
+      const task = await failedWithPins();
+      await service.continueTask(task.id, {
+        clearModels: ['review'],
+        models: { fix: { agent: 'router', model: 'cx/b' } },
+      });
+      expect(store.tasks.get(task.id)?.models).toEqual({
+        implement: { agent: 'router', model: 'ds/a' },
+        fix: { agent: 'router', model: 'cx/b' },
+      });
+    });
+
+    it('refuses a kind that is also in models, changing nothing', async () => {
+      const task = await failedWithPins();
+      const err = await rejection(
+        service.continueTask(task.id, {
+          clearModels: ['review'],
+          models: { review: { agent: 'router', model: 'ds/a' } },
+        }),
+      );
+      expect(err).toMatchObject({ code: ErrorCodes.InvalidParams, data: { kinds: ['review'] } });
+      expect(service.getTask(task.id).task.state).toBe('failed');
+      expect(store.tasks.get(task.id)?.models).toEqual({
+        implement: { agent: 'router', model: 'ds/a' },
+        review: { agent: 'router', model: 'cx/b' },
+      });
+    });
+
+    it('refuses a kind that is not a run kind', async () => {
+      const task = await failedWithPins();
+      const err = await rejection(service.continueTask(task.id, { clearModels: ['bogus'] as never }));
+      expect(err).toMatchObject({ code: ErrorCodes.InvalidParams, data: { kinds: ['bogus'] } });
+      expect(service.getTask(task.id).task.state).toBe('failed');
+    });
+
+    it('clearing the plan pin with a new plannerAgent leaves no plan pin', async () => {
+      const task = await failedWithPins({ plannerAgent: 'router', models: { plan: { model: 'cx/b' } } });
+      await service.continueTask(task.id, { plannerAgent: 'other', clearModels: ['plan'] });
+      const row = store.tasks.get(task.id)!;
+      expect(row.plannerAgent).toBe('other');
+      expect(row.models ?? {}).not.toHaveProperty('plan');
+      expect(continueEvent(task.id).payload).toMatchObject({ clearedModels: ['plan'] });
+    });
+
+    it('a kind without a pin is not an error and leaves no trace', async () => {
+      const task = await failedWithPins();
+      await service.continueTask(task.id, { clearModels: ['fix', 'plan'] });
+      expect(store.tasks.get(task.id)?.models).toEqual({
+        implement: { agent: 'router', model: 'ds/a' },
+        review: { agent: 'router', model: 'cx/b' },
+      });
+      expect(continueEvent(task.id).payload).not.toHaveProperty('clearedModels');
+    });
+
+    it('lists only the kinds that were actually removed', async () => {
+      const task = await failedWithPins();
+      await service.continueTask(task.id, { clearModels: ['fix', 'implement', 'review'] });
+      expect(store.tasks.get(task.id)?.models ?? {}).toEqual({});
+      expect(continueEvent(task.id).payload).toMatchObject({ clearedModels: ['implement', 'review'] });
+    });
   });
 
   it('resolveTaskPins refuses a new plan pin that names another agent than plannerAgent', async () => {

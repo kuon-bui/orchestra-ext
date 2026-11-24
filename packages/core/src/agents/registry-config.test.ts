@@ -77,13 +77,13 @@ describe('health cache', () => {
     expect(calls).toEqual([]);
   });
 
-  it('reports headless agents as not ready (unsupported until P3) and gives them no adapter', async () => {
-    const registry = new AgentRegistry([cfg('h', { transport: 'headless' })]);
+  it('gives a headless agent an adapter and reports it by what its command does', async () => {
+    const registry = new AgentRegistry([cfg('h', { transport: 'headless', output: 'text', roles: ['reviewer'] })]);
     const [info] = await registry.listAgents();
-    expect(info).toMatchObject({ id: 'h', transport: 'headless', health: { ready: false } });
-    expect(info?.health.detail).toContain('P3');
-    expect(info?.capabilities).toBeUndefined();
-    expect(registry.adapters().has('h')).toBe(false);
+    expect(info).toMatchObject({ id: 'h', transport: 'headless', health: { ready: false, installed: false } });
+    expect(info?.health.detail).not.toContain('P3');
+    expect(info?.capabilities).toMatchObject({ loadSession: false });
+    expect(registry.adapters().has('h')).toBe(true);
     expect(registry.isHealthy('h')).toBe(false);
   });
 });
@@ -402,7 +402,7 @@ describe('createConfiguredRegistry', () => {
     expect(registry.config('mine')).toMatchObject({ command: 'my-agent', roles: ['reviewer'] });
     expect(registry.config('old')?.transport).toBe('headless');
     expect(registry.config('codex')).toMatchObject({ maxConcurrent: 4, roles: ['implementer'] });
-    expect(registry.adapters().has('old')).toBe(false);
+    expect(registry.adapters().has('old')).toBe(true);
 
     writeHome({});
     service.reload();
@@ -449,6 +449,73 @@ describe('createConfiguredRegistry', () => {
     expect(custom?.modelByKind).toEqual({
       plan: 'cx/gpt-6-luna',
     });
+  });
+});
+
+describe('headless agents review only', () => {
+  const build = (agent: Record<string, unknown>) =>
+    buildRegistryAgentConfigs({
+      config: { version: 1, agents: { h: { transport: 'headless', command: 'cli', ...agent } } } as never,
+      errors: [],
+      warnings: [],
+      sources: [],
+      untrustedAgents: [],
+      untrustedVerify: false,
+    }).find((c) => c.id === 'h');
+
+  it('defaults to reviewer and stream-json, with nothing dropped', () => {
+    const h = build({});
+    expect(h).toMatchObject({ roles: ['reviewer'], output: 'stream-json' });
+    expect(h).not.toHaveProperty('droppedRoles');
+  });
+
+  it('drops planner and implementer and keeps reviewer', () => {
+    expect(build({ roles: ['planner', 'implementer', 'reviewer'] })).toMatchObject({
+      roles: ['reviewer'],
+      droppedRoles: ['planner', 'implementer'],
+    });
+  });
+
+  it('leaves no role when only implementer is configured', () => {
+    expect(build({ roles: ['implementer'] })).toMatchObject({ roles: [], droppedRoles: ['implementer'] });
+  });
+
+  it('keeps a configured reviewer-only list without dropped roles', () => {
+    const h = build({ roles: ['reviewer'] });
+    expect(h?.roles).toEqual(['reviewer']);
+    expect(h).not.toHaveProperty('droppedRoles');
+  });
+
+  it('copies output, answerPath, healthArgs and the timeouts', () => {
+    expect(
+      build({
+        output: 'json',
+        answerPath: 'response',
+        healthArgs: ['--version'],
+        idleTimeoutSec: 120,
+        hardTimeoutSec: 900,
+      }),
+    ).toMatchObject({
+      output: 'json',
+      answerPath: 'response',
+      healthArgs: ['--version'],
+      idleTimeoutSec: 120,
+      hardTimeoutSec: 900,
+    });
+  });
+
+  it('leaves ACP agents unchanged', () => {
+    const acp = buildRegistryAgentConfigs({
+      config: { version: 1, agents: { a: { transport: 'acp', command: 'x', output: 'json' } } } as never,
+      errors: [],
+      warnings: [],
+      sources: [],
+      untrustedAgents: [],
+      untrustedVerify: false,
+    }).find((c) => c.id === 'a');
+    expect(acp?.roles).toEqual(['implementer']);
+    expect(acp).not.toHaveProperty('output');
+    expect(acp).not.toHaveProperty('droppedRoles');
   });
 });
 

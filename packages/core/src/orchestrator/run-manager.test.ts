@@ -231,6 +231,17 @@ describe('RunManager with the mock agent', () => {
     expect((await done).state).toBe('failed');
   });
 
+  it('stores no pid for a session that has no process yet (headless) until onProcess reports one', async () => {
+    const adapter = new ScriptedAdapter({ pid: 0 });
+    const { runId, done } = manager(adapter).start(input(adapter));
+    await vi.waitFor(() => expect(fx.store.runs.get(runId)?.state).toBe('running'));
+    expect(fx.store.runs.get(runId)?.pid ?? null).toBeNull();
+    adapter.hooks?.onProcess?.(777);
+    expect(fx.store.runs.get(runId)?.pid).toBe(777);
+    adapter.end();
+    await done;
+  });
+
   describe('permissions', () => {
     it('asks the user for an agent permission request and records decided_by user', async () => {
       asker.mockResolvedValue('allow');

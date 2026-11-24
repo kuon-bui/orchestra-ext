@@ -3,6 +3,8 @@ import { renderToString } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { TaskDetail, TaskRecord } from '@orchestra/protocol';
 import { detailTask, TaskDetailScreen } from '../src/screens/TaskDetailScreen.tsx';
+import { ActivityLine, ActivityLog, RunBlockView } from '../src/components/ActivityLog.tsx';
+import { stableHandler } from '../src/components/stable-handler.ts';
 import { AgentsScreen } from '../src/screens/AgentsScreen.tsx';
 import { checkFileScopeOverlap, PlanApprovalScreen } from '../src/screens/PlanApprovalScreen.tsx';
 import { PermissionScreen } from '../src/screens/PermissionScreen.tsx';
@@ -24,6 +26,7 @@ import {
   ContinueDialogView,
   continueOptions,
   defaultPlanner,
+  firstContinueStep,
   keptPlanModel,
   needsPlanner,
   openContinueDialog,
@@ -1261,6 +1264,143 @@ describe('Web UI 7 Canonical Screens', () => {
     });
   });
 
+  describe('Continue dialog pins step (P5.10)', () => {
+    const models = { implement: { agent: 'claude', model: 'm1' }, review: { agent: 'codex', model: 'm2' } };
+    const pinsView = (clear?: Array<'implement' | 'review' | 'plan'>) =>
+      renderToString(
+        <ContinueDialogView
+          step={{ need: 'pins' }}
+          task={{ title: 'T', createdAt: 0, models }}
+          agents={[]}
+          planner={undefined}
+          onPlannerChange={() => {}}
+          budget=""
+          onBudgetChange={() => {}}
+          {...(clear ? { clear } : {})}
+          busy={false}
+          onSubmit={() => {}}
+          onClose={() => {}}
+          t={t}
+        />,
+      );
+
+    it('firstContinueStep: pins first, then the planner, else no dialog', () => {
+      expect(firstContinueStep({ failedFrom: 'planning', models })).toEqual({ need: 'pins' });
+      expect(firstContinueStep({ failedFrom: 'running', models })).toEqual({ need: 'pins' });
+      expect(firstContinueStep({ failedFrom: 'planning' })).toEqual({ need: 'planner' });
+      expect(firstContinueStep({ failedFrom: 'planning', models: {} })).toEqual({ need: 'planner' });
+      expect(firstContinueStep({ failedFrom: 'running' })).toBeUndefined();
+      expect(firstContinueStep({ failedFrom: 'running', models: {} })).toBeUndefined();
+      expect(firstContinueStep(undefined)).toBeUndefined();
+    });
+
+    it('continueOptions sends clearModels for the cleared kinds and omits it when none', () => {
+      const step: ContinueStep = { need: 'pins' };
+      const input = { planner: undefined, budget: '' };
+      expect(continueOptions({}, step, { ...input, clear: ['review'] })).toEqual({ clearModels: ['review'] });
+      expect(continueOptions({}, step, { ...input, clear: [] })).toEqual({});
+      expect('clearModels' in continueOptions({}, step, { ...input, clear: [] })).toBe(false);
+    });
+
+    it('a plan pin cleared first is not also cleared when the planner step pins a model anew', () => {
+      const planner: ContinueStep = { need: 'planner' };
+      const base = { clearModels: ['plan', 'review'] as Array<'plan' | 'review'> };
+      expect(
+        continueOptions(base, planner, { planner: { agent: 'gemini', model: 'g-pro' }, budget: '' }),
+      ).toEqual({
+        clearModels: ['review'],
+        plannerAgent: 'gemini',
+        models: { plan: { agent: 'gemini', model: 'g-pro' } },
+      });
+      expect(
+        continueOptions({ clearModels: ['plan'] }, planner, {
+          planner: { agent: 'gemini', model: 'g-pro' },
+          budget: '',
+        }),
+      ).not.toHaveProperty('clearModels');
+      // No model chosen: the plan pin stays cleared.
+      expect(continueOptions(base, planner, { planner: { agent: 'gemini', model: '' }, budget: '' })).toEqual({
+        ...base,
+        plannerAgent: 'gemini',
+      });
+    });
+
+    it('keptPlanModel is undefined once the plan pin is cleared', () => {
+      const task = { models: { plan: { agent: 'claude', model: 'opus' } } };
+      expect(keptPlanModel(task, { agent: 'claude', model: '' }, ['plan'])).toBeUndefined();
+      expect(keptPlanModel(task, { agent: 'claude', model: '' }, ['review'])).toBe('opus');
+      expect(keptPlanModel(task, { agent: 'claude', model: '' }, [])).toBe('opus');
+    });
+
+    it('the planner step after clearing the plan pin no longer shows its model as kept', () => {
+      const task = { models: { plan: { agent: 'claude', model: 'opus' } } };
+      const claude = {
+        id: 'claude',
+        transport: 'acp' as const,
+        roles: ['planner' as const],
+        health: { ready: true, installed: true, authenticated: true as const },
+        models: [{ id: 'opus', provider: 'anthropic' }],
+      };
+      const html = renderToString(
+        <ContinueDialogView
+          step={{ need: 'planner' }}
+          task={{ title: 'T', createdAt: 0, ...task }}
+          agents={[claude]}
+          planner={{ agent: 'claude', model: '' }}
+          onPlannerChange={() => {}}
+          budget=""
+          onBudgetChange={() => {}}
+          clear={['plan']}
+          busy={false}
+          onSubmit={() => {}}
+          onClose={() => {}}
+          t={t}
+        />,
+      );
+      expect(html).toContain(t.pickerDefaultModel);
+      expect(html).not.toContain(t.pickerKeepModel.replace('{model}', 'opus'));
+    });
+
+    it('lists one row per pinned kind with its agent and model, Keep selected by default', () => {
+      const html = pinsView();
+      expect(html).toContain(t.pinsTitle);
+      expect(html).toContain(`data-testid="${TESTIDS.continuePin('implement')}"`);
+      expect(html).toContain(`data-testid="${TESTIDS.continuePin('review')}"`);
+      expect(html).not.toContain(`data-testid="${TESTIDS.continuePin('plan')}"`);
+      expect(html).toContain('claude');
+      expect(html).toContain('m1');
+      expect(html).toContain('codex');
+      expect(html).toContain('m2');
+      expect(html).toContain(t.pinKeep);
+      expect(html).toContain(t.pinClear);
+      const clearRadio = /<input[^>]*data-testid="continuePinClear-review"[^>]*>/.exec(html)?.[0] ?? '';
+      expect(clearRadio).not.toBe('');
+      expect(clearRadio).not.toContain('checked');
+      const keepRadio = /<input[^>]*data-testid="continuePinKeep-review"[^>]*>/.exec(html)?.[0] ?? '';
+      expect(keepRadio).toContain('checked');
+      expect(html).toContain(`data-testid="${TESTIDS.continueSubmit}"`);
+      expect(html).toContain('min-w-0');
+      expect(html).toContain('[overflow-wrap:anywhere]');
+    });
+
+    it('a cleared kind has Unpin selected', () => {
+      const html = pinsView(['review']);
+      const clearRadio = /<input[^>]*data-testid="continuePinClear-review"[^>]*>/.exec(html)?.[0] ?? '';
+      expect(clearRadio).toContain('checked');
+      const other = /<input[^>]*data-testid="continuePinClear-implement"[^>]*>/.exec(html)?.[0] ?? '';
+      expect(other).not.toContain('checked');
+    });
+
+    it('has the strings in English and Vietnamese', () => {
+      expect(translations.en.pinsTitle).toBe('Pinned models');
+      expect(translations.en.pinKeep).toBe('Keep');
+      expect(translations.en.pinClear).toBe('Unpin (use default)');
+      expect(translations.vi.pinsTitle).toBe('Model đã ghim');
+      expect(translations.vi.pinKeep).toBe('Giữ');
+      expect(translations.vi.pinClear).toBe('Bỏ ghim (dùng mặc định)');
+    });
+  });
+
   describe('Agent and model picker (P4.13)', () => {
     const mkAgent = (
       id: string,
@@ -1740,5 +1880,21 @@ describe('Web UI 7 Canonical Screens', () => {
       expect(html).toContain('grid grid-cols-1');
       expect(html).not.toContain('break-words');
     });
+  });
+
+  it('ActivityLog, RunBlockView and ActivityLine are memo components (P5.8)', () => {
+    for (const c of [ActivityLog, RunBlockView, ActivityLine])
+      expect((c as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for('react.memo'));
+  });
+
+  it('a stable handler keeps its identity while it calls the latest function (P5.8)', () => {
+    const calls: string[] = [];
+    const ref = { current: (x: string) => void calls.push(`old:${x}`) };
+    const stable = stableHandler(ref);
+    stable('a');
+    ref.current = (x: string) => void calls.push(`new:${x}`);
+    stable('b');
+    expect(calls).toEqual(['old:a', 'new:b']);
+    expect(stableHandler(ref)).not.toBe(stable);
   });
 });

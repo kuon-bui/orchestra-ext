@@ -1,7 +1,13 @@
-// G4 driver (spec 2026-11-20-p4-design.md §5.7.4): the G4 scenario in VS Code with the mock agent, as a regression
-// test. Playwright `_electron` opens VS Code on a fresh sample repo; every click goes through a web-ui data-testid.
+// G4 driver (spec 2026-11-20-p4-design.md §5.7.4): the G4 scenario in VS Code, with the mock agent (--mock, a
+// regression test) or with the real agents (--real: Claude + 9router from the user's ~/.orchestra; costs quota, ask
+// the user first). Playwright `_electron` opens VS Code on a fresh sample repo; every click goes through a web-ui
+// data-testid.
 //
-//   node scripts/g4/run-g4.mjs --mock [--dev | --vsix <file>] [--ide-path <Code.exe>]
+//   node scripts/g4/run-g4.mjs (--mock | --real) [--dev | --vsix <file>] [--ide-path <Code.exe>]
+//
+// --real differs from --mock only where real agents need it: a real two-subtask task text, longer waits, every
+// permission question answered with "Allow once" (as in G2/G3), and README.md edited as soon as the task runs with a
+// subtask still implementing (real timing cannot promise that S1 is merged by then).
 //
 // 1. Creates a two-subtask task from the board (auto mode) and waits until a subtask card shows its last activity,
 //    S1 is merged and S2's implement run still works (the g4 mock scenario sleeps 15 s there).
@@ -15,15 +21,16 @@
 // Then grades the run with scripts/g4/evidence.mjs. Results: dist/g4-results/mock-<ts>/ (run.json, screenshots,
 // evidence.json, evidence.txt, console.log).
 //
-// --mock is the only automated mode: a temp ORCHESTRA_HOME declares `claude` and `9router` as the mock agent on
-// e2e/fixtures/scenarios/g4 and the built-in agy as not installed (scripts/g2/mock-home.mjs writeG4MockHome). The real
-// G4 run (Claude + 9router, ask the user first) follows the same steps by hand. The extension runs from source (--dev,
+// --mock: a temp ORCHESTRA_HOME declares `claude` and `9router` as the mock agent on e2e/fixtures/scenarios/g4 and the
+// built-in agy as not installed (scripts/g2/mock-home.mjs writeG4MockHome). --real uses the user's ORCHESTRA_HOME (or
+// ~/.orchestra) and its agents; the sample repo config (G1: planner claude, claude + 9router) is the same in both
+// modes. Results: dist/g4-results/<mock|real>-<ts>/. The extension runs from source (--dev,
 // the default; needs `pnpm run build:vscode`) or from a VSIX, always with the SEA core (`pnpm run build:sea`) and the
 // web-ui build (`pnpm run build:web`). Not part of `pnpm test`: it needs a GUI.
 //
 // On success VS Code and the core are closed. On a driver failure the driver stops, leaves VS Code, the core and every
 // file as they are, prints how to clean up, and exits 1.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,16 +39,36 @@ import { fileURLToPath } from 'node:url';
 import { repoHash } from '../../packages/core/src/util/paths.ts';
 import { TESTIDS } from '../../packages/web-ui/src/testids.ts';
 import { prepareSampleRepo } from '../g1/task.mjs';
-import { cleanupInstructions } from '../g2/driver-logic.mjs';
+import { cleanupInstructions, clickAnsweringPermissions } from '../g2/driver-logic.mjs';
 import { writeG4MockHome } from '../g2/mock-home.mjs';
 import { IDES, killTree, launchVsCode, SEA_CORE, vscodeWindow } from '../g2/vscode-launch.mjs';
 import { openBoard, runPaletteCommand, tid } from '../g2/webview.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const USAGE = 'Usage: node scripts/g4/run-g4.mjs --mock [--dev | --vsix <file>] [--ide-path <Code.exe>]';
+const USAGE = 'Usage: node scripts/g4/run-g4.mjs (--mock | --real) [--dev | --vsix <file>] [--ide-path <Code.exe>]';
 
 const TASK_TITLE = 'G4: two notes, continued after main_repo_modified';
 const TASK_DESCRIPTION = 'Write src/note.txt (S1) and src/other.txt (S2) in parallel.';
+/** The real run's task: small, two independent subtasks, one per agent, with tests (`npm test`, verify `node --test`). */
+const REAL_TASK_TITLE = 'G4: add clamp and slugify with unit tests';
+const REAL_TASK_DESCRIPTION = `Plan must split the work into exactly 2 independent subtasks (dependsOn: [] for both) with non-overlapping file paths:
+- Subtask S1 (preferredAgent: "claude"): implement clamp(value, min, max) in src/clamp.js and tests in test/clamp.test.js.
+- Subtask S2 (preferredAgent: "9router"): implement slugify(text) in src/slugify.js and tests in test/slugify.test.js.
+
+Run the tests with the plain command \`npm test\` only; other commands may be refused. Code and tests must follow every rule in docs/CONVENTIONS.md; reference that file in each subtask's acceptance criteria.
+
+Behaviour of clamp(value, min, max): returns value limited to the closed range [min, max]. Throws a TypeError if any argument is not a finite number, and a RangeError if min > max.
+
+Behaviour of slugify(text): lowercases the text, replaces every run of characters other than ASCII letters and digits with a single "-", and removes leading and trailing "-". Throws a TypeError if text is not a string.
+
+Reviewers must check every behaviour rule above and every rule in docs/CONVENTIONS.md, and return request_changes for any criterion that is not met.`;
+/** Waits (ms) per mode: real agents plan, implement and review for minutes. */
+const WAITS = {
+  mock: { live: 120_000, failed: 60_000, review: 180_000, completed: 60_000 },
+  real: { live: 30 * 60_000, failed: 30 * 60_000, review: 60 * 60_000, completed: 2 * 60_000 },
+};
+/** --real: when set, `node $G4_9ROUTER_CLI --check` must exit 0 before VS Code starts (prints nothing of the config). */
+const NINEROUTER_CLI = process.env.G4_9ROUTER_CLI;
 const STEPS = ['plan', 'approve', 'implement', 'integrate', 'result'];
 /** Three parallel runs: S1's review runs while S2's implement run still sleeps. */
 const ORCHESTRATION = {
@@ -57,6 +84,7 @@ try {
   ({ values } = parseArgs({
     options: {
       mock: { type: 'boolean', default: false },
+      real: { type: 'boolean', default: false },
       dev: { type: 'boolean', default: false },
       vsix: { type: 'string' },
       'ide-path': { type: 'string' },
@@ -71,10 +99,12 @@ if (values.help) {
   console.log(USAGE);
   process.exit(0);
 }
-if (!values.mock) {
-  console.error(`only --mock is automated; the real G4 run follows the same steps by hand (spec §5.7)\n${USAGE}`);
+if (values.mock === values.real) {
+  console.error(`pass exactly one of --mock and --real\n${USAGE}`);
   process.exit(2);
 }
+const mode = values.mock ? 'mock' : 'real';
+const waits = WAITS[mode];
 if (values.vsix && values.dev) {
   console.error(`--vsix and --dev are exclusive\n${USAGE}`);
   process.exit(2);
@@ -104,16 +134,35 @@ const log = (msg) => console.log(`[g4 +${((Date.now() - startedAt) / 1000).toFix
 // ---------------------------------------------------------------------------------------------------------------
 // 1. Mock home, sample repo, VS Code
 // ---------------------------------------------------------------------------------------------------------------
-const stamp = `mock-${Date.now()}`;
+const stamp = `${mode}-${Date.now()}`;
 const resultsDir = path.join(root, 'dist', 'g4-results', stamp);
 mkdirSync(resultsDir, { recursive: true });
 const tmpRoot = path.join(os.tmpdir(), `orchestra-g4-${stamp}`);
-const { home: mockHome } = writeG4MockHome(path.join(tmpRoot, 'orchestra-home'));
-log(`Mock ORCHESTRA_HOME: ${mockHome} (scenario g4)`);
+mkdirSync(tmpRoot, { recursive: true });
+let mockHome;
+if (mode === 'mock') {
+  ({ home: mockHome } = writeG4MockHome(path.join(tmpRoot, 'orchestra-home')));
+  log(`Mock ORCHESTRA_HOME: ${mockHome} (scenario g4)`);
+} else if (NINEROUTER_CLI) {
+  // The router's /v1/models sometimes answers slowly on the first call: up to three tries.
+  let check;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    check = spawnSync(process.execPath, [NINEROUTER_CLI, '--check'], { stdio: 'ignore', timeout: 60_000 });
+    if (check.status === 0) break;
+    log(`9router check attempt ${attempt} exited ${check.status ?? check.signal}`);
+  }
+  if (check.status !== 0) {
+    console.error(`9router check failed (node ${NINEROUTER_CLI} --check exited ${check.status ?? check.signal})`);
+    process.exit(1);
+  }
+  log('9router check passed.');
+}
+const dataHome = mockHome ?? process.env.ORCHESTRA_HOME ?? path.join(os.homedir(), '.orchestra');
+log(`ORCHESTRA_HOME: ${dataHome} (${mode})`);
 
-const repo = prepareSampleRepo({ config: { orchestration: ORCHESTRATION }, home: mockHome });
+const repo = prepareSampleRepo({ config: { orchestration: ORCHESTRATION }, ...(mockHome ? { home: mockHome } : {}) });
 const hash = repoHash(repo.path);
-const dbPath = path.join(mockHome, 'repos', hash, 'orchestra.db');
+const dbPath = path.join(dataHome, 'repos', hash, 'orchestra.db');
 log(`Sample repo: ${repo.path} (hash ${hash})`);
 
 log(`Launching ${ide.appName}`);
@@ -151,8 +200,24 @@ try {
   await screenshot('board');
 
   const loc = (selector) => frame.locator(selector).first();
-  const click = (selector, timeout = 10_000) => loc(selector).click({ timeout });
   const visible = (selector) => loc(selector).isVisible().catch(() => false);
+  const rawClick = (selector, timeout = 10_000) => loc(selector).click({ timeout });
+  /** Real agents may ask before a command: answered with "Allow once", as in G2/G3. Never shown with --mock. */
+  const permissions = [];
+  observed.permissions = permissions;
+  const answerPermission = async () => {
+    if (!(await visible(tid(TESTIDS.permissionAllowOnce)))) return false;
+    const prompt = ((await frame.locator(tid(TESTIDS.permissionPrompt)).first().locator('xpath=../..').textContent().catch(() => '')) ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    await screenshot(`permission-${permissions.length + 1}`);
+    await rawClick(tid(TESTIDS.permissionAllowOnce)).catch((err) => log(`permission click failed: ${err.message}`));
+    permissions.push(prompt);
+    log(`Permission answered with Allow once: ${prompt.slice(0, 160)}`);
+    await sleep(500);
+    return true;
+  };
+  const click = (selector) => clickAnsweringPermissions({ answerPermission, rawClick }, selector);
   const text = async (selector) =>
     ((await loc(selector).textContent({ timeout: 2_000 }).catch(() => null)) ?? '').replace(/\s+/g, ' ').trim();
 
@@ -161,6 +226,7 @@ try {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       if (page.isClosed() || frame.isDetached()) throw new Error('the VS Code window or the board webview went away');
+      await answerPermission();
       const value = await probe();
       if (value) return value;
       if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs / 1000} s waiting for ${what}`);
@@ -172,8 +238,8 @@ try {
   // 2. Create the task from the board
   // -------------------------------------------------------------------------------------------------------------
   await click(tid(TESTIDS.newTaskButton));
-  await loc(tid(TESTIDS.taskTitleInput)).fill(TASK_TITLE);
-  await loc(tid(TESTIDS.taskDescriptionInput)).fill(TASK_DESCRIPTION);
+  await loc(tid(TESTIDS.taskTitleInput)).fill(mode === 'real' ? REAL_TASK_TITLE : TASK_TITLE);
+  await loc(tid(TESTIDS.taskDescriptionInput)).fill(mode === 'real' ? REAL_TASK_DESCRIPTION : TASK_DESCRIPTION);
   await click(tid(TESTIDS.taskModeOption('auto')));
   await screenshot('create-form');
   await click(tid(TESTIDS.taskCreateSubmit));
@@ -213,10 +279,17 @@ try {
   // -------------------------------------------------------------------------------------------------------------
   // 3. Live progress, then break the task by editing the main repo while S2's implement run still works
   // -------------------------------------------------------------------------------------------------------------
-  const live = await waitFor('a last activity on a subtask card, S1 merged and S2 still working', 120_000, async () => {
-    await notIn(['failed', 'cancelled', 'awaiting_user_review', 'completed'], 'before README.md was edited');
+  // Mock: S1 merged while S2's implement run sleeps. Real: the task runs, a subtask card shows its last activity and a
+  // subtask still implements (which subtask finishes first is up to the agents).
+  const liveWhat =
+    mode === 'mock'
+      ? 'a last activity on a subtask card, S1 merged and S2 still working'
+      : 'the task running with a last activity on a subtask card and a subtask still implementing';
+  const live = await waitFor(liveWhat, waits.live, async () => {
+    const state = await notIn(['failed', 'cancelled', 'awaiting_user_review', 'completed'], 'before README.md was edited');
     const [s1, s2, last1, last2] = await Promise.all([subtaskState('S1'), subtaskState('S2'), subtaskLast('S1'), subtaskLast('S2')]);
-    if (s1 !== 'merged' || s2 !== 'in_progress' || !(last1 || last2)) return null;
+    if (!(last1 || last2)) return null;
+    if (mode === 'mock' ? s1 !== 'merged' || s2 !== 'in_progress' : state !== 'running' || ![s1, s2].includes('in_progress')) return null;
     return { s1, s2, last: { S1: last1, S2: last2 } };
   });
   observed.live = { ...live, stepBar: await stepBar() };
@@ -228,7 +301,7 @@ try {
   observed.readmeEditedAt = new Date().toISOString();
   log('Appended a line to README.md in the main repo.');
 
-  await waitFor('the failed card with Continue', 60_000, async () => {
+  await waitFor('the failed card with Continue', waits.failed, async () => {
     const state = await notIn(['awaiting_user_review', 'completed', 'cancelled'], 'after README.md was edited (the edit came too late)');
     return state === 'failed' && (await visible(inCard(TESTIDS.taskContinue(taskId))));
   });
@@ -258,7 +331,7 @@ try {
   log('Confirmed Continue.');
 
   let lastState = '';
-  await waitFor('awaiting_user_review after the continue', 180_000, async () => {
+  await waitFor('awaiting_user_review after the continue', waits.review, async () => {
     const state = await notIn(['failed', 'cancelled', 'completed'], 'after the continue');
     if (state && state !== lastState) {
       log(`Task state: ${state}`);
@@ -273,7 +346,10 @@ try {
   /** Opens the task's detail screen from its card and checks the tool-call log and review of both subtasks. */
   const checkDetail = async (when) => {
     await click(tid(TESTIDS.navTab('board')));
-    await click(card);
+    // Near the card's top-left corner: a click in the middle can land on a subtask row, which keeps its clicks to
+    // itself (stopPropagation) and does not open the detail screen. Real cards are tall enough for that.
+    await answerPermission();
+    await loc(card).click({ position: { x: 12, y: 12 }, timeout: 10_000 });
     await loc(tid(TESTIDS.taskDetail)).waitFor({ state: 'visible', timeout: 15_000 });
     const tools = (key) => frame.locator(`${tid(TESTIDS.subtaskBlock(key))} ${tid(TESTIDS.activityItem)}[data-kind="tool"]`);
     const counts = await waitFor(`tool-call log lines of S1 and S2 on the detail screen ${when}`, 20_000, async () => {
@@ -299,7 +375,7 @@ try {
   await click(tid(TESTIDS.reviewKeepBranch));
   log('Clicked Keep branch.');
   await click(tid(TESTIDS.navTab('board')));
-  await waitFor('completed after Keep branch', 60_000, async () => (await taskState()) === 'completed');
+  await waitFor('completed after Keep branch', waits.completed, async () => (await taskState()) === 'completed');
   log('Task state: completed');
   await screenshot('completed');
 
@@ -347,13 +423,13 @@ if (!failure) {
 // 6. run.json, then grade with evidence.mjs (read-only on the DB and the repo)
 // ---------------------------------------------------------------------------------------------------------------
 const summary = {
-  mode: 'mock',
+  mode,
   ide: ide.appName,
   ideExe,
   extension: vsix ?? 'dev',
   repo: repo.path,
   repoHash: hash,
-  dataHome: mockHome,
+  dataHome,
   db: dbPath,
   taskId: taskId ?? null,
   observed,
@@ -380,7 +456,7 @@ if (existsSync(dbPath)) {
   if (taskId) args.push('--task', taskId);
   log(`Grading: node ${args.join(' ')}`);
   const child = spawn(process.execPath, args, {
-    env: { ...process.env, ORCHESTRA_HOME: mockHome },
+    env: { ...process.env, ORCHESTRA_HOME: dataHome },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';

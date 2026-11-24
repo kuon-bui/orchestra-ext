@@ -80,9 +80,10 @@ Muốn chạy thử plugin từ mã nguồn trong một sandbox IDE: `pnpm run b
 - Core chết giữa chừng thì plugin khởi chạy lại với thời gian chờ tăng dần, và board hiện dải "Connecting to Orchestra core..." cho tới khi nối lại được.
 - **Tiến độ task, Chạy tiếp, chọn agent và model** (P4) là phần của web-ui dùng chung, nên board trong IntelliJ giống hệt VS Code, không cần thêm gì ở plugin (mô tả đầy đủ ở §2.5–2.7 của `usage-vscode.md`):
   - Thẻ task có thanh bước (Plan, Duyệt, Implement, Tích hợp, Kết quả) và dòng việc cuối cùng của từng subtask. Bấm thẻ mở màn chi tiết task với log hoạt động từng subtask, kế hoạch đã duyệt, review và tích hợp. Màn Hoạt động cũ không còn.
-  - Task `failed` có nút **Chạy tiếp** trên thẻ và màn chi tiết. Sau `main_repo_modified` hộp thoại hiện danh sách file đã đổi và bắt xác nhận trước khi chạy tiếp.
+  - Task `failed` có nút **Chạy tiếp** trên thẻ và màn chi tiết. Sau `main_repo_modified` hộp thoại hiện danh sách file đã đổi và bắt xác nhận trước khi chạy tiếp. Task có model đã ghim thì hộp thoại mở đầu bằng bước **Pinned models** (P5): mỗi loại run ghim một dòng, chọn **Keep** hoặc **Unpin (use default)**.
   - Form tạo task có ô chọn planner và phần **Advanced** để ghim model; bước duyệt kế hoạch hiện dự kiến model; màn Agent hiện model, tier và cooldown.
   - Thông báo balloon chưa có nút Chạy tiếp: mở board để làm.
+  - Agent headless (P5, CLI không có ACP, chỉ làm reviewer chỉ đọc) khai trong `~/.orchestra/config.json` như mô tả ở §2.8 của `usage-vscode.md`; plugin không cần gì thêm, màn Agent hiện "headless".
 
 ## 4. Kết nối trợ lý chat
 

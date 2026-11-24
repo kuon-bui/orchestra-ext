@@ -47,7 +47,7 @@ function time(ts: number): string | null {
   return ts > 0 ? new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
 }
 
-function ActivityLine({
+export const ActivityLine = React.memo(function ActivityLine({
   item,
   runActive,
   onOpenPermission,
@@ -160,13 +160,61 @@ function ActivityLine({
         </div>
       );
   }
-}
+});
+
+/**
+ * One run under a line naming it (kind, agent, model, state, cost) with Stop while it can be stopped, then its log.
+ * Memoized: a block the timeline kept (`reuseTimeline`) does not render again when another run gets a new line.
+ */
+export const RunBlockView = React.memo(function RunBlockView({
+  block: { run, items },
+  onCancelRun,
+  onOpenPermission,
+  t,
+}: {
+  block: RunBlock;
+  onCancelRun: (runId: string) => void;
+  onOpenPermission: (requestId: string) => void;
+  t: TranslationDict;
+}): React.ReactElement {
+  const active = isActiveRun(run);
+  return (
+    <div className="min-w-0 space-y-0.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 text-neutral-400">
+        <Badge variant={runVariant(run.state)}>{run.state}</Badge>
+        <span className="font-semibold text-neutral-200">{run.kind}</span>
+        <span>{run.agentId}</span>
+        {run.model && <span className="min-w-0 font-mono [overflow-wrap:anywhere]">{run.model}</span>}
+        {typeof run.costUsd === 'number' && <span className="text-emerald-400">${run.costUsd.toFixed(2)}</span>}
+        {active && (
+          <Button
+            size="sm"
+            variant="danger"
+            data-testid={TESTIDS.runCancel(run.id)}
+            onClick={() => onCancelRun(run.id)}
+          >
+            {t.stopRun}
+          </Button>
+        )}
+      </div>
+      {items.map((item, i) => (
+        <ActivityLine
+          key={`${item.seq}-${i}`}
+          item={item}
+          runActive={active}
+          onOpenPermission={onOpenPermission}
+          t={t}
+        />
+      ))}
+    </div>
+  );
+});
 
 /**
  * The log of some runs, oldest first, each under a line naming the run (kind, agent, model, state, cost) with Stop
  * while it can be stopped. The box scrolls on its own and follows new lines while it is scrolled to the bottom.
  */
-export function ActivityLog({
+export const ActivityLog = React.memo(function ActivityLog({
   blocks,
   onCancelRun,
   onOpenPermission,
@@ -197,41 +245,15 @@ export function ActivityLog({
       }}
       className="min-w-0 max-h-72 overflow-y-auto space-y-2 rounded bg-neutral-950/60 border border-neutral-800/60 p-2"
     >
-      {blocks.map(({ run, items }) => {
-        const active = isActiveRun(run);
-        return (
-          <div key={run.id} className="min-w-0 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 text-neutral-400">
-              <Badge variant={runVariant(run.state)}>{run.state}</Badge>
-              <span className="font-semibold text-neutral-200">{run.kind}</span>
-              <span>{run.agentId}</span>
-              {run.model && <span className="min-w-0 font-mono [overflow-wrap:anywhere]">{run.model}</span>}
-              {typeof run.costUsd === 'number' && (
-                <span className="text-emerald-400">${run.costUsd.toFixed(2)}</span>
-              )}
-              {active && (
-                <Button
-                  size="sm"
-                  variant="danger"
-                  data-testid={TESTIDS.runCancel(run.id)}
-                  onClick={() => onCancelRun(run.id)}
-                >
-                  {t.stopRun}
-                </Button>
-              )}
-            </div>
-            {items.map((item, i) => (
-              <ActivityLine
-                key={`${item.seq}-${i}`}
-                item={item}
-                runActive={active}
-                onOpenPermission={onOpenPermission}
-                t={t}
-              />
-            ))}
-          </div>
-        );
-      })}
+      {blocks.map((block) => (
+        <RunBlockView
+          key={block.run.id}
+          block={block}
+          onCancelRun={onCancelRun}
+          onOpenPermission={onOpenPermission}
+          t={t}
+        />
+      ))}
     </div>
   );
-}
+});

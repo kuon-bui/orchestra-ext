@@ -7,6 +7,7 @@ import type {
   PlanV1,
   ReviewRecord,
   ReviewV1,
+  RunKind,
   RunRecord,
   SubtaskRecord,
   SubtaskState,
@@ -25,7 +26,7 @@ import type { Clock } from '../util/clock.ts';
 import type { EventBus } from '../util/event-bus.ts';
 import { newId } from '../util/ids.ts';
 import { createKeyedMutex } from '../util/mutex.ts';
-import { resolvePins } from './model-pins.ts';
+import { checkClearModels, resolvePins } from './model-pins.ts';
 import type { PinContext, RawPins } from './model-pins.ts';
 import { validatePlanSemantics } from './plan-validate.ts';
 import {
@@ -85,6 +86,8 @@ export type ContinueTaskOptions = {
   plannerAgent?: string;
   /** Resolved pins, merged per run kind into the task's pins. */
   models?: ModelPins;
+  /** Run kinds whose stored pins are removed before `models` is merged (spec §8). */
+  clearModels?: RunKind[];
   /** The connection that asked to continue; named in the event. */
   client?: ClientRef;
 };
@@ -95,6 +98,43 @@ const REVIVE_REASON = 'revived on continue';
 
 const notFound = (what: string, id: string) =>
   new OrchestraError(ErrorCodes.NotFound, `${what} ${id} not found`);
+
+/** Task ids per `IN (…)` of the legacy-failure events query (SQLite caps bound variables). */
+const LEGACY_FAILURE_CHUNK = 500;
+
+/** A state that `failed` can go back to; anything else counts as unknown. */
+const validFailedFrom = (s: unknown): TaskState | undefined =>
+  TASK_TRANSITIONS.failed.includes(s as TaskState) ? (s as TaskState) : undefined;
+
+/** True when the row stores both a usable `failedFrom` and a `failedReason`: no events needed. */
+const failureIsStored = (task: TaskRow): boolean =>
+  validFailedFrom(task.failedFrom) !== undefined && task.failedReason !== undefined;
+
+/**
+ * `failedFrom`/`failedReason` of a failed task: the stored values, else derived for legacy rows from the
+ * last `task.state_changed` with `to: 'failed'` (its `from`; if that is `paused`, the `from` of the latest
+ * earlier event with `to: 'paused'`). `changes` are the task's `task.state_changed` payloads, oldest first.
+ * A state that `failed` cannot go back to counts as unknown.
+ */
+function deriveFailure(
+  task: TaskRow,
+  changes: Record<string, unknown>[],
+): { from?: TaskState; reason?: string } {
+  if (task.state !== 'failed') return {};
+  let from = validFailedFrom(task.failedFrom);
+  let reason = task.failedReason;
+  if (from === undefined || reason === undefined) {
+    const at = changes.findLastIndex((p) => p.to === 'failed');
+    const failure = changes[at];
+    if (failure) {
+      const derived =
+        failure.from === 'paused' ? changes.slice(0, at).findLast((p) => p.to === 'paused')?.from : failure.from;
+      from ??= validFailedFrom(derived);
+      if (typeof failure.reason === 'string') reason ??= failure.reason;
+    }
+  }
+  return { ...(from !== undefined ? { from } : {}), ...(reason !== undefined ? { reason } : {}) };
+}
 
 // Core-only columns stay out of the records that cross the RPC boundary.
 function toTaskRecord(row: TaskRow): TaskRecord {
@@ -141,6 +181,7 @@ export class TaskService {
       }
       // Before any git work, so a rejected pin leaves neither a task nor a branch.
       const models = await this.resolveTaskPins(input.models, input.plannerAgent);
+      await this.assertPlannerAgent(input.plannerAgent);
       const id = newId();
       const baseCommit = await this.workspace.headCommit();
       const integrationBranch = `${this.branchPrefix}${id}`;
@@ -210,6 +251,22 @@ export class TaskService {
       );
     }
     return models;
+  }
+
+  /**
+   * A task's `plannerAgent` must be a configured agent with the `planner` role (P5 spec §3: a headless
+   * agent never plans). InvalidParams otherwise, like `assertImplementer` in the engine. Does nothing
+   * without a `plannerAgent` or without the agent registry (nothing to check against).
+   */
+  async assertPlannerAgent(agentId: string | undefined): Promise<void> {
+    if (agentId === undefined || !this.modelPins) return;
+    const ctx = await this.modelPins();
+    if (ctx.agents(agentId)?.roles.includes('planner')) return;
+    throw new OrchestraError(
+      ErrorCodes.InvalidParams,
+      `agent ${agentId} cannot plan tasks: it is unknown or lacks the planner role`,
+      { agentId, role: 'planner' },
+    );
   }
 
   private async resolveModels(
@@ -301,11 +358,13 @@ export class TaskService {
   /**
    * Takes a `failed` task back to the state it failed from (P4 spec §5.3), in one transaction:
    * - InvalidState unless the task is `failed` and its `failedFrom` is known (`failedFromOf`).
-   * - Merges `budget` and `models` into the task's own and replaces `plannerAgent`; a new `plannerAgent`
+   * - Removes the pins of `clearModels` first (InvalidParams for an unknown kind or one also in `models`),
+   *   then merges `budget` and `models` into the task's own and replaces `plannerAgent`; a new `plannerAgent`
    *   without a new `plan` pin drops a stored `plan` pin of another agent.
    * - Unless the target is `draft`/`planning`, first revives the subtasks the failure interrupted
    *   (`reviveInterrupted`), then moves the task (`reason: 'user continue'`, payload `failedReason` and
-   *   the client). Branches, budget limits and the main-repo confirmation are for the engine to check.
+   *   the client; `clearedModels` when a pin was removed by `clearModels`). Branches, budget limits and the
+   *   main-repo confirmation are for the engine to check.
    */
   continueTask(taskId: string, options: ContinueTaskOptions = {}): Promise<TaskRecord> {
     return this.mutex.run(taskId, () =>
@@ -333,8 +392,13 @@ export class TaskService {
           options.models?.plan === undefined &&
           task.models?.plan !== undefined &&
           task.models.plan.agent !== options.plannerAgent;
-        if (options.models !== undefined || dropPlanPin) {
-          const models: ModelPins = { ...(task.models ?? {}), ...(options.models ?? {}) };
+        const clear =
+          options.clearModels !== undefined ? checkClearModels(options.clearModels, options.models) : [];
+        const clearedModels = clear.filter((kind) => task.models?.[kind] !== undefined);
+        if (options.models !== undefined || dropPlanPin || clearedModels.length > 0) {
+          const models: ModelPins = { ...(task.models ?? {}) };
+          for (const kind of clearedModels) delete models[kind];
+          Object.assign(models, options.models ?? {});
           if (dropPlanPin) delete models.plan;
           patch.models = models;
         }
@@ -349,6 +413,7 @@ export class TaskService {
             'user continue',
             {
               ...(failure.reason !== undefined ? { failedReason: failure.reason } : {}),
+              ...(clearedModels.length > 0 ? { clearedModels } : {}),
               ...(client?.clientKind ? { clientKind: client.clientKind } : {}),
               ...(client?.clientName ? { clientName: client.clientName } : {}),
             },
@@ -406,30 +471,37 @@ export class TaskService {
   }
 
   /**
-   * `failedFrom`/`failedReason` of a failed task: the stored values, else derived for legacy rows from the
-   * last `task.state_changed` with `to: 'failed'` (its `from`; if that is `paused`, the `from` of the latest
-   * earlier event with `to: 'paused'`). A state that `failed` cannot go back to counts as unknown.
+   * `failedFrom`/`failedReason` of a failed task (see `deriveFailure`). `changes` are the task's
+   * `task.state_changed` payloads when the caller already has them (`listTasks` reads them for a whole page);
+   * otherwise they are read, and only when something has to be derived.
    */
-  private failureOf(task: TaskRow): { from?: TaskState; reason?: string } {
+  private failureOf(task: TaskRow, changes?: Record<string, unknown>[]): { from?: TaskState; reason?: string } {
     if (task.state !== 'failed') return {};
-    const valid = (s: unknown): TaskState | undefined =>
-      TASK_TRANSITIONS.failed.includes(s as TaskState) ? (s as TaskState) : undefined;
-    let from = valid(task.failedFrom);
-    let reason = task.failedReason;
-    if (from === undefined || reason === undefined) {
-      const changes = this.payloadsOf(task.id, 'task.state_changed');
-      const at = changes.findLastIndex((p) => p.to === 'failed');
-      const failure = changes[at];
-      if (failure) {
-        const derived =
-          failure.from === 'paused'
-            ? changes.slice(0, at).findLast((p) => p.to === 'paused')?.from
-            : failure.from;
-        from ??= valid(derived);
-        if (typeof failure.reason === 'string') reason ??= failure.reason;
+    const read = changes ?? (failureIsStored(task) ? [] : this.payloadsOf(task.id, 'task.state_changed'));
+    return deriveFailure(task, read);
+  }
+
+  /**
+   * `task.state_changed` payloads (oldest first) of the failed rows that still need `failedFrom` or
+   * `failedReason` derived: one query per 500 ids instead of one per task.
+   */
+  private legacyFailureChanges(rows: TaskRow[]): Map<string, Record<string, unknown>[]> {
+    const byTask = new Map<string, Record<string, unknown>[]>();
+    const ids = rows.filter((r) => r.state === 'failed' && !failureIsStored(r)).map((r) => r.id);
+    for (let i = 0; i < ids.length; i += LEGACY_FAILURE_CHUNK) {
+      const chunk = ids.slice(i, i + LEGACY_FAILURE_CHUNK);
+      const found = this.store.db.sqlite
+        .prepare(
+          `SELECT task_id, payload_json FROM events WHERE type = 'task.state_changed' AND task_id IN (${chunk.map(() => '?').join(', ')}) ORDER BY seq`,
+        )
+        .all(...chunk) as { task_id: string; payload_json: string }[];
+      for (const r of found) {
+        const list = byTask.get(r.task_id) ?? [];
+        list.push((JSON.parse(r.payload_json) ?? {}) as Record<string, unknown>);
+        byTask.set(r.task_id, list);
       }
     }
-    return { ...(from !== undefined ? { from } : {}), ...(reason !== undefined ? { reason } : {}) };
+    return byTask;
   }
 
   /** Payloads of one event type of a task, oldest first; reads no other events (agent output stays unparsed). */
@@ -445,10 +517,14 @@ export class TaskService {
    * Only the RPC reads (`getTask(id, { progress: true })`, `listTasks`) ask for `withProgress`: the summary is
    * computed, never stored, and neither mutations nor the engine's internal `getTask` calls pay for it.
    */
-  private record(row: TaskRow, withProgress?: { subtasks: SubtaskRecord[]; runs: RunRecord[] }): TaskRecord {
+  private record(
+    row: TaskRow,
+    withProgress?: { subtasks: SubtaskRecord[]; runs: RunRecord[] },
+    changes?: Record<string, unknown>[],
+  ): TaskRecord {
     const record = toTaskRecord(row);
     if (row.state === 'failed') {
-      const failure = this.failureOf(row);
+      const failure = this.failureOf(row, changes);
       delete record.failedFrom;
       delete record.failedReason;
       if (failure.from !== undefined) record.failedFrom = failure.from;
@@ -791,12 +867,17 @@ export class TaskService {
     const limit = Math.min(Math.max(Math.trunc(input.limit ?? DEFAULT_PAGE), 1), MAX_PAGE);
     const rows = this.store.tasks.list({ state: input.state, limit: limit + 1, before: input.cursor });
     const page = rows.slice(0, limit);
+    const changes = this.legacyFailureChanges(page);
     return {
       items: page.map((row) =>
-        this.record(row, {
-          subtasks: this.store.subtasks.listByTask(row.id),
-          runs: this.store.runs.listByTask(row.id),
-        }),
+        this.record(
+          row,
+          {
+            subtasks: this.store.subtasks.listByTask(row.id),
+            runs: this.store.runs.listByTask(row.id),
+          },
+          changes.get(row.id) ?? [],
+        ),
       ),
       nextCursor: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
     };

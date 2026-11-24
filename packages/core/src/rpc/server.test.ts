@@ -1275,6 +1275,45 @@ describe('RpcServer', () => {
       },
     ]);
   });
+  it('task.continue hands clearModels to the engine', async () => {
+    const bus = createEventBus();
+    const taskService = new TaskService({
+      store: fx.store,
+      bus,
+      clock: systemClock,
+      workspace: new WorkspaceManager({ repoPath: repo.path, dataDir: repoDataDir(repo.path) }),
+    });
+    const continueTask = vi.fn<Engine['continueTask']>(async () => {});
+    server = await createRpcServer({
+      repoPath: repo.path,
+      token: TEST_TOKEN,
+      port: 0,
+      store: fx.store,
+      bus,
+      taskService,
+      engine: { continueTask } as unknown as Engine,
+      logger: createTestLogger(),
+    });
+    const ws = await connectWs(server.port);
+    await callRpc(ws, 1, 'hello', {
+      token: TEST_TOKEN,
+      clientName: 'cli',
+      clientVersion: '1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      workspaceRoot: repo.path,
+    });
+
+    await callRpc(ws, 2, 'task.continue', { taskId: fx.taskId, clearModels: ['review', 'fix'] });
+    await callRpc(ws, 3, 'task.continue', { taskId: fx.taskId });
+    expect(continueTask).toHaveBeenCalledTimes(2);
+    expect(continueTask).toHaveBeenNthCalledWith(
+      1,
+      fx.taskId,
+      expect.objectContaining({ clearModels: ['review', 'fix'] }),
+    );
+    expect(continueTask.mock.calls[1]![1]).not.toHaveProperty('clearModels');
+  });
+
   async function eventsServer(): Promise<WebSocket> {
     const bus = createEventBus();
     const taskService = new TaskService({

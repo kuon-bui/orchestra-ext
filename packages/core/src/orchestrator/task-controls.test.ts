@@ -52,6 +52,9 @@ beforeEach(() => {
       get: () => ({
         config: {
           version: 1,
+          agents: {
+            'custom-agent': { transport: 'acp', command: 'never-spawned', roles: ['implementer'], maxConcurrent: 1 },
+          },
           git: { keepBranches: false },
         },
         errors: [],
@@ -64,6 +67,10 @@ beforeEach(() => {
     },
     broker,
     logger,
+    // Nothing here may start an agent: health is answered by a stub.
+    registryOptions: {
+      probe: async () => ({ ready: true, installed: true, authenticated: 'unknown' }),
+    },
   });
   engine.start();
 });

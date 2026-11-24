@@ -15,7 +15,7 @@ Orchestra là một extension cho VS Code, Antigravity IDE và IntelliJ: ngườ
 - Người dùng luôn nắm quyền: duyệt thao tác nhạy cảm và duyệt diff cuối trước khi merge.
 
 ### Phạm vi bản 1.0
-Chạy cục bộ trên máy người dùng, một người dùng, một repo git mỗi workspace. Hỗ trợ ba agent: Claude Code, Codex CLI và Antigravity CLI đều qua ACP (agy có `agy acp` từ P3; chế độ headless để sau 1.0, xem mục 5). Chạy trên macOS, Linux và Windows.
+Chạy cục bộ trên máy người dùng, một người dùng, một repo git mỗi workspace. Hỗ trợ ba agent: Claude Code, Codex CLI và Antigravity CLI đều qua ACP (agy có `agy acp` từ P3). CLI khác không có ACP thêm được bằng cấu hình `transport: "headless"` làm reviewer chỉ đọc (P5, mục 5). Chạy trên macOS, Linux và Windows.
 
 ### Ngoài phạm vi
 Chạy agent trên cloud hoặc máy từ xa; nhiều người cùng thao tác một task; tự merge vào nhánh chính mà không qua duyệt; quản lý API key hoặc thanh toán thay cho agent (mỗi CLI dùng đăng nhập riêng của người dùng).
@@ -54,7 +54,7 @@ Bản 1.0 cần đủ 9 yêu cầu P0 để một task đi trọn vòng từ lú
 | FR-10 | Hủy, tạm dừng, tiếp tục task; khôi phục sau khi IDE hoặc core khởi động lại; chạy tiếp một task đã `failed` từ chỗ nó hỏng (P4), không làm lại từ đầu, không tạo task mới, không đổi tên nhánh, không duyệt lại kế hoạch | P1 |
 | FR-11 | Theo dõi token và chi phí theo agent và task (khi agent có báo cáo), cảnh báo khi vượt ngân sách | P1 |
 | FR-12 | Lưu lịch sử task và transcript; xuất báo cáo Markdown (phần xuất để sau 1.0) | P1 |
-| FR-13 | Thêm agent tùy chỉnh bằng cấu hình (ACP hoặc headless), không sửa code (để sau 1.0) | P1 |
+| FR-13 | Thêm agent tùy chỉnh bằng cấu hình, không sửa code. ACP: `transport: "acp"` (từ P1). Headless (P5): CLI không có ACP chạy làm reviewer chỉ đọc qua `transport: "headless"` (mục 5, HeadlessAdapter); headless làm planner hay implementer để sau | P1 |
 | FR-14 | Chế độ "hỏi cả nhóm": cùng một câu hỏi gửi nhiều agent và so sánh câu trả lời (để sau 1.0) | P2 |
 | FR-15 | MCP server orchestra-mcp với bộ tool ở mục 11, dùng được từ Claude Code, Codex và Copilot | P1 |
 | FR-16 | Lệnh "Kết nối với trợ lý chat": ghi cấu hình MCP và đoạn hướng dẫn cho từng trợ lý, gỡ được | P1 |
@@ -210,11 +210,45 @@ Core đóng vai client ACP: khởi chạy agent làm tiến trình con và nói 
 | `session/cancel` | Core → agent | Gửi khi người dùng hủy hoặc hết timeout |
 
 ### HeadlessAdapter
-**Cập nhật P3 (2026-11-18):** Antigravity CLI 1.5.x có ACP (`agy acp`), nên agy chạy qua `AcpAdapter` như Claude Code và Codex (bảng "Agent mặc định" bên dưới). `HeadlessAdapter` và `agy -p` cùng FR-13 để sau 1.0 (quyết định 2026-11-20); phần dưới đây là thiết kế cho lúc đó.
+**Cập nhật P5 (2026-11-21):** `HeadlessAdapter` (`packages/core/src/agents/headless/`) đã có, và FR-13 xong cho agent headless **chỉ làm reviewer chỉ đọc** (người dùng chốt). agy vẫn chạy qua ACP (`agy acp`, P3) và không có agent headless nào trong cấu hình mặc định. Thiết kế đầy đủ: `docs/superpowers/specs/2026-11-21-p5-design.md` §4.
 
-Dành cho CLI chưa có ACP, đầu tiên là Antigravity CLI. Adapter chạy `agy -p "<prompt>" --output-format stream-json` với `cwd` là worktree, đọc từng dòng JSON và chuyển thành `AgentEvent`. Parser nằm trong module riêng có bộ mẫu output, vì định dạng sự kiện có thể đổi theo phiên bản agy.
-Chế độ headless không hỏi quyền giữa chừng, nên agy mặc định chỉ nhận vai trò reviewer chỉ đọc. Adapter luôn áp hai mốc thời gian: không có output quá `idleTimeoutSec` thì dừng, và tổng thời gian quá `hardTimeoutSec` thì dừng, do đã có báo cáo `agy -p` treo khi chạy không có terminal. Phương án dự phòng là chạy agy trong pseudo-terminal (`node-pty`).
-Cùng adapter này dùng được cho CLI bất kỳ qua cấu hình: mẫu lệnh, kiểu output (`json`, `stream-json`, `text`) và cách lấy câu trả lời cuối.
+Dành cho CLI chưa có ACP: khai `transport: "headless"` trong `agents.<id>` là đủ, không sửa code. `startSession` không spawn gì; mỗi `prompt()` chạy CLI **một lần** với `cwd` là worktree (env của core cộng `env` của agent), chờ nó thoát rồi lấy câu trả lời. Không có tiến trình sống giữa hai lượt và `capabilities.loadSession` là `false`, nên vòng sửa sau review không bao giờ resume.
+
+- **Cách đọc output** (`output`, mặc định `stream-json`): `text` lấy cả stdout làm câu trả lời; `json` parse cả stdout (không parse được thì lấy khối JSON cuối) và lấy chuỗi ở `answerPath`; `stream-json` đọc từng dòng JSON, dòng nào có chuỗi ở `answerPath` thì giá trị đó là câu trả lời (dòng sau cùng thắng), dòng không parse được bị bỏ qua. `answerPath` là đường dẫn chấm (`a.b.c`), mặc định `result`. Câu trả lời rỗng coi như không có câu trả lời. Parser nằm riêng ở `output-parser.ts` và có bộ mẫu output vì định dạng có thể đổi theo phiên bản CLI.
+- **Cách gửi prompt**, theo thứ tự: một phần tử `args` chứa `{prompt}` thì thay bằng prompt; chứa `{promptFile}` thì core ghi prompt ra một file tạm **ngoài worktree** (thư mục `orchestra-prompt-*` trong `os.tmpdir()`), thay bằng đường dẫn tuyệt đối và xoá file khi lượt xong; không có cả hai thì prompt đi vào stdin rồi stdin đóng. Nên dùng stdin hoặc `{promptFile}` trên mọi hệ điều hành: lệnh không chạy qua shell nên không có vấn đề trích dẫn, nhưng đối số bị giới hạn độ dài dòng lệnh (Windows 32.767 ký tự, Linux 128 KiB mỗi đối số), và lượt hỏi lại (prompt đầu cộng câu trả lời trước) dễ vượt.
+- **Sự kiện:** chỉ một `message` mang câu trả lời cuối (khi có) rồi `done`. Không có `tool_call`, `usage` hay `permission_request`; stdout từng dòng đi vào transcript.
+- **Lỗi:** mã thoát khác 0 thì run `failed` với lỗi mang mã thoát và dòng stderr cuối (kể cả khi CLI đã in câu trả lời: một số CLI thoát 1 khi có cảnh báo, và lỗi thì không bị nuốt thành review rỗng); mã thoát 0 mà `json`/`stream-json` không có câu trả lời thì `HeadlessNoAnswerError` (thông điệp nêu `output`, `answerPath` và dòng stderr cuối). stdout giữ tối đa 16 MiB mỗi lượt, quá thì giết tiến trình và lỗi.
+- **Hai mốc thời gian:** không có byte stdout/stderr nào quá `idleTimeoutSec`, hoặc tổng quá `hardTimeoutSec` (mặc định `limits.runIdleTimeoutSec` và `limits.runHardTimeoutSec`) thì giết cả cây tiến trình và run lỗi `RunTimeoutError`. Hủy hoặc đóng session cũng giết cả cây. Phương án dự phòng nếu một CLI thật treo khi không có terminal là chạy nó trong pseudo-terminal (`node-pty`), để sau.
+- **Lượt hỏi lại** (khi review thiếu `review.v1`): CLI headless không nhớ hội thoại, nên tiến trình mới nhận prompt đầu, câu trả lời trước của agent và prompt hỏi lại, phân cách rõ. Prompt đầu luôn được gửi lại; lượt trước không có câu trả lời thì ghi `(no answer)`.
+- **Chi phí:** agent headless không báo token hay tiền, ngân sách task không tính phần của nó (như agy).
+- **Vai trò:** `roles` mặc định là `["reviewer"]` và vai trò duy nhất được nhận là `reviewer`. `planner`/`implementer` trong cấu hình bị bỏ, kèm ghi chú trong `hint` của health ("headless agents only review; ignored roles: …"); không báo lỗi cấu hình, để một dòng sai không làm hỏng cả workspace. Nếu `roles` chỉ liệt kê `planner`/`implementer` thì agent không còn vai trò nào (không dùng được, `hint` của health nói lý do); `["reviewer"]` là mặc định chỉ khi bỏ trống `roles`. Agent cũng phải có trong `roles.reviewers` thì scheduler mới chọn nó làm reviewer (xem ví dụ dưới). `subtask.retry {agentId}` và `subtask.reassign` từ chối (`InvalidParams`) agent không có vai trò `implementer`; `task.create` và `task.continue` từ chối (`InvalidParams`) `plannerAgent` không có vai trò `planner`, và agent chọn qua `roles.planner` mà thiếu vai trò đó thì planner làm task `failed` với lý do đọc được.
+- **Health:** lệnh không tìm thấy (`PATH`, hoặc đường dẫn tuyệt đối không có) là `unhealthy` kèm hướng dẫn cài CLI hoặc sửa `command`. Có `healthArgs` thì chạy lệnh với **chính các đối số đó** (chúng thay `args`, không nối thêm) trong giới hạn của health check: mã thoát 0 là `healthy` (dòng stdout đầu là `version`), khác 0 hoặc quá hạn là `unhealthy` kèm dòng stderr cuối. Không có `healthArgs` thì tìm thấy lệnh là `healthy`. `authenticated` luôn `unknown`. Health **không bao giờ** gửi prompt, vì kiểm health không được tốn hạn mức hay tạo hội thoại (bài học agy, P4.7).
+- **Chỉ đọc:** run review dùng mode `read_only`, nhưng CLI headless không hỏi quyền nên core không chặn được giữa chừng. Lớp chặn là `keepReadOnly` sau run (áp cho mọi reviewer): mọi file reviewer sửa hay commit trong worktree bị hoàn tác, không hoàn tác được thì run `failed`, nên thay đổi đó không bao giờ tới bước sửa hay merge. Lệnh mà CLI tự chạy **ngoài worktree** thì core không thấy; hãy bật chế độ chỉ đọc hoặc sandbox của chính CLI trong `args`.
+- **Tin cậy:** `command`/`args`/`env` của agent headless khai ở lớp repo đi qua cùng cơ chế duyệt tin cậy với agent ACP (mục 13).
+
+Ví dụ minh hoạ (đối số của từng CLI khác nhau; `{prompt}` có thể bỏ để prompt đi vào stdin):
+
+```json
+"gem": {
+  "transport": "headless",
+  "command": "gemini",
+  "args": ["-p", "{prompt}", "--output-format", "stream-json"],
+  "output": "stream-json",
+  "answerPath": "response",
+  "healthArgs": ["--version"],
+  "roles": ["reviewer"],
+  "idleTimeoutSec": 120,
+  "hardTimeoutSec": 900
+}
+```
+
+Scheduler chỉ chọn reviewer trong `roles.reviewers`, mà mặc định là `["claude", "codex"]` (`DEFAULT_CONFIG`) và danh sách khai trong cấu hình **thay** hẳn danh sách mặc định. Muốn agent headless được dùng, liệt kê nó cùng các agent muốn giữ:
+
+```json
+"roles": { "reviewers": ["claude", "codex", "gem"] }
+```
+
+Chưa có lần chạy với CLI thật nào (tốn hạn mức, phải chọn CLI cùng người dùng); các test dùng một CLI giả (`packages/core/src/agents/headless/test-cli.mjs`, `e2e/fixtures/headless-reviewer.mjs`).
 
 ### Agent mặc định
 
@@ -229,7 +263,7 @@ agy được ánh xạ chế độ quyền sang mode của nó: mọi chế đ�
 Gói adapter ACP được cài sẵn kèm core với phiên bản cố định, không tải bằng `npx …@latest` lúc chạy, để hành vi ổn định và tránh gói bị chèn mã độc.
 
 ### Kiểm tra sức khỏe
-Khi mở workspace, `AgentRegistry` kiểm tra từng agent: CLI có trong PATH, phiên bản, và với ACP thì gọi `initialize`. Agent không đạt sẽ hiện trạng thái "chưa sẵn sàng" kèm hướng dẫn cài đặt hoặc đăng nhập, và Scheduler không giao việc cho nó. Riêng `agy` (mỗi lần kiểm mở một session thật và để lại một cuộc hội thoại) chỉ được kiểm tự động khi nó được cần: có trong `roles`, là `plannerAgent`, có trong `models.*.agent` hoặc được giao cho một subtask của task đang chạy. Ngoài ra health của agy là `unknown` cho tới khi người dùng bấm Kiểm tra (`agents.check`).
+Khi mở workspace, `AgentRegistry` kiểm tra từng agent: CLI có trong PATH, phiên bản, và với ACP thì gọi `initialize`. Agent không đạt sẽ hiện trạng thái "chưa sẵn sàng" kèm hướng dẫn cài đặt hoặc đăng nhập, và Scheduler không giao việc cho nó. Riêng `agy` (mỗi lần kiểm mở một session thật và để lại một cuộc hội thoại) chỉ được kiểm tự động khi nó được cần: có trong `roles`, là `plannerAgent`, có trong `models.*.agent` hoặc được giao cho một subtask của task đang chạy. Ngoài ra health của agy là `unknown` cho tới khi người dùng bấm Kiểm tra (`agents.check`). Agent headless (P5) chỉ kiểm lệnh có tồn tại hoặc chạy `healthArgs`, không bao giờ gửi prompt (xem HeadlessAdapter ở trên); scheduler chỉ chạy vòng kiểm health khi có agent mà vòng đó bao phủ (`AgentRegistry.needsProbe()`), nên agy không được cần không còn làm tick nào tốn các vòng kiểm vô ích.
 
 ## 6. Mô hình dữ liệu và lưu trữ
 Trạng thái nằm trong một file SQLite cho mỗi repo, cộng một bảng `events` chỉ ghi thêm dùng để phát lại cho client và tra cứu lịch sử. ID dùng ULID để sắp xếp được theo thời gian.
@@ -534,12 +568,12 @@ Lời gọi đầu tiên phải là `hello` kèm token đọc từ `core.lock`; 
 | `task.list` | `state?`, `limit?`, `cursor?` | `items`, `nextCursor`; mỗi task có thể kèm `progress` (bước hiện tại, run và việc cuối cùng của từng subtask), và `failedFrom`/`failedReason` khi `failed` |
 | `task.get` | `taskId` | Task đầy đủ: kế hoạch, subtask, run, review |
 | `task.pause` / `task.resume` / `task.cancel` | `taskId` | — |
-| `task.continue` | `taskId`, `plannerAgent?`, `models?`, `budget?`, `confirmMainRepo?` | — ; chạy tiếp task `failed` (mục 7). `InvalidState` nếu task không `failed` hoặc không biết `failedFrom`, hoặc thiếu nhánh cần dùng (`missing_branches`, kèm danh sách nhánh); `InvalidParams` `confirm_main_repo` nếu lý do hỏng là `main_repo_modified` mà thiếu `confirmMainRepo: true` (kèm `changedFiles`, hoặc `changedFilesUnknown: true`); `budget_exceeded` nếu ngân sách đã chạm trần mà thiếu `budget` mới |
+| `task.continue` | `taskId`, `plannerAgent?`, `models?`, `clearModels?`, `budget?`, `confirmMainRepo?` | — ; chạy tiếp task `failed` (mục 7). `InvalidState` nếu task không `failed` hoặc không biết `failedFrom`, hoặc thiếu nhánh cần dùng (`missing_branches`, kèm danh sách nhánh); `InvalidParams` `confirm_main_repo` nếu lý do hỏng là `main_repo_modified` mà thiếu `confirmMainRepo: true` (kèm `changedFiles`, hoặc `changedFilesUnknown: true`); `budget_exceeded` nếu ngân sách đã chạm trần mà thiếu `budget` mới. `clearModels` (P5) là danh sách loại run (`plan`, `implement`, `review`, `fix`, `integrate_fix`) cần bỏ ghim model, xoá **trước** khi gộp `models`; `InvalidParams` nếu có tên không phải loại run hoặc một loại vừa có trong `clearModels` vừa được ghim lại bởi `models` (kể cả qua `all`). Engine kiểm trước mọi tác dụng phụ (dọn worktree, chụp mốc). Sự kiện `task.state_changed` của lần chạy tiếp có `clearedModels` (các loại thực sự bị bỏ ghim). Core cũ bỏ qua tham số này mà không báo lỗi |
 | `task.events` | `taskId`, `afterSeq?`, `limit?` (mặc định 500, tối đa 2000) | `events`, `nextSeq` (`null` ở trang cuối): sự kiện của riêng task, theo `seq` tăng dần; màn chi tiết task dùng nó thay cho `events.subscribe {sinceSeq: 0}` |
 | `plan.update` | `taskId`, `baseVersion`, `body` (plan.v1) | `version` mới |
 | `plan.approve` | `taskId`, `version` | — |
-| `subtask.retry` | `subtaskId`, `agentId?` | `runId` |
-| `subtask.reassign` | `subtaskId`, `agentId` | — |
+| `subtask.retry` | `subtaskId`, `agentId?` | `runId`; `InvalidParams` (`data {agentId, role: "implementer"}`) nếu `agentId` là agent lạ hoặc không có vai trò `implementer` (P5: agent headless chỉ làm reviewer) |
+| `subtask.reassign` | `subtaskId`, `agentId` | — ; `InvalidParams` với agent lạ hoặc không có vai trò `implementer`, như `subtask.retry` |
 | `subtask.skip` | `subtaskId`, `reason` | — |
 | `run.cancel` | `runId` | — |
 | `permission.respond` | `requestId`, `optionId` | — |
@@ -603,7 +637,7 @@ Hai client dùng chung một Web UI, và mỗi client chỉ làm bốn việc: k
 | Màn hình | Nội dung |
 |---|---|
 | Bảng task | Danh sách task, trạng thái, nút tạo task; mỗi thẻ có thanh bước (Plan, Duyệt, Implement, Tích hợp, Kết quả), một dòng việc cuối cùng cho từng subtask, và với task `failed` có lý do kèm nút Chạy tiếp (P4). Bấm thẻ mở màn Chi tiết task |
-| Tạo task | Mô tả, phạm vi thư mục, chế độ chạy, ngân sách, chọn planner; phần Nâng cao (gập sẵn) ghim agent và model cho từng loại run (P4) |
+| Tạo task | Mô tả, phạm vi thư mục, chế độ chạy, ngân sách, chọn planner; phần Nâng cao (gập sẵn) ghim agent và model cho từng loại run (P4). Agent headless (chỉ reviewer) chỉ xuất hiện ở lựa chọn của run review |
 | Duyệt kế hoạch | Bảng subtask sửa được: agent, phụ thuộc, vùng file, tiêu chí; cảnh báo vùng file chồng nhau; dự kiến model của từng subtask (`plan.forecast`: độ phức tạp, tier, model, nguồn) |
 | Chi tiết task (thay màn Dòng hoạt động từ P4) | Trạng thái, nhánh, chi phí so với ngân sách, thời gian, thanh bước, nút Pause/Resume/Chạy tiếp/Cancel; mỗi subtask một khối với log hoạt động theo run (tin nhắn, tool call, suy nghĩ gập sẵn, quyền, đổi model), review, nút Retry/Skip/Reassign/Stop run; khối Lập kế hoạch/Kế hoạch đã duyệt và khối Tích hợp. Dữ liệu từ `task.get` và `task.events` của riêng task, rồi sự kiện trực tiếp |
 | Duyệt quyền | Hộp thoại hiện lệnh hoặc file agent muốn đụng tới, các lựa chọn của agent |
@@ -669,7 +703,7 @@ Orchestra không tự làm khung chat mà cắm vào khung chat của trợ lý 
 | `orchestra_get_review` | `subtaskId` | `review.v1` mới nhất | `task.get` | Chỉ đọc |
 | `orchestra_get_result` | `taskId` | Danh sách file đổi, kết quả kiểm thử, tóm tắt từng subtask | `diff.list`, `task.get` | Chỉ đọc |
 | `orchestra_decide` | `taskId`, `decision` (keep_branch \| request_changes \| reject), `feedback?` | — | `review.decide` | Ghi, cần xác nhận |
-| `orchestra_control` | `taskId`, `action` (pause \| resume \| cancel \| continue), `confirmMainRepo?` | — | `task.pause` / `task.resume` / `task.cancel` / `task.continue` | Ghi |
+| `orchestra_control` | `taskId`, `action` (pause \| resume \| cancel \| continue), `confirmMainRepo?`, `clearModels?` | — | `task.pause` / `task.resume` / `task.cancel` / `task.continue` | Ghi |
 | `orchestra_open_in_board` | `taskId`, `view?` (board \| plan \| timeline \| diff) | — | `ui.reveal` (mới) | Điều hướng |
 
 Tool chỉ đọc khai báo `readOnlyHint: true` để trợ lý có thể cho chạy không cần hỏi; tool ghi để trợ lý hỏi người dùng theo cơ chế quyền của chính nó. `orchestra_decide` cố ý không có lựa chọn `merge`: gộp code chỉ làm được trong UI riêng, để một trợ lý bị prompt injection cũng không thể tự gộp.
@@ -830,13 +864,16 @@ Cấu hình gộp từ ba lớp theo thứ tự ưu tiên tăng dần: mặc đ�
 | Trường | Mặc định | Ý nghĩa |
 |---|---|---|
 | `agents.<id>.transport` | — | `acp` hoặc `headless` |
-| `agents.<id>.command`, `args`, `env` | — | Lệnh khởi chạy; `{prompt}` được thay bằng prompt với agent headless |
+| `agents.<id>.command`, `args`, `env` | — | Lệnh khởi chạy. Với agent headless: `{prompt}` trong `args` được thay bằng prompt, `{promptFile}` bằng đường dẫn file tạm chứa prompt (ngoài worktree, xoá sau lượt); không có cả hai thì prompt đi vào stdin. Nên dùng stdin hoặc `{promptFile}` trên mọi hệ điều hành (giới hạn độ dài dòng lệnh) |
 | `agents.<id>.output` | `stream-json` | Cách đọc output của agent headless: `json`, `stream-json`, `text` |
-| `agents.<id>.roles` | — | Vai trò agent được nhận |
+| `agents.<id>.answerPath` | `result` | Agent headless: đường dẫn chấm (`a.b.c`) tới câu trả lời cuối trong JSON (`json`, `stream-json`); bỏ qua với `text` |
+| `agents.<id>.healthArgs` | không có | Agent headless: đối số chạy khi kiểm health, thay hẳn `args` (ví dụ `["--version"]`). Không có thì health chỉ kiểm lệnh có tồn tại. Health không bao giờ gửi prompt |
+| `agents.<id>.idleTimeoutSec`, `hardTimeoutSec` | `limits.runIdleTimeoutSec`, `limits.runHardTimeoutSec` | Agent headless: không có output quá `idleTimeoutSec` giây, hoặc tổng quá `hardTimeoutSec` giây thì giết tiến trình và run lỗi |
+| `agents.<id>.roles` | `implementer` (headless: `reviewer`, chỉ khi bỏ trống `roles`) | Vai trò agent được nhận. Agent headless chỉ nhận `reviewer`; vai trò khác bị bỏ kèm ghi chú trong `hint` của health, không phải lỗi cấu hình; chỉ liệt kê vai trò bị bỏ thì agent không còn vai trò nào |
 | `agents.<id>.maxConcurrent` | 1 | Số run đồng thời tối đa của agent này |
 | `agents.<id>.model` | theo agent | Mô hình muốn dùng, nếu agent cho chọn |
 | `roles.planner` | `claude` | Agent lập kế hoạch |
-| `roles.implementers`, `roles.reviewers` | mọi agent có vai trò đó | Danh sách theo thứ tự ưu tiên |
+| `roles.implementers`, `roles.reviewers` | `["codex", "claude"]`, `["claude", "codex"]` | Danh sách theo thứ tự ưu tiên; scheduler chỉ chọn agent có trong danh sách và có vai trò đó. Danh sách khai trong cấu hình thay hẳn mặc định (mảng không gộp), nên agent mới như `agy` hay agent headless phải được liệt kê ở đây (hoặc subtask chọn `preferredAgent` với implementer) |
 | `orchestration.mode` | `step` | `step`: dừng chờ duyệt kế hoạch; `auto`: tự duyệt kế hoạch hợp lệ |
 | `orchestration.maxParallelRuns` | 3 | Tổng số run đồng thời của một task |
 | `orchestration.maxReviewRounds` | 2 | Số vòng sửa tối đa mỗi subtask |
@@ -917,7 +954,7 @@ Phần lớn kiểm thử chạy với agent giả lập `mock-agent`, không t�
 |---|---|---|
 | Unit | Máy trạng thái, Scheduler và đồ thị phụ thuộc, bộ xét quyền, kiểm schema, gộp cấu hình | Vitest |
 | Hợp đồng ACP | `AcpAdapter` với `mock-agent` chạy theo kịch bản: trả kế hoạch, sửa file, xin quyền, treo, thoát đột ngột, trả sai schema | Vitest + `mock-agent` |
-| Parser headless (sau 1.0) | `HeadlessAdapter` với output agy thu thập từ phiên bản thật | Snapshot test |
+| Parser và adapter headless (P5) | Parser ba kiểu output với bộ mẫu; `HeadlessAdapter` với CLI giả (`test-cli.mjs`: thay `{prompt}`/`{promptFile}`/stdin, timeout, mã thoát khác 0, tiến trình mồ côi, health ba nhánh); e2e với reviewer headless giả, gồm ca reviewer sửa file mà thay đổi bị hoàn tác. Chưa có mẫu output từ CLI thật | Vitest + CLI giả |
 | Git | `WorkspaceManager` trên repo tạm: worktree, gộp, xung đột, dọn dẹp | Vitest + repo git tạm |
 | Đầu-cuối core | Task đi trọn vòng với 3 `mock-agent`, gồm vòng sửa và lỗi tích hợp | Vitest |
 | Client VS Code | Lệnh, webview, cầu nối, mở diff | `@vscode/test-electron` |

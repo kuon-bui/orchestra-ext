@@ -41,6 +41,7 @@ export type SchedulerRegistry = Pick<
   | 'ids'
   | 'models'
   | 'ensureHealth'
+  | 'needsProbe'
   | 'healthState'
   | 'isHealthy'
   | 'activeRuns'
@@ -287,11 +288,9 @@ export class Scheduler {
       if (ready.length === 0) return;
 
       // Agents never probed, or whose launch settings changed (config reload) while this tick was busy,
-      // have unknown health. Probing covers only those; a probe already running is shared.
-      if (
-        healthRounds < MAX_HEALTH_ROUNDS &&
-        registry.ids().some((id) => registry.healthState(id) === 'unknown')
-      ) {
+      // have unknown health. Probing covers only those; a probe already running is shared. An on-demand agent
+      // nothing wants (agy) stays unknown on purpose and a probe would skip it, so it does not count.
+      if (healthRounds < MAX_HEALTH_ROUNDS && registry.needsProbe()) {
         healthRounds++;
         await registry.ensureHealth();
         continue;

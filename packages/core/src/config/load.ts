@@ -222,8 +222,8 @@ export function loadConfig(repoPath?: string, options: LoadConfigOptions = {}): 
 }
 
 /**
- * Builds AgentConfig array for AgentRegistry from LoadedConfig (headless agents included: the registry
- * lists them as not ready).
+ * Builds AgentConfig array for AgentRegistry from LoadedConfig (headless agents included: they only review,
+ * and their health check never sends a prompt).
  * Sets untrusted: true for agents listed in loaded.untrustedAgents
  * without mutating the underlying loaded.config.
  */
@@ -239,6 +239,15 @@ export function buildRegistryAgentConfigs(loaded: LoadedConfig): AgentConfig[] {
     // Inside the single executable the built-in launch carries args (`adapter <name>`) before any user args.
     // A headless `agy` (spec §12 example) shares the default command but is not the built-in ACP launch.
     const launch = builtin && isDefaultCommand && agent.transport === builtin.transport ? builtin : undefined;
+    // Headless agents only review (spec §4.1): other configured roles are dropped, not a config error.
+    const configured = agent.roles as AgentRole[] | undefined;
+    const headless = agent.transport === 'headless';
+    const roles: AgentRole[] = headless
+      ? configured
+        ? configured.filter((r) => r === 'reviewer')
+        : ['reviewer']
+      : (configured ?? ['implementer']);
+    const droppedRoles = headless && configured ? configured.filter((r) => r !== 'reviewer') : [];
     result.push({
       id,
       transport: agent.transport,
@@ -246,13 +255,24 @@ export function buildRegistryAgentConfigs(loaded: LoadedConfig): AgentConfig[] {
       args: launch?.args ? [...launch.args, ...(agent.args ?? [])] : agent.args,
       env: agent.env,
       ...(launch?.prepareEnv ? { prepareEnv: launch.prepareEnv } : {}),
-      roles: (agent.roles as AgentRole[]) ?? ['implementer'],
+      roles,
+      ...(droppedRoles.length > 0 ? { droppedRoles } : {}),
+      ...(headless
+        ? {
+            output: agent.output ?? 'stream-json',
+            ...(agent.answerPath !== undefined ? { answerPath: agent.answerPath } : {}),
+            ...(agent.healthArgs !== undefined ? { healthArgs: agent.healthArgs } : {}),
+            ...(agent.idleTimeoutSec !== undefined ? { idleTimeoutSec: agent.idleTimeoutSec } : {}),
+            ...(agent.hardTimeoutSec !== undefined ? { hardTimeoutSec: agent.hardTimeoutSec } : {}),
+          }
+        : {}),
       maxConcurrent: agent.maxConcurrent ?? 1,
       model: agent.model,
       modelTiers: agent.modelTiers,
       modelByKind: agent.modelByKind,
       sessionModes: agent.sessionModes,
-      hint: builtin?.hint,
+      // The hints describe the built-in ACP launch (`agy acp --login`, ...): not a headless agent of the same id.
+      hint: builtin && agent.transport === builtin.transport ? builtin.hint : undefined,
       untrusted: untrustedSet.has(id),
     });
   }

@@ -154,6 +154,7 @@ Nếu không cần quyết định gì, Chạy tiếp chạy luôn. Hộp thoạ
 
 | Tình huống | Hộp thoại |
 |---|---|
+| Task có model đã ghim (từ lúc tạo task hay lần Chạy tiếp trước) | Bước đầu tiên **Pinned models**: mỗi loại run đang ghim một dòng (loại, agent / model) với lựa chọn **Keep** (mặc định) hoặc **Unpin (use default)**. Bấm Chạy tiếp ở bước này gửi `clearModels` cho các dòng chọn bỏ ghim; các bước dưới đi tiếp như cũ. Vì vậy task có ghim luôn mở hộp thoại khi Chạy tiếp, để bạn có dịp bỏ ghim. Bỏ ghim `plan` rồi chọn model ở bước planner thì ghim mới thay ghim cũ. Core cũ (trước P5) bỏ qua `clearModels` nên task chạy tiếp với ghim cũ |
 | Task hỏng lúc lập kế hoạch | Chọn agent lập kế hoạch lại (mặc định planner cũ), có thể chọn model |
 | `main_repo_modified` (repo chính bị sửa trong lúc task chạy) | Hiện lý do và danh sách file đã đổi (hoặc "không liệt kê được"), rồi nút **Take the main repo and continue**: Chạy tiếp lấy repo chính hiện tại làm mốc mới. Core từ chối nếu thiếu xác nhận này |
 | Đã chạm trần ngân sách | Ô nâng giới hạn, như khi Resume sau pause (tiền đã tiêu vẫn tính) |
@@ -167,6 +168,47 @@ Chạy tiếp từ trợ lý chat: tool MCP `orchestra_control` có `action: con
 - **Duyệt kế hoạch:** dưới bảng subtask có **Model forecast** (core cung cấp `plan.forecast`): mỗi subtask có độ phức tạp, tier, model dự kiến và nguồn (ghim của task, kế hoạch, cấu hình, tự động, mặc định). Core cũ không có thì không hiện gì.
 - **Agent:** mỗi agent liệt kê model kèm tier và, nếu model đang bị cho nghỉ, giờ hết cooldown. agy chưa được kiểm hiện `unknown` ("health not checked yet") cho tới khi bạn bấm Kiểm tra.
 - **Màn chi tiết:** lần core đổi model hiện trong log ("Model A → B (lý do)").
+- **Bỏ ghim:** model đã ghim khi tạo task bỏ được ở bước **Pinned models** của hộp thoại Chạy tiếp (§2.6), hoặc từ trợ lý chat bằng `clearModels` (xem `usage-mcp.md`).
+
+### 2.8. Thêm agent headless làm reviewer
+
+CLI không có ACP thêm được bằng cấu hình, không sửa code (FR-13, P5). Agent headless **chỉ làm reviewer chỉ đọc**: mỗi lượt core chạy CLI một lần trong worktree của subtask, đọc câu trả lời từ output rồi lấy kết quả `review.v1` như với reviewer khác. Khai trong `~/.orchestra/config.json` (hoặc `.orchestra/orchestra.config.json` của repo, lúc đó phải duyệt tin cậy như mọi agent do repo khai):
+
+```json
+"agents": {
+  "gem": {
+    "transport": "headless",
+    "command": "gemini",
+    "args": ["-p", "{prompt}", "--output-format", "stream-json"],
+    "output": "stream-json",
+    "answerPath": "response",
+    "healthArgs": ["--version"],
+    "idleTimeoutSec": 120,
+    "hardTimeoutSec": 900
+  }
+},
+"roles": { "reviewers": ["claude", "codex", "gem"] }
+```
+
+Đối số trên chỉ để minh hoạ; xem `--help` của CLI bạn dùng. Chưa có lần chạy nào với CLI thật.
+
+| Trường | Mặc định | Ý nghĩa |
+|---|---|---|
+| `command`, `args`, `env` | — | Lệnh và đối số. `{prompt}` trong `args` được thay bằng prompt; `{promptFile}` bằng đường dẫn file tạm chứa prompt; không có cả hai thì prompt đi vào stdin |
+| `output` | `stream-json` | `text` (cả stdout là câu trả lời), `json` (một JSON), `stream-json` (mỗi dòng một JSON) |
+| `answerPath` | `result` | Đường dẫn chấm (`a.b.c`) tới câu trả lời cuối trong JSON; bỏ qua với `text` |
+| `healthArgs` | không có | Đối số khi bấm Check Health, **thay** `args` (ví dụ `["--version"]`). Không có thì chỉ kiểm lệnh có tồn tại. Kiểm tra không bao giờ gửi prompt |
+| `roles` | `["reviewer"]` (chỉ khi bỏ trống) | Chỉ `reviewer` được nhận; `planner`/`implementer` bị bỏ, màn Agent ghi chú "headless agents only review; ignored roles: …". Chỉ liệt kê `planner`/`implementer` thì agent không còn vai trò nào, không dùng được (ghi chú đó nói lý do). Chọn nó làm planner (`plannerAgent`, `roles.planner`) bị core từ chối |
+| `idleTimeoutSec`, `hardTimeoutSec` | `limits.runIdleTimeoutSec` (300), `limits.runHardTimeoutSec` (1800) | Không có output quá `idleTimeoutSec` giây, hoặc tổng quá `hardTimeoutSec` giây thì core giết cả cây tiến trình và run lỗi |
+
+Để agent được chọn làm reviewer, **phải** liệt kê nó trong `roles.reviewers` (ví dụ trên): mặc định là `["claude", "codex"]` và danh sách bạn khai thay hẳn mặc định, nên giữ `claude`/`codex` nếu vẫn muốn dùng chúng. Reviewer vẫn phải khác agent đã implement subtask khi `orchestration.requireDifferentReviewer` bật (mặc định). Các điều cần biết:
+
+- **Rủi ro chỉ đọc.** CLI headless không hỏi quyền, nên core không chặn được giữa chừng. Sau mỗi run review core hoàn tác mọi file CLI sửa hay commit trong worktree (không hoàn tác được thì run `failed`), nên thay đổi đó không bao giờ vào nhánh. Nhưng lệnh mà CLI tự chạy **ngoài worktree** (ghi file ở nơi khác, gọi mạng) thì core không thấy. Hãy bật chế độ chỉ đọc hoặc sandbox của chính CLI trong `args` nếu nó có.
+- **Độ dài prompt (mọi hệ điều hành):** lệnh không chạy qua shell nên không có vấn đề trích dẫn, nhưng đối số bị giới hạn độ dài dòng lệnh (Windows 32.767 ký tự, Linux 128 KiB mỗi đối số), và lượt hỏi lại gửi prompt đầu cộng câu trả lời trước. Prompt review dài dễ vượt: ưu tiên stdin (bỏ `{prompt}`) hoặc `{promptFile}`.
+- **Mã thoát khác 0 là lỗi**, kể cả khi CLI đã in câu trả lời: run `failed` kèm mã thoát và dòng stderr cuối. Mã thoát 0 mà không tìm thấy câu trả lời (`json`/`stream-json`, hoặc câu trả lời rỗng) cũng là lỗi (`HeadlessNoAnswerError`), thông điệp nêu `output`, `answerPath` và dòng stderr cuối để bạn sửa cấu hình.
+- Lượt hỏi lại khi review thiếu kết quả gửi lại prompt đầu cùng câu trả lời trước, vì CLI không nhớ hội thoại.
+- Agent headless không báo token hay chi phí, nên ngân sách task không tính phần của nó. Nó không có danh sách model, không ghim model được, và chỉ hiện ở lựa chọn của run review; màn Agent ghi "headless".
+- `subtask.retry`/`subtask.reassign` với agent không có vai trò implementer bị từ chối.
 
 ---
 

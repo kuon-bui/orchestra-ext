@@ -1444,6 +1444,15 @@ describe('task screen, live progress and continue (P4.9)', () => {
       expect(store.getState().notices).toEqual([]);
     });
 
+    it('sends clearModels (P5.10)', async () => {
+      const { store, calls } = setup({});
+      await store.getState().continueTask('t-1', { clearModels: ['review'] });
+      expect(calls.find((c) => c.method === 'task.continue')!.params).toEqual({
+        taskId: 't-1',
+        clearModels: ['review'],
+      });
+    });
+
     it('maps confirm_main_repo, with or without the file list', async () => {
       const a = setup({ 'task.continue': throwRpc(-32602, 'confirm_main_repo', { changedFiles: ['a.ts', 'b.ts'] }) });
       expect(await a.store.getState().continueTask('t-1')).toEqual({

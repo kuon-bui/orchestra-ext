@@ -275,6 +275,15 @@ describe('validateConfig', () => {
     expect(validateConfig(cfg).ok).toBe(true);
   });
 
+  it('accepts answerPath and healthArgs on a headless agent, and rejects an empty answerPath', () => {
+    const agent = { transport: 'headless', command: 'cli', answerPath: 'response', healthArgs: ['--version'] };
+    expect(validateConfig({ version: 1, agents: { x: agent } }).ok).toBe(true);
+    const errors = errorsOf(validateConfig({ version: 1, agents: { x: { ...agent, answerPath: '' } } }));
+    expect(errors.some((e) => e.startsWith('/agents/x/answerPath'))).toBe(true);
+    const bad = errorsOf(validateConfig({ version: 1, agents: { x: { ...agent, healthArgs: [1] } } }));
+    expect(bad.some((e) => e.startsWith('/agents/x/healthArgs'))).toBe(true);
+  });
+
   it('rejects an unknown tier and an unknown run kind in modelByKind', () => {
     const bad = {
       version: 1,

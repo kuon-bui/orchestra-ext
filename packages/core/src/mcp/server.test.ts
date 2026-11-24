@@ -686,6 +686,34 @@ describe('Orchestra MCP Server tools registration', () => {
       await close();
     });
 
+    it('continue passes clearModels only when given', async () => {
+      const calls: { method: string; params: unknown }[] = [];
+      const { client, close } = await connect((method, params) => {
+        calls.push({ method, params });
+        return null;
+      });
+      await client.callTool({
+        name: 'orchestra_control',
+        arguments: { taskId: 'task-9', action: 'continue', clearModels: ['implement'] },
+      });
+      await client.callTool({
+        name: 'orchestra_control',
+        arguments: { taskId: 'task-9', action: 'continue' },
+      });
+      expect(calls).toEqual([
+        { method: 'task.continue', params: { taskId: 'task-9', clearModels: ['implement'] } },
+        { method: 'task.continue', params: { taskId: 'task-9' } },
+      ]);
+      expect(calls[1]!.params).not.toHaveProperty('clearModels');
+      const bad = await client.callTool({
+        name: 'orchestra_control',
+        arguments: { taskId: 'task-9', action: 'continue', clearModels: ['bogus'] },
+      });
+      expect(bad.isError).toBe(true);
+      expect(calls).toHaveLength(2);
+      await close();
+    });
+
     it('continue names the metric on budget_exceeded and the branches on missing_branches', async () => {
       const { OrchestraError, ErrorCodes } = await import('@orchestra/protocol');
       const budget = await connect(() => {

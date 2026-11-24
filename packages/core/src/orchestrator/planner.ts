@@ -86,6 +86,10 @@ export class Planner {
     const agent = this.options.registry.config(agentId);
     if (!agent) return fail(`planning failed: planner agent '${agentId}' is not configured`);
     if (agent.untrusted) return fail(`planning failed: planner agent '${agentId}' is untrusted`);
+    // Spec §3: a headless agent (reviewers only) never plans, however it was chosen.
+    if (!agent.roles.includes('planner')) {
+      return fail(`planning failed: agent '${agentId}' does not have the planner role`);
+    }
 
     const worktreeInput = {
       taskId,
@@ -154,6 +158,12 @@ export class Planner {
       throw new OrchestraError(
         ErrorCodes.InvalidState,
         `planner agent '${agentId}' is unavailable or untrusted`,
+      );
+    }
+    if (!agent.roles.includes('planner')) {
+      throw new OrchestraError(
+        ErrorCodes.InvalidState,
+        `planner agent '${agentId}' does not have the planner role`,
       );
     }
 

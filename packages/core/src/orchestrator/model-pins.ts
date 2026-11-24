@@ -74,6 +74,24 @@ export function resolvePins(
   return pins;
 }
 
+/**
+ * Validates the run kinds a user wants to unpin (`task.continue` `clearModels`, spec §8) against the pins
+ * resolved from the same request: InvalidParams, with `{ kinds }`, for a name that is not a run kind and for a
+ * kind that is also pinned anew. Returns the kinds once each, in the order given.
+ */
+export function checkClearModels(clear: unknown, pinned: ModelPins | undefined): RunKind[] {
+  if (!Array.isArray(clear)) throw invalid('clearModels must be an array of run kinds', { kinds: [] });
+  const known: readonly string[] = RUN_KINDS;
+  const unknown = clear.filter((kind) => typeof kind !== 'string' || !known.includes(kind));
+  if (unknown.length > 0) throw invalid(`unknown run kind in clearModels: ${unknown.join(', ')}`, { kinds: unknown });
+  const kinds = [...new Set(clear as RunKind[])];
+  const both = kinds.filter((kind) => pinned?.[kind] !== undefined);
+  if (both.length > 0) {
+    throw invalid(`clearModels and models both name ${both.join(', ')}`, { kinds: both });
+  }
+  return kinds;
+}
+
 // The pins arrive over RPC unchecked: a wrong shape is the caller's error, not a crash.
 function checkShape(raw: unknown): void {
   const isObject = (v: unknown): v is Record<string, unknown> =>

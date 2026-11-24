@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentRole, ConfigV1, CoreEvent, HealthStatus, PlanV1, SubtaskState } from '@orchestra/protocol';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTempRepo } from '../../test/helpers/temp-repo.ts';
 import type { TempRepo } from '../../test/helpers/temp-repo.ts';
 import { AgentRegistry } from '../agents/registry.ts';
@@ -81,6 +81,7 @@ function world(
     excludedAgents?: SchedulerOptions['excludedAgents'];
     engagedSubtasks?: SchedulerOptions['engagedSubtasks'];
     taskModels?: SchedulerOptions['taskModels'];
+    wanted?: (id: string) => boolean;
   } = {},
 ): World {
   const agents = opts.agents ?? [
@@ -95,6 +96,7 @@ function world(
       const ready = health.get(c.id) ?? true;
       return { ready, installed: ready, authenticated: 'unknown' };
     },
+    ...(opts.wanted ? { wanted: opts.wanted } : {}),
   });
   const started: World['started'] = [];
   const startSubtask: StartSubtask = async (subtaskId, agentId) => {
@@ -553,6 +555,29 @@ describe('re-entrancy', () => {
     await w.scheduler.tick(task.id);
     await w.scheduler.tick(task.id);
     expect(w.probes.sort()).toEqual(['claude', 'codex']);
+  });
+
+  it('a tick with only an unwanted agy unknown does not probe', async () => {
+    const agents = [agent('claude', ['planner', 'implementer', 'reviewer']), agent('agy', ['reviewer'])];
+    const w = world({ agents, wanted: () => false });
+    await w.registry.ensureHealth(); // everything a default probe covers is now known; agy stays unknown
+    expect(w.registry.healthState('agy')).toBe('unknown');
+    const ensure = vi.spyOn(w.registry, 'ensureHealth');
+    const task = await runningTask(roots('S1'));
+    await w.scheduler.tick(task.id);
+    expect(ensure).not.toHaveBeenCalled();
+    expect(task.state('S1')).toBe('in_progress');
+  });
+
+  it('a tick still probes agy when it is wanted', async () => {
+    const agents = [agent('claude', ['planner', 'implementer', 'reviewer']), agent('agy', ['reviewer'])];
+    const w = world({ agents, wanted: (id) => id === 'agy' });
+    await w.registry.ensureHealth(['claude']);
+    const ensure = vi.spyOn(w.registry, 'ensureHealth');
+    const task = await runningTask(roots('S1'));
+    await w.scheduler.tick(task.id);
+    expect(ensure.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(w.registry.healthState('agy')).toBe('healthy');
   });
 
   it('releases the slot and leaves the subtask ready when startSubtask throws, retrying on the next tick', async () => {

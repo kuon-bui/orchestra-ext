@@ -6,6 +6,7 @@ import type {
   PlanForecast,
   PlanV1,
   ReviewDecision,
+  RunKind,
   TaskDetail,
   TaskBudget,
   TaskMode,
@@ -26,6 +27,8 @@ export type TaskDetailView = {
 export type ContinueOptions = {
   plannerAgent?: string;
   models?: ModelPins;
+  /** Run kinds whose stored pins the core removes (an older core ignores this). */
+  clearModels?: RunKind[];
   budget?: TaskBudget;
   confirmMainRepo?: boolean;
 };

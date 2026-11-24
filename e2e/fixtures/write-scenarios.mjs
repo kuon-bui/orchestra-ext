@@ -623,6 +623,13 @@ write('budget', 'mock-codex', {
 });
 write('budget', 'mock-reviewer', { 'review.json': reviewApprove });
 
+// P5.5 (e2e/core/headless-reviewer.test.ts): one subtask; the reviewer is a fake headless CLI, so no mock-reviewer.
+write('headless-review', 'mock-claude', {
+  'plan.json': plan1({ verify: [] }),
+  'implement-S1.json': implementNote,
+  'implement.json': implementNote,
+});
+
 // S1 and S2 in parallel; S2 sleeps 8 s before writing, so S1 is merged before the test modifies the main repo.
 write('continue', 'mock-claude', {
   'plan.json': planReviewFix2,

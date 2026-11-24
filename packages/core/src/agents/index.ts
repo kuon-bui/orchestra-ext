@@ -1,5 +1,7 @@
 export { AcpAdapter } from './acp/acp-adapter.ts';
 export type { AcpAdapterOptions } from './acp/acp-adapter.ts';
+export { HeadlessAdapter } from './headless/index.ts';
+export type { HeadlessAdapterOptions } from './headless/index.ts';
 export { AgentCrashedError, AgentRequestError, RunTimeoutError } from './errors.ts';
 export type { RunTimeoutKind } from './errors.ts';
 export type {

@@ -323,6 +323,42 @@ describe('Planner', () => {
     expect(failed.reason).toContain("planner agent 'ghost' is not configured");
   });
 
+  it('fails planning without running anything when the planner agent lacks the planner role', async () => {
+    const { planner, start } = harness('plan-ok', withPlanner('mock'), undefined, { roles: ['reviewer'] });
+    const task = await newTask();
+
+    const result = await planner.plan(task.id);
+
+    expect(result.state).toBe('failed');
+    expect(start).not.toHaveBeenCalled();
+    const failed = eventsOf(task.id, 'task.state_changed').at(-1)?.payload as { reason: string };
+    expect(failed.reason).toBe("planning failed: agent 'mock' does not have the planner role");
+  });
+
+  it('fails planning on a task plannerAgent without the planner role', async () => {
+    const { planner, start } = harness('plan-ok', withPlanner('claude'), undefined, { roles: ['reviewer'] });
+    const task = await newTask({ plannerAgent: 'mock' });
+
+    expect((await planner.plan(task.id)).state).toBe('failed');
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('refuses to amend with an agent that lacks the planner role', async () => {
+    const { planner, start } = harness('plan-ok');
+    const task = await newTask({ mode: 'auto' });
+    await planner.plan(task.id);
+    start.mockClear();
+    store.tasks.update(task.id, { plannerAgent: 'mock' });
+    const noRole = harness('plan-ok', withPlanner('mock'), undefined, { roles: ['reviewer'] });
+
+    const err = await noRole.planner.amend(task.id, 'more subtasks').catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(OrchestraError);
+    expect((err as OrchestraError).code).toBe(ErrorCodes.InvalidState);
+    expect((err as OrchestraError).message).toBe("planner agent 'mock' does not have the planner role");
+    expect(noRole.start).not.toHaveBeenCalled();
+  });
+
   it('rejects a task that is not a draft', async () => {
     const { planner } = harness('plan-ok');
     const task = await newTask();

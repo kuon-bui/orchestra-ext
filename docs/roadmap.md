@@ -174,7 +174,7 @@ Bản 1.0 dành cho chính người dùng, không nhắm phát hành rộng (ng�
 - **Sửa agy:** thông báo dịch vụ (ví dụ tài khoản bị khoá) coi như agent không dùng được; run chỉ đọc dùng mode `default` thay cho `plan`; health của agy chỉ thăm dò khi agy được cần.
 - **Vận hành:** task kẹt `running` được `recover()` chạy tiếp khi core mở repo (có e2e), `purgeOldTasks` theo `retentionDays`, log JSON xoay vòng (`util/log.ts`) đều đã có sẵn, P4 chỉ kiểm lại (xem `docs/decisions.md`, P4.15).
 
-**Để sau 1.0** (người dùng đồng ý 2026-11-20): `HeadlessAdapter` (`agy -p`) và FR-13; FR-14; bảng thống kê theo agent; xuất báo cáo Markdown (FR-12 phần xuất); kết nối trợ lý chat ở phạm vi người dùng và tự phát hiện trợ lý đã cài; lệnh "Xuất gói chẩn đoán"; kiểm tay trên DataGrip 2026.2; probe agy chỉ `initialize` (cần agy thật để kiểm).
+**Để sau 1.0** (người dùng đồng ý 2026-11-20; `HeadlessAdapter` và FR-13 cho reviewer chỉ đọc đã làm ở P5, còn lại để sau: agent headless làm planner hoặc implementer, `node-pty`): FR-14; bảng thống kê theo agent; xuất báo cáo Markdown (FR-12 phần xuất); kết nối trợ lý chat ở phạm vi người dùng và tự phát hiện trợ lý đã cài; lệnh "Xuất gói chẩn đoán"; kiểm tay trên DataGrip 2026.2; probe agy chỉ `initialize` (cần agy thật để kiểm).
 
 **Bỏ hẳn** (chỉ có ích khi phát hành cho người khác): JetBrains Marketplace và ký plugin (plugin vẫn cài từ zip trên GitHub Release); ký số và notarize macOS; kiểm tra khói hằng đêm với agent thật; rà soát điều khoản sử dụng của từng CLI.
 
@@ -183,6 +183,20 @@ Bản 1.0 dành cho chính người dùng, không nhắm phát hành rộng (ng�
 2. Một lần chạy thật trong VS Code trên `e2e/fixtures/sample-repo`, Claude + 9router: task hai subtask; theo dõi thanh bước và dòng việc cuối trên board; màn chi tiết có log và review; sửa một file tracked ở repo chính để task hỏng với `main_repo_modified`; hoàn tác, bấm Chạy tiếp và xác nhận; task tới `awaiting_user_review`, verify xanh, `keep_branch`; mở lại VS Code, board và màn chi tiết vẫn đủ.
 3. Bằng chứng chấm bằng `scripts/g4/evidence.mjs` (7 mục), kèm ảnh chụp. Driver hồi quy với mock agent: `node scripts/g4/run-g4.mjs --mock`.
 4. Người dùng xác nhận; không tự tuyên bố G4 đạt.
+
+### P5 · Agent headless làm reviewer và bốn sửa nhỏ sau P4 · code xong 2026-11-21, chờ cổng P5
+Nhánh `feat/p5` tách từ `feat/p4-g4` (`81c537d`; G4 thật chưa chạy, người dùng cho gác lại để làm P5). Thiết kế: `docs/superpowers/specs/2026-11-21-p5-design.md`, kế hoạch: `docs/superpowers/plans/2026-11-21-p5.md`, bàn giao: `docs/handover-p5.md`.
+
+**Làm trong P5**
+- **FR-13 + `HeadlessAdapter`:** CLI không có ACP khai bằng `transport: "headless"` chạy làm **reviewer chỉ đọc** (người dùng chốt: không làm planner hay implementer). Cấu hình thêm `answerPath`, `healthArgs`; prompt đi qua `{prompt}`, `{promptFile}` hoặc stdin; ba kiểu output (`text`, `json`, `stream-json`); hai mốc thời gian; health không bao giờ gửi prompt; thay đổi reviewer để lại trong worktree bị hoàn tác (`keepReadOnly`, như mọi reviewer). `subtask.retry`/`subtask.reassign` từ chối agent không có vai trò implementer. Xem spec mục 5 (HeadlessAdapter), mục 12 và `docs/usage-vscode.md` §2.8.
+- **Truy vấn N+1:** `task.list` suy `failedFrom`/`failedReason` của các task `failed` cũ bằng một truy vấn events (chia lô 500 id) thay vì một truy vấn mỗi task.
+- **Scheduler:** `AgentRegistry.needsProbe()`; một tick không còn chạy các vòng kiểm health vô ích khi agy không được cần.
+- **Timeline:** màn chi tiết task chỉ render lại run có thay đổi (`reuseTimeline` giữ identity của block, `React.memo`, handler ổn định).
+- **Bỏ ghim model:** `task.continue` nhận `clearModels?: RunKind[]`; hộp thoại Chạy tiếp có bước **Pinned models**; MCP `orchestra_control` `continue` nhận `clearModels`.
+
+**Không làm** (để sau): agent headless làm planner hoặc implementer, `node-pty`, ghim model cho agent headless, agent headless có sẵn trong cấu hình mặc định, cờ `hello.capabilities`.
+
+**Cổng P5:** (1) `pnpm run typecheck && pnpm run lint && pnpm test` xanh và `./gradlew test` xanh; (2) hội thoại agy giữ 28 trước và sau; (3) driver mock G4 vẫn PASS 7/7; (4) CI của PR P5 xanh trên 3 hệ điều hành; (5) người dùng xác nhận, không tự tuyên bố đạt. Lần chạy với CLI headless thật là tuỳ chọn và phải hỏi người dùng trước (chọn CLI cùng người dùng).
 
 **Tổng ước lượng cho 1 người + Claude Code:** khoảng 16–22 tuần. Sai số lớn nhất nằm ở P1 (độ ổn định của agent thật) và P3 (agy và IntelliJ).
 

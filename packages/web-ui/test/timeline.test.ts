@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CoreEvent, RunRecord, SubtaskRecord, TaskDetail, TaskRecord } from '@orchestra/protocol';
-import { buildTaskTimeline } from '../src/store/timeline.ts';
+import { buildTaskTimeline, reuseTimeline } from '../src/store/timeline.ts';
 
 const task: TaskRecord = {
   id: 't-1',
@@ -314,5 +314,89 @@ describe('buildTaskTimeline', () => {
         ],
       },
     ]);
+  });
+});
+
+describe('reuseTimeline', () => {
+  const detail = detailOf({
+    runs: [
+      run('r-a', 'implement', { subtaskId: 's-1', startedAt: 10, state: 'running' }),
+      run('r-b', 'implement', { subtaskId: 's-2', startedAt: 20, state: 'running' }),
+    ],
+  });
+  const base = [
+    out('r-a', { kind: 'message', channel: 'answer', text: 'A says' }),
+    out('r-a', { kind: 'tool_call', id: 'c1', title: 'read x', status: 'done' }),
+    out('r-b', { kind: 'message', channel: 'answer', text: 'B says' }),
+    out('r-b', { kind: 'tool_call', id: 'c2', title: 'edit y', status: 'running' }),
+  ];
+
+  it("a new event changes only its run's block", () => {
+    const a = buildTaskTimeline(detail, base);
+    const more = [...base, out('r-b', { kind: 'message', channel: 'thought', text: 'hmm' })];
+    const b = reuseTimeline(a, buildTaskTimeline(detail, more));
+
+    expect(b.subtasks[0]!.runs[0]).toBe(a.subtasks[0]!.runs[0]);
+    expect(b.subtasks[0]).toBe(a.subtasks[0]);
+    expect(b.subtasks[1]!.runs[0]).not.toBe(a.subtasks[1]!.runs[0]);
+    expect(b.subtasks[1]!.runs[0]!.items).toHaveLength(3);
+    expect(b.subtasks[1]!.runs[0]!.items[0]).toBe(a.subtasks[1]!.runs[0]!.items[0]);
+    expect(b.subtasks[1]!.runs[0]!.items[1]).toBe(a.subtasks[1]!.runs[0]!.items[1]);
+    expect(b.subtasks[1]!.runs[0]!.run).toBe(a.subtasks[1]!.runs[0]!.run);
+    expect(b.subtasks[1]!.subtask).toBe(a.subtasks[1]!.subtask);
+  });
+
+  it('a streamed chunk changes only the last item of that block', () => {
+    const a = buildTaskTimeline(detail, base);
+    const more = [...base, out('r-b', { kind: 'tool_call', id: 'c2', title: 'edit y', status: 'done' })];
+    const b = reuseTimeline(a, buildTaskTimeline(detail, more));
+    expect(b.subtasks[1]!.runs[0]!.items[0]).toBe(a.subtasks[1]!.runs[0]!.items[0]);
+    expect(b.subtasks[1]!.runs[0]!.items[1]).not.toBe(a.subtasks[1]!.runs[0]!.items[1]);
+    expect(b.subtasks[1]!.runs[0]!.items[1]).toMatchObject({ status: 'done' });
+  });
+
+  it('the same inputs twice give the previous timeline itself', () => {
+    const a = buildTaskTimeline(detail, base);
+    expect(reuseTimeline(a, buildTaskTimeline(detail, base))).toBe(a);
+  });
+
+  it('keeps unchanged planning, integration and review objects, and works without a previous timeline', () => {
+    const d = detailOf({
+      runs: [run('r-p', 'plan', { startedAt: 1 }), run('r-i', 'integrate_fix', { startedAt: 2 })],
+    });
+    const evs = [
+      out('r-p', { kind: 'message', channel: 'answer', text: 'plan' }),
+      ev('integration.result', { scope: 'attempt', attempt: 1, ok: true }),
+      ev(
+        'review.completed',
+        { reviewId: 'rv-1', subtaskId: 's-1', key: 'S1', round: 0, verdict: 'approve', issues: 0 },
+        'r-p',
+      ),
+    ];
+    const first = buildTaskTimeline(d, evs);
+    expect(reuseTimeline(null, first)).toBe(first);
+    const second = reuseTimeline(first, buildTaskTimeline(d, [...evs, out('r-i', { kind: 'message', channel: 'answer', text: 'fix' })]));
+    expect(second.planning).toBe(first.planning);
+    expect(second.subtasks[0]).toBe(first.subtasks[0]);
+    expect(second.subtasks[0]!.review).toBe(first.subtasks[0]!.review);
+    expect(second.integration.runs[0]).not.toBe(first.integration.runs[0]);
+    expect(second.integration.result).toBe(first.integration.result);
+  });
+
+  it('a message that grows (same seq) is replaced while the earlier items keep their identity', () => {
+    const first = out('r-a', { kind: 'tool_call', id: 'c1', title: 'read x', status: 'done' });
+    const say = out('r-a', { kind: 'message', channel: 'answer', text: 'Hello' });
+    const a = buildTaskTimeline(detail, [first, say]);
+    const b = reuseTimeline(
+      a,
+      buildTaskTimeline(detail, [first, say, out('r-a', { kind: 'message', channel: 'answer', text: ' world' })]),
+    );
+    const [oldItems, newItems] = [a.subtasks[0]!.runs[0]!.items, b.subtasks[0]!.runs[0]!.items];
+    expect(newItems).toHaveLength(2);
+    expect(newItems[0]).toBe(oldItems[0]);
+    expect(newItems[1]).not.toBe(oldItems[1]);
+    expect(newItems[1]).toMatchObject({ kind: 'answer', text: 'Hello world', seq: say.seq });
+    expect(b.subtasks[0]!.runs[0]).not.toBe(a.subtasks[0]!.runs[0]);
+    expect(b.subtasks[1]).toBe(a.subtasks[1]);
   });
 });
