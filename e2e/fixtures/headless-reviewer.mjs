@@ -4,6 +4,7 @@
 //   approve        approves, every acceptance criterion met
 //   edit-approve   first appends a line to README.md and creates REVIEWER_NOTE.txt in the cwd (the worktree), then
 //                  answers like `approve`: the core must discard those changes
+//   fail           prints a warning line on stderr and exits 1 without an answer
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 const mode = process.env.HEADLESS_REVIEW_MODE ?? 'approve';
@@ -13,6 +14,12 @@ await new Promise((resolve) => {
   process.stdin.on('data', () => {});
   process.stdin.on('end', resolve);
 });
+
+if (mode === 'fail') {
+  process.stderr.write('warning: first line\n');
+  process.stderr.write('error: quota exhausted for this key\n');
+  process.exit(1);
+}
 
 if (mode === 'edit-approve') {
   appendFileSync('README.md', 'reviewer was here\n');

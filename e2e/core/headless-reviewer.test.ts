@@ -21,7 +21,7 @@ describe('headless reviewer (core only)', () => {
     h = undefined;
   });
 
-  async function start(mode: 'approve' | 'edit-approve'): Promise<CoreHarness> {
+  async function start(mode: 'approve' | 'edit-approve' | 'fail'): Promise<CoreHarness> {
     return startCoreHarness({
       scenarioCase: 'headless-review',
       agents: (_home, caseRoot) => ({
@@ -77,6 +77,43 @@ describe('headless reviewer (core only)', () => {
 
     const completed = await harness.waitForEvent(taskId, 'review.completed');
     expect(payload(completed)).toMatchObject({ verdict: 'approve', reviewerAgent: REVIEWER });
+  }, 120_000);
+
+  it('a headless reviewer that exits non-zero fails its run with the exit code and the last stderr line', async () => {
+    h = await start('fail');
+    const harness = h;
+    const { taskId } = await harness.client.call('task.create', {
+      title: 'headless review fails',
+      description: 'a headless reviewer that exits 1',
+      mode: 'auto',
+    });
+    // The only reviewer failed, so nobody can review the subtask: it blocks (not silently approved or merged).
+    const deadline = Date.now() + 90_000;
+    let detail = await harness.client.call('task.get', { taskId });
+    while (detail.subtasks[0]?.state !== 'blocked' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 150));
+      detail = await harness.client.call('task.get', { taskId });
+    }
+    expect(detail.subtasks.map((s) => [s.key, s.state])).toEqual([['S1', 'blocked']]);
+    const blocked = harness.events.filter(
+      (e) => e.taskId === taskId && e.type === 'subtask.state_changed' && payload(e).to === 'blocked',
+    );
+    expect(blocked.map((e) => payload(e).reason)).toEqual(['no_reviewer']);
+    expect(detail.runs.filter((r) => r.kind === 'review')).toMatchObject([
+      { agentId: REVIEWER, state: 'failed' },
+    ]);
+
+    const ended = harness.events.filter(
+      (e) => e.taskId === taskId && e.type === 'run.ended' && payload(e).state === 'failed',
+    );
+    expect(ended).toHaveLength(1);
+    expect(payload(ended[0] as CoreEvent).error).toMatchObject({
+      kind: 'crash',
+      message: 'agent exited unexpectedly (exit code 1): error: quota exhausted for this key',
+      detail: { exitCode: 1, stderrTail: ['warning: first line', 'error: quota exhausted for this key'] },
+    });
+    // No verdict was ever recorded.
+    expect(harness.events.some((e) => e.taskId === taskId && e.type === 'review.completed')).toBe(false);
   }, 120_000);
 
   it('what a headless reviewer edits never reaches the branch', async () => {

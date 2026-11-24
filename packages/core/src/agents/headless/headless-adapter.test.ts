@@ -170,6 +170,8 @@ describe('output', () => {
     expect(error).toBeInstanceOf(AgentCrashedError);
     expect((error as AgentCrashedError).exitCode).toBe(1);
     expect((error as AgentCrashedError).stderrTail.join('\n')).toContain('boom');
+    // The reason the user reads carries the exit code and the last stderr line (spec 4.2).
+    expect((error as Error).message).toBe('agent exited unexpectedly (exit code 1): boom');
     await session.close();
   });
 
@@ -177,7 +179,7 @@ describe('output', () => {
     const a = new HeadlessAdapter({
       id: 'fake',
       command: process.execPath,
-      args: ['-e', 'console.log(\'{"other":1}\')'],
+      args: ['-e', 'console.log(\'{"other":1}\'); console.error("warn: first"); console.error("warn: last")'],
       output: 'json',
     });
     const session = await start(a);
@@ -185,8 +187,10 @@ describe('output', () => {
     expect(done(events)).toMatchObject({ stopReason: 'error', finalText: '' });
     expect(error).toBeInstanceOf(HeadlessNoAnswerError);
     expect(error).not.toBeInstanceOf(AgentCrashedError);
-    expect((error as Error).message).toBe('headless agent gave no answer (exit code 0, output json)');
-    expect((error as HeadlessNoAnswerError).stderrTail).toEqual([]);
+    expect((error as Error).message).toBe(
+      "headless agent gave no answer (exit code 0, output json, answerPath 'result'): warn: last",
+    );
+    expect((error as HeadlessNoAnswerError).stderrTail).toEqual(['warn: first', 'warn: last']);
   });
 
   it('stops and fails when stdout exceeds the output limit', async () => {

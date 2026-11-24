@@ -1,6 +1,7 @@
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import { describe, expect, it } from 'vitest';
 import { ModelSelectionError } from '../agents/errors.ts';
+import { HeadlessNoAnswerError } from '../agents/headless/headless-session.ts';
 import { classifyRunEnd } from './run-outcome.ts';
 
 const startError = (reason: string) => new OrchestraError(ErrorCodes.AgentUnavailable, reason);
@@ -40,6 +41,19 @@ describe('classifyRunEnd startup failures', () => {
           details: { some: 'details' },
         },
       },
+    });
+  });
+});
+
+describe('classifyRunEnd headless failures', () => {
+  it('keeps the stderr tail of a headless run that exited 0 without an answer', () => {
+    const error = new HeadlessNoAnswerError('json', 'result', ['warn: a', 'warn: b']);
+    const outcome = classifyRunEnd({ error, partialText: '' });
+    expect(outcome.state).toBe('failed');
+    expect(outcome.error).toEqual({
+      kind: 'other',
+      message: "headless agent gave no answer (exit code 0, output json, answerPath 'result'): warn: b",
+      detail: { stderrTail: ['warn: a', 'warn: b'] },
     });
   });
 });

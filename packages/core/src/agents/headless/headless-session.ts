@@ -55,13 +55,42 @@ export function buildInvocation(
   return used ? { args: out } : { args: out, stdin: prompt };
 }
 
-/** The CLI exited 0 but its output holds no answer (`json`/`stream-json`). A run failure with a readable reason. */
+/** The last non-empty stderr line, for the reason a user reads (spec 4.2); undefined when there is none. */
+function lastLine(stderrTail: readonly string[]): string | undefined {
+  return stderrTail.map((l) => l.trim()).findLast((l) => l !== '');
+}
+
+const withLastLine = (message: string, stderrTail: readonly string[]): string => {
+  const last = lastLine(stderrTail);
+  return last === undefined ? message : `${message}: ${last}`;
+};
+
+/**
+ * The CLI exited non-zero (some CLIs do so on warnings, even with an answer on stdout). An
+ * `AgentCrashedError` whose message also carries the last stderr line.
+ */
+export class HeadlessExitError extends AgentCrashedError {
+  constructor(exitCode: number | null, signal: string | null, stderrTail: string[]) {
+    super(exitCode, signal, stderrTail);
+    this.message = withLastLine(this.message, stderrTail);
+  }
+}
+
+/**
+ * The CLI exited 0 but its output holds no answer (`json`/`stream-json`). A run failure with a readable reason:
+ * what was expected (`output`, `answerPath`) and the last stderr line.
+ */
 export class HeadlessNoAnswerError extends Error {
   /** Last stderr lines, oldest first. */
   readonly stderrTail: string[];
 
-  constructor(output: HeadlessOutput, stderrTail: string[]) {
-    super(`headless agent gave no answer (exit code 0, output ${output})`);
+  constructor(output: HeadlessOutput, answerPath: string, stderrTail: string[]) {
+    super(
+      withLastLine(
+        `headless agent gave no answer (exit code 0, output ${output}, answerPath '${answerPath}')`,
+        stderrTail,
+      ),
+    );
     this.name = 'HeadlessNoAnswerError';
     this.stderrTail = stderrTail;
   }
@@ -151,11 +180,11 @@ export class HeadlessSession implements AgentSession {
         const { info, answer } = result;
         if (info.exitCode !== 0) {
           yield { kind: 'done', stopReason: 'error', finalText: answer ?? '' };
-          throw new AgentCrashedError(info.exitCode, info.signal, result.stderrTail);
+          throw new HeadlessExitError(info.exitCode, info.signal, result.stderrTail);
         }
         if (this.config.output !== 'text' && answer === undefined) {
           yield { kind: 'done', stopReason: 'error', finalText: '' };
-          throw new HeadlessNoAnswerError(this.config.output, result.stderrTail);
+          throw new HeadlessNoAnswerError(this.config.output, this.config.answerPath, result.stderrTail);
         }
         if (answer !== undefined) {
           this.lastAnswer = answer;

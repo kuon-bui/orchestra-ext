@@ -1,6 +1,7 @@
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
 import type { AgentEvent, RunState } from '@orchestra/protocol';
 import { AgentCrashedError, ModelSelectionError, RunTimeoutError } from '../agents/errors.ts';
+import { HeadlessNoAnswerError } from '../agents/headless/headless-session.ts';
 
 /**
  * `unavailable`: the agent cannot be launched at all (not installed, cannot be spawned). Other startup
@@ -71,6 +72,13 @@ export function classifyRunEnd({ done, error, partialText }: RunEnd): RunOutcome
         message: error.message,
         detail: { exitCode: error.exitCode, signal: error.signal, stderrTail: error.stderrTail },
       },
+    };
+  }
+  if (error instanceof HeadlessNoAnswerError) {
+    return {
+      ...base,
+      state: 'failed',
+      error: { kind: 'other', message: error.message, detail: { stderrTail: error.stderrTail } },
     };
   }
   if (error !== undefined) {
