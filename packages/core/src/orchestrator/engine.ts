@@ -641,7 +641,8 @@ export class Engine {
    * engine then takes up like a resume (`onTaskStateChanged`). Before the state changes it waits for the
    * failure's flows and cleanup to end and refuses, changing nothing:
    * - InvalidState unless the task is `failed` with a known `failedFrom`;
-   * - InvalidParams for pins `task.create` would refuse, and for a `clearModels` that is not a list of run
+   * - InvalidParams for pins `task.create` would refuse, for a `plannerAgent` that is unknown or lacks the
+   *   planner role, and for a `clearModels` that is not a list of run
    *   kinds or names a kind that `models` pins anew;
    * - InvalidParams `confirm_main_repo` after `main_repo_modified` without `confirmMainRepo`, with the
    *   changed files from the failure event (`changedFilesUnknown` when they could not be listed);
@@ -669,6 +670,7 @@ export class Engine {
       const { task, to } = failedTask();
       const plannerAgent = options.plannerAgent ?? task.plannerAgent;
       const models = await this.taskService.resolveTaskPins(options.models, plannerAgent);
+      await this.taskService.assertPlannerAgent(options.plannerAgent);
       const clearModels =
         options.clearModels !== undefined ? checkClearModels(options.clearModels, models) : undefined;
       if (task.failedReason?.startsWith(MAIN_REPO_MODIFIED) && options.confirmMainRepo !== true) {

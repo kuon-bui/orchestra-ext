@@ -181,6 +181,7 @@ export class TaskService {
       }
       // Before any git work, so a rejected pin leaves neither a task nor a branch.
       const models = await this.resolveTaskPins(input.models, input.plannerAgent);
+      await this.assertPlannerAgent(input.plannerAgent);
       const id = newId();
       const baseCommit = await this.workspace.headCommit();
       const integrationBranch = `${this.branchPrefix}${id}`;
@@ -250,6 +251,22 @@ export class TaskService {
       );
     }
     return models;
+  }
+
+  /**
+   * A task's `plannerAgent` must be a configured agent with the `planner` role (P5 spec §3: a headless
+   * agent never plans). InvalidParams otherwise, like `assertImplementer` in the engine. Does nothing
+   * without a `plannerAgent` or without the agent registry (nothing to check against).
+   */
+  async assertPlannerAgent(agentId: string | undefined): Promise<void> {
+    if (agentId === undefined || !this.modelPins) return;
+    const ctx = await this.modelPins();
+    if (ctx.agents(agentId)?.roles.includes('planner')) return;
+    throw new OrchestraError(
+      ErrorCodes.InvalidParams,
+      `agent ${agentId} cannot plan tasks: it is unknown or lacks the planner role`,
+      { agentId, role: 'planner' },
+    );
   }
 
   private async resolveModels(

@@ -1532,6 +1532,21 @@ describe('continue a failed task (P4.4)', () => {
     expect(taskOf(task.id).plannerAgent).toBeUndefined();
   });
 
+  it('continue refuses a plannerAgent that is unknown or lacks the planner role, changing nothing', async () => {
+    const h = startFailing();
+    const task = await failedTask(h);
+    for (const agentId of ['alpha', 'ghost']) {
+      await expect(
+        h.engine.continueTask(task.id, { plannerAgent: agentId, confirmMainRepo: true }),
+      ).rejects.toMatchObject({
+        code: ErrorCodes.InvalidParams,
+        data: { agentId, role: 'planner' },
+      });
+    }
+    expect(taskOf(task.id)).toMatchObject({ state: 'failed' });
+    expect(taskOf(task.id).plannerAgent).toBeUndefined();
+  });
+
   it('continue refuses a wrong clearModels before anything else is checked or changed', async () => {
     const h = startFailing();
     const task = await failedTask(h);

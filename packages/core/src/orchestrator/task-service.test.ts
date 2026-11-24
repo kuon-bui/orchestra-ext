@@ -280,6 +280,25 @@ describe('createTask', () => {
     expect(store.tasks.list()).toHaveLength(0);
   });
 
+  it('rejects a plannerAgent that is unknown or lacks the planner role before any side effect', async () => {
+    const roleCtx: PinContext = {
+      ...pinContext,
+      agents: (id) =>
+        id === 'worker'
+          ? { id, transport: 'headless', command: 'worker', roles: ['reviewer'], maxConcurrent: 1 }
+          : pinContext.agents(id),
+    };
+    const svc = makeService(undefined, () => roleCtx);
+    for (const agentId of ['worker', 'ghost']) {
+      const err = await rejection(svc.createTask(input({ plannerAgent: agentId })));
+      expect(err.code).toBe(ErrorCodes.InvalidParams);
+      expect(err.data).toEqual({ agentId, role: 'planner' });
+      expect(err.message).toBe(`agent ${agentId} cannot plan tasks: it is unknown or lacks the planner role`);
+    }
+    expect(store.tasks.list()).toHaveLength(0);
+    expect(repo.git(['branch', '--list', 'orchestra/*'])).toBe('');
+  });
+
   it('accepts a plan pin equal to plannerAgent', async () => {
     const task = await service.createTask(
       input({ plannerAgent: 'router', models: { plan: { agent: 'router', model: 'ds/a' } } }),
