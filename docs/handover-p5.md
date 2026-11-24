@@ -11,7 +11,7 @@ Tài liệu này nối tiếp `docs/handover-p4.md`. Nó ghi trạng thái sau k
 
 ## 1. Trạng thái
 
-- **Code P5.1 → P5.10 xong và đã qua review từng task.** P5.11 (tài liệu và file này) xong ở commit `docs(P5.11)`. Còn P5.12 (cổng P5: review toàn nhánh, full test, gradle, driver mock) do controller chạy.
+- **Code P5.1 → P5.10 xong và đã qua review từng task.** P5.11 (tài liệu và file này) xong ở commit `docs(P5.11)`. Review toàn nhánh (2026-11-24) đã có một đợt sửa (`fix(P5)` và `docs(P5)` ở bảng dưới). Còn phần còn lại của P5.12 (full test, gradle, driver mock, chờ người dùng xác nhận) do controller chạy.
 - **Cổng P5 chưa đạt và chưa được người dùng xác nhận.** Không ai được tự tuyên bố đạt.
 - **Chưa có lần chạy nào với CLI headless thật.** Mọi test dùng CLI giả (`packages/core/src/agents/headless/test-cli.mjs`, `e2e/fixtures/headless-reviewer.mjs`).
 - **Chưa push.** `feat/p5` không có upstream. Repo `kuon-bui/orchestra-ext` là công khai, nên phải hỏi người dùng trước khi push và mở PR.
@@ -34,7 +34,11 @@ Tài liệu này nối tiếp `docs/handover-p4.md`. Nó ghi trạng thái sau k
 | P5.8 | `39a5934`, `45b8780` | Timeline chỉ render lại run đổi (`reuseTimeline`, memo); handler ổn định |
 | P5.9 | `9b1ff70` | `task.continue` `clearModels` (core, RPC, MCP) |
 | P5.10 | `952749c` | Hộp thoại Chạy tiếp có bước "Pinned models" |
-| P5.11 | `docs(P5.11)` | Tài liệu và file này |
+| P5.11 | `fcb5858`, `06d01c8` | Tài liệu và file này; ghi rõ reviewer headless phải có trong `roles.reviewers` |
+| P5.12 (sửa sau review cuối) | `e2d8561` | `fix(P5): headless agents never plan`: planner từ chối agent thiếu vai trò `planner`; `task.create`/`task.continue` kiểm `plannerAgent` |
+| | `af42fe8` | `fix(P5): headless failure reasons carry the last stderr line`: `HeadlessExitError`, `HeadlessNoAnswerError` nêu `output`/`answerPath`, e2e reviewer thoát mã 1 |
+| | `596422d` | `fix(P5): review minors`: lượt hỏi lại luôn kèm prompt đầu, `runs.pid` null, hint built-in, test `KIND_ORDER` |
+| | `docs(P5)` | Sửa tài liệu cho khớp (spec, design, usage-vscode, decisions) và file này |
 
 Dùng `git log 81c537d..HEAD` làm nguồn đúng.
 
@@ -42,7 +46,7 @@ Dùng `git log 81c537d..HEAD` làm nguồn đúng.
 
 ## 2. Đã làm (tóm tắt)
 
-- **Agent headless làm reviewer (FR-13).** `transport: "headless"`, mỗi `prompt()` chạy CLI một lần trong worktree. Trường cấu hình: `command`, `args`, `env`, `output` (mặc định `stream-json`), `answerPath` (mặc định `result`), `healthArgs`, `idleTimeoutSec`, `hardTimeoutSec`, `roles` (mặc định và duy nhất `reviewer`; vai trò khác bị bỏ kèm ghi chú trong `hint` của health). Prompt đi qua `{prompt}`, `{promptFile}` (file tạm ngoài worktree, xoá sau lượt) hoặc stdin. `healthArgs` thay `args` khi kiểm health; không có thì health chỉ kiểm lệnh tồn tại; health không bao giờ gửi prompt. Câu trả lời rỗng coi như không có; stdout giữ tối đa 16 MiB mỗi lượt. Mã thoát khác 0 thì run lỗi kèm mã thoát và dòng stderr cuối; mã thoát 0 không có câu trả lời (`json`/`stream-json`) thì `HeadlessNoAnswerError`. Lượt hỏi lại gửi lại prompt đầu cùng câu trả lời trước. Không báo chi phí (ngân sách bỏ qua). Chỉ đọc nhờ `keepReadOnly` sau run (hoàn tác thay đổi, không được thì run `failed`); lệnh CLI chạy ngoài worktree core không thấy, nên tài liệu khuyên bật chế độ chỉ đọc hoặc sandbox của CLI trong `args`, và trên Windows dùng stdin hoặc `{promptFile}`. Chi tiết: spec mục 5 (HeadlessAdapter) và mục 12, `docs/usage-vscode.md` §2.8.
+- **Agent headless làm reviewer (FR-13).** `transport: "headless"`, mỗi `prompt()` chạy CLI một lần trong worktree. Trường cấu hình: `command`, `args`, `env`, `output` (mặc định `stream-json`), `answerPath` (mặc định `result`), `healthArgs`, `idleTimeoutSec`, `hardTimeoutSec`, `roles` (mặc định và duy nhất `reviewer`; vai trò khác bị bỏ kèm ghi chú trong `hint` của health). Prompt đi qua `{prompt}`, `{promptFile}` (file tạm ngoài worktree, xoá sau lượt) hoặc stdin. `healthArgs` thay `args` khi kiểm health; không có thì health chỉ kiểm lệnh tồn tại; health không bao giờ gửi prompt. Câu trả lời rỗng coi như không có; stdout giữ tối đa 16 MiB mỗi lượt. Mã thoát khác 0 thì run lỗi kèm mã thoát và dòng stderr cuối; mã thoát 0 không có câu trả lời (`json`/`stream-json`) thì `HeadlessNoAnswerError`. Thông điệp lỗi nêu mã thoát hoặc `output`/`answerPath`, kèm dòng stderr cuối. Lượt hỏi lại luôn gửi lại prompt đầu cùng câu trả lời trước (`(no answer)` khi lượt trước rỗng hoặc lỗi). Agent headless không bao giờ làm planner: planner làm task `failed` với lý do đọc được, `task.create`/`task.continue` từ chối `plannerAgent` thiếu vai trò `planner` (`InvalidParams`). Không báo chi phí (ngân sách bỏ qua). Chỉ đọc nhờ `keepReadOnly` sau run (hoàn tác thay đổi, không được thì run `failed`); lệnh CLI chạy ngoài worktree core không thấy, nên tài liệu khuyên bật chế độ chỉ đọc hoặc sandbox của CLI trong `args`, và dùng stdin hoặc `{promptFile}` trên mọi hệ điều hành (giới hạn độ dài dòng lệnh, không phải `cmd.exe`: core không chạy lệnh qua shell). Chi tiết: spec mục 5 (HeadlessAdapter) và mục 12, `docs/usage-vscode.md` §2.8.
 - **`subtask.retry {agentId}` và `subtask.reassign`** từ chối `InvalidParams` agent lạ hoặc không có vai trò `implementer`.
 - **Truy vấn N+1:** `task.list` suy `failedFrom`/`failedReason` của task `failed` cũ bằng một truy vấn mỗi 500 task.
 - **Scheduler:** `needsProbe()` thay `ids().some(unknown)`; agy không được cần không còn làm tick chạy ba vòng `ensureHealth()` vô ích.
@@ -62,7 +66,7 @@ pnpm run build:web && pnpm run build:sea && pnpm run build:vscode
 node scripts/g4/run-g4.mjs --mock                       # G4 mock PASS 7/7
 ```
 
-- `pnpm run typecheck && pnpm run lint && pnpm test` sau P5.10 (báo cáo của task): thoát 0, **127 file test, 2107 pass, 3 skip** (con số này có trước commit tài liệu P5.11, không tính lại). Trên Windows nó chạy khoảng 6 phút, nên chạy ở chế độ nền. P5.11 chỉ đổi tài liệu (chạy lại `typecheck` và `lint`). Gradle và driver mock G4 chưa chạy lại sau P5 (việc của P5.12).
+- `pnpm run typecheck && pnpm run lint && pnpm test` sau đợt sửa review cuối (2026-11-24): thoát 0, **127 file test, 2118 pass, 3 skip** (2121 test; đếm hội thoại agy vẫn 28; lần chạy đầu hỏng một test vì `task-service.test.ts` tạo task với `plannerAgent: 'claude'` lạ, đã đổi sang `router`) (trước đợt sửa, sau P5.10: 127 file, 2107 pass, 3 skip). Trên Windows nó chạy khoảng 6 phút, nên chạy ở chế độ nền. P5.11 chỉ đổi tài liệu (chạy lại `typecheck` và `lint`). Gradle và driver mock G4 chưa chạy lại sau P5 (việc của P5.12).
 - Chạy test tập trung: vào thư mục package rồi `pnpm vitest run <file>` (ví dụ `cd packages/core && pnpm vitest run src/agents/headless/`); dạng `pnpm vitest run packages/...` ở gốc không tìm thấy test. e2e: `cd e2e && pnpm vitest run core/headless-reviewer.test.ts`.
 - **Đếm file hội thoại của agy** trong `~/.gemini/antigravity-cli/conversations` trước và sau `pnpm test`: **phải giữ 28** (các báo cáo task đều thấy 28). Đổi tức là có test đã chạm agy thật; dừng lại và tìm nguyên nhân. Không test nào được chạy CLI thật, agy thật hay dùng mạng.
 - Test hay hỏng ngẫu nhiên trên Windows (EPERM khi dọn thư mục tạm, test nhạy với tải): xem `docs/handover-p4.md` §5. Trong P5 đã thấy `e2e/core` "4 pinned model unavailable" (EPERM) và "core restart mid-task" hỏng một lần; chạy riêng thì xanh.
@@ -84,6 +88,8 @@ node scripts/g4/run-g4.mjs --mock                       # G4 mock PASS 7/7
 
 **Ngoài phạm vi P5 (để sau):** agent headless làm planner hoặc implementer; `node-pty`; ghim model cho agent headless (`{model}` trong `args`); agent headless có sẵn trong cấu hình mặc định; cờ `hello.capabilities`; FR-14; thống kê theo agent; xuất báo cáo Markdown; probe agy chỉ `initialize` (cần agy thật). Các mục còn lại của `docs/handover-p4.md` §6 vẫn đúng, trừ bốn việc P5 đã làm (N+1, `needsProbe`, xoá ghim model, và `React.memo` cho timeline).
 
+**Từ review toàn nhánh, ghi lại và chưa sửa:** tiến trình của một lượt hỏi lại (headless) bắt đầu sau `started_at` hơn 30 giây, nên `defaultVerifyRunProcess` không giết được tiến trình mồ côi của lượt hỏi lại sau khi core crash. Xác suất thấp (cần core crash đúng giữa lượt hỏi lại), để sau.
+
 **Góp ý nhỏ từ review từng task (chưa sửa, theo task):**
 
 - P5.1/P5.4: ghi chú `droppedRoles` không hiện ở health của agent headless chưa được tin cậy (tin cậy trước là hợp lý); `subtask.retry` không kiểm lại vai trò của agent đang được giao khi không truyền `agentId` (scheduler đã lọc).
@@ -93,7 +99,7 @@ node scripts/g4/run-g4.mjs --mock                       # G4 mock PASS 7/7
 - P5.7: `preferredAgent: "agy"` của kế hoạch đã duyệt vẫn không tính là "cần" (decisions P5.7).
 - P5.8: ref được ghi trong lúc render ở `useStableHandler`, hook chưa có test riêng; không có test đếm số lần render (web-ui không có môi trường DOM); các lambda khác của `App` vẫn không ổn định (không tới `ActivityLog`).
 - P5.9: fixture của test thứ tự kiểm ở engine không phải `main_repo_modified`/ngân sách; chưa có test engine cho trường hợp trùng loại qua `all`.
-- P5.10: các chuyển bước có trạng thái (pins, planner, core) chưa có test (không có DOM); `KIND_ORDER` lặp `RUN_KINDS` mà không có test chống lệch.
+- P5.10: các chuyển bước có trạng thái (pins, planner, core) chưa có test (không có DOM).
 
 ---
 

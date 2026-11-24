@@ -198,14 +198,14 @@ CLI không có ACP thêm được bằng cấu hình, không sửa code (FR-13, 
 | `output` | `stream-json` | `text` (cả stdout là câu trả lời), `json` (một JSON), `stream-json` (mỗi dòng một JSON) |
 | `answerPath` | `result` | Đường dẫn chấm (`a.b.c`) tới câu trả lời cuối trong JSON; bỏ qua với `text` |
 | `healthArgs` | không có | Đối số khi bấm Check Health, **thay** `args` (ví dụ `["--version"]`). Không có thì chỉ kiểm lệnh có tồn tại. Kiểm tra không bao giờ gửi prompt |
-| `roles` | `["reviewer"]` (chỉ khi bỏ trống) | Chỉ `reviewer` được nhận; `planner`/`implementer` bị bỏ, màn Agent ghi chú "headless agents only review; ignored roles: …". Chỉ liệt kê `planner`/`implementer` thì agent không còn vai trò nào, không dùng được (ghi chú đó nói lý do) |
+| `roles` | `["reviewer"]` (chỉ khi bỏ trống) | Chỉ `reviewer` được nhận; `planner`/`implementer` bị bỏ, màn Agent ghi chú "headless agents only review; ignored roles: …". Chỉ liệt kê `planner`/`implementer` thì agent không còn vai trò nào, không dùng được (ghi chú đó nói lý do). Chọn nó làm planner (`plannerAgent`, `roles.planner`) bị core từ chối |
 | `idleTimeoutSec`, `hardTimeoutSec` | `limits.runIdleTimeoutSec` (300), `limits.runHardTimeoutSec` (1800) | Không có output quá `idleTimeoutSec` giây, hoặc tổng quá `hardTimeoutSec` giây thì core giết cả cây tiến trình và run lỗi |
 
 Để agent được chọn làm reviewer, **phải** liệt kê nó trong `roles.reviewers` (ví dụ trên): mặc định là `["claude", "codex"]` và danh sách bạn khai thay hẳn mặc định, nên giữ `claude`/`codex` nếu vẫn muốn dùng chúng. Reviewer vẫn phải khác agent đã implement subtask khi `orchestration.requireDifferentReviewer` bật (mặc định). Các điều cần biết:
 
 - **Rủi ro chỉ đọc.** CLI headless không hỏi quyền, nên core không chặn được giữa chừng. Sau mỗi run review core hoàn tác mọi file CLI sửa hay commit trong worktree (không hoàn tác được thì run `failed`), nên thay đổi đó không bao giờ vào nhánh. Nhưng lệnh mà CLI tự chạy **ngoài worktree** (ghi file ở nơi khác, gọi mạng) thì core không thấy. Hãy bật chế độ chỉ đọc hoặc sandbox của chính CLI trong `args` nếu nó có.
-- **Windows:** prompt review nhiều dòng qua `{prompt}` dễ hỏng khi lệnh là shim `.cmd`. Ưu tiên stdin (bỏ `{prompt}`) hoặc `{promptFile}`.
-- **Mã thoát khác 0 là lỗi**, kể cả khi CLI đã in câu trả lời: run `failed` kèm mã thoát và dòng stderr cuối. Mã thoát 0 mà không tìm thấy câu trả lời (`json`/`stream-json`, hoặc câu trả lời rỗng) cũng là lỗi (`HeadlessNoAnswerError`).
+- **Độ dài prompt (mọi hệ điều hành):** lệnh không chạy qua shell nên không có vấn đề trích dẫn, nhưng đối số bị giới hạn độ dài dòng lệnh (Windows 32.767 ký tự, Linux 128 KiB mỗi đối số), và lượt hỏi lại gửi prompt đầu cộng câu trả lời trước. Prompt review dài dễ vượt: ưu tiên stdin (bỏ `{prompt}`) hoặc `{promptFile}`.
+- **Mã thoát khác 0 là lỗi**, kể cả khi CLI đã in câu trả lời: run `failed` kèm mã thoát và dòng stderr cuối. Mã thoát 0 mà không tìm thấy câu trả lời (`json`/`stream-json`, hoặc câu trả lời rỗng) cũng là lỗi (`HeadlessNoAnswerError`), thông điệp nêu `output`, `answerPath` và dòng stderr cuối để bạn sửa cấu hình.
 - Lượt hỏi lại khi review thiếu kết quả gửi lại prompt đầu cùng câu trả lời trước, vì CLI không nhớ hội thoại.
 - Agent headless không báo token hay chi phí, nên ngân sách task không tính phần của nó. Nó không có danh sách model, không ghim model được, và chỉ hiện ở lựa chọn của run review; màn Agent ghi "headless".
 - `subtask.retry`/`subtask.reassign` với agent không có vai trò implementer bị từ chối.

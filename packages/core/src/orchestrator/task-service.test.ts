@@ -153,7 +153,7 @@ describe('createTask', () => {
   it('records HEAD as base commit, creates the integration branch and a draft task with its event', async () => {
     const head = repo.git(['rev-parse', 'HEAD']);
     const task = await service.createTask(
-      input({ scope: ['src'], budget: { maxUsd: 5 }, plannerAgent: 'claude' }),
+      input({ scope: ['src'], budget: { maxUsd: 5 }, plannerAgent: 'router' }),
     );
 
     expect(task).toMatchObject({
@@ -165,7 +165,7 @@ describe('createTask', () => {
       integrationBranch: `orchestra/${task.id}`,
       scope: ['src'],
       budget: { maxUsd: 5 },
-      plannerAgent: 'claude',
+      plannerAgent: 'router',
       createdAt: clock.now(),
     });
     expect(repo.git(['rev-parse', task.integrationBranch])).toBe(head);
@@ -179,7 +179,7 @@ describe('createTask', () => {
     expect(rest).toEqual([]);
     expect(created).toMatchObject({
       type: 'task.created',
-      payload: { baseCommit: head, integrationBranch: task.integrationBranch, plannerAgent: 'claude' },
+      payload: { baseCommit: head, integrationBranch: task.integrationBranch, plannerAgent: 'router' },
     });
     expect(emitted).toEqual([created]);
   });
