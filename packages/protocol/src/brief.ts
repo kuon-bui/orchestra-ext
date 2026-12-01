@@ -43,7 +43,8 @@ const PHRASE_PATTERNS = VAGUE_PHRASES.map(
 
 /** Something a reviewer can check: a quoted or code string, a number, an identifier, a path, a call. */
 const ANCHOR_PATTERNS: readonly RegExp[] = [
-  /[`"“”]/, // single quotes are left out: they are apostrophes in "don't"
+  /[`"“”]/,
+  /(?<![\p{L}\p{N}])'[^'\n]+'(?![\p{L}\p{N}])/u, // 'quoted', but not the apostrophe of "don't"
   /\d/,
   /\b[a-z][a-z0-9]*[A-Z]\w*/, // camelCase
   /\b[A-Z][a-z0-9]+[A-Z]\w*/, // PascalCase of two or more parts

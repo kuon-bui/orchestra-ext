@@ -54,8 +54,11 @@ type Attempt =
 
 const BRIEF_HEADER = 'Your plan is valid, but some subtask briefs are too vague';
 
-/** Asks the planner to rewrite the vague parts of its subtask briefs (spec 2026-12-01-brief-quality §4.2). */
-export function buildBriefCorrectionPrompt(briefs: BriefWarning[]): string {
+/**
+ * Asks the planner to rewrite the vague parts of its subtask briefs (spec 2026-12-01-brief-quality §4.2).
+ * Every attempt is a new session, so the plan to rewrite is quoted in full.
+ */
+export function buildBriefCorrectionPrompt(briefs: BriefWarning[], plan: PlanV1): string {
   return [
     `${BRIEF_HEADER} for the agents that will implement them:`,
     '',
@@ -65,6 +68,12 @@ export function buildBriefCorrectionPrompt(briefs: BriefWarning[]): string {
     'what you read. Rewrite the listed fields with the exact names, paths, values and messages involved: give',
     'every subtask the paths it may edit and every acceptance criterion something a reviewer can check in the',
     'code. Keep the rest of the plan as it is.',
+    '',
+    'Your plan was:',
+    '',
+    '```json',
+    JSON.stringify(plan, null, 2),
+    '```',
     '',
     'End your final message with the whole corrected plan as one JSON object in a ```json block conforming to',
     '`orchestra/plan.v1`, with no changes to the repository.',
@@ -79,14 +88,23 @@ export function buildBriefCorrectionPrompt(briefs: BriefWarning[]): string {
 class BriefGate {
   private retried = false;
   fallback: Planned | undefined;
+  private readonly kept: ReadonlySet<string>;
+
+  /**
+   * @param kept keys of subtasks carried over from an approved plan: an amend must not change them (approval
+   *   keeps their stored spec anyway), so their warnings never cause a rewrite.
+   */
+  constructor(kept: ReadonlySet<string> = new Set()) {
+    this.kept = kept;
+  }
 
   /** The correction for the next attempt when `planned` should be rewritten; undefined to accept it. */
   check(planned: Planned, round: number): string | undefined {
-    const { briefs } = planned.warnings;
+    const briefs = planned.warnings.briefs.filter((b) => !this.kept.has(b.key));
     if (briefs.length === 0 || this.retried || round >= MAX_PLAN_ATTEMPTS - 1) return undefined;
     this.retried = true;
     this.fallback = planned;
-    return buildBriefCorrectionPrompt(briefs);
+    return buildBriefCorrectionPrompt(briefs, planned.plan);
   }
 }
 
@@ -223,7 +241,7 @@ export class Planner {
     let planned: Planned | undefined;
     let lastErrors: string[] = [];
     let attempts = 0;
-    const briefGate = new BriefGate();
+    const briefGate = new BriefGate(new Set(latestPlan.body.subtasks.map((s) => s.key)));
 
     try {
       worktree = await this.options.workspace.createWorktree(worktreeInput);

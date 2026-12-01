@@ -53,6 +53,8 @@ describe('findVagueBriefs', () => {
       'Shows "Saved" properly',
       'GreetingCard renders properly',
       'format(x) works as expected',
+      "Shows the 'Saved' toast properly",
+      "Prints 'Hello, world' correctly",
     ]) {
       expect(flagged(criterion), criterion).toEqual([]);
     }
@@ -62,6 +64,11 @@ describe('findVagueBriefs', () => {
     for (const criterion of ['Rejects incorrectly formatted input', 'Flags improperly nested tags']) {
       expect(flagged(criterion), criterion).toEqual([]);
     }
+  });
+
+  it('does not take an apostrophe for a quoted string', () => {
+    expect(flagged("It doesn't crash and works correctly")).toHaveLength(1);
+    expect(flagged("The user's settings are saved properly")).toHaveLength(1);
   });
 
   it('matches phrases case-insensitively', () => {
