@@ -351,6 +351,34 @@ describe('Web UI 7 Canonical Screens', () => {
     expect(html).toContain('Approve &amp; Start Execution');
   });
 
+  const briefScreen = (subtask: { paths: string[]; acceptance: string[] }) =>
+    renderToString(
+      <PlanApprovalScreen
+        task={sampleTask}
+        plan={{
+          summary: 's',
+          subtasks: [{ key: 'S1', title: 'T', description: 'Add a.ts.', dependsOn: [], ...subtask }],
+        }}
+        version={1}
+        onApprove={() => Promise.resolve()}
+        onEdit={() => {}}
+        t={t}
+      />,
+    );
+
+  it('PlanApprovalScreen shows vague brief warnings', () => {
+    const html = briefScreen({ paths: [], acceptance: ['It works correctly'] });
+    expect(html).toContain(`data-testid="${TESTIDS.planBriefWarnings}"`);
+    expect(html).toContain('Warning: Some subtask briefs look vague');
+    expect(html).toContain('It works correctly');
+    expect(html).toContain('no paths declared');
+  });
+
+  it('PlanApprovalScreen shows no brief warnings for a concrete plan', () => {
+    const html = briefScreen({ paths: ['a.ts'], acceptance: ['a.ts exports `greet`'] });
+    expect(html).not.toContain(TESTIDS.planBriefWarnings);
+  });
+
   it('5. PermissionScreen renders tool, command, and choices', () => {
     const html = renderToString(
       <PermissionScreen

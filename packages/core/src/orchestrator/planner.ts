@@ -1,7 +1,7 @@
 import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ErrorCodes, OrchestraError } from '@orchestra/protocol';
-import type { ConfigV1, PlanRecord, PlanV1, TaskRecord } from '@orchestra/protocol';
+import type { BriefWarning, ConfigV1, PlanRecord, PlanV1, TaskRecord } from '@orchestra/protocol';
 import { autoModelsEnabled, providerOf, tierOf } from '../agents/model-catalog.ts';
 import type { AgentRegistry } from '../agents/registry.ts';
 import type { Logger } from '../util/log.ts';
@@ -52,6 +52,62 @@ type Attempt =
       answered: boolean;
     };
 
+const BRIEF_HEADER = 'Your plan is valid, but some subtask briefs are too vague';
+
+/**
+ * Asks the planner to rewrite the vague parts of its subtask briefs (spec 2026-12-01-brief-quality §4.2).
+ * Every attempt is a new session, so the plan to rewrite is quoted in full.
+ */
+export function buildBriefCorrectionPrompt(briefs: BriefWarning[], plan: PlanV1): string {
+  return [
+    `${BRIEF_HEADER} for the agents that will implement them:`,
+    '',
+    ...briefs.map((b) => `- ${b.key} ${b.field}${b.text === undefined ? '' : `: "${b.text}"`} (${b.reason})`),
+    '',
+    'Each subtask goes to a separate agent that sees only the task, the plan and its own subtask, nothing of',
+    'what you read. Rewrite the listed fields with the exact names, paths, values and messages involved: give',
+    'every subtask the paths it may edit and every acceptance criterion something a reviewer can check in the',
+    'code. Keep the rest of the plan as it is.',
+    '',
+    'Your plan was:',
+    '',
+    '```json',
+    JSON.stringify(plan, null, 2),
+    '```',
+    '',
+    'End your final message with the whole corrected plan as one JSON object in a ```json block conforming to',
+    '`orchestra/plan.v1`, with no changes to the repository.',
+  ].join('\n');
+}
+
+/**
+ * Spends at most one plan attempt on sharpening vague briefs: the first valid plan with brief warnings is
+ * kept as the fallback and the planner is asked once to rewrite it, unless no attempt is left. A brief
+ * warning never fails planning.
+ */
+class BriefGate {
+  private retried = false;
+  fallback: Planned | undefined;
+  private readonly kept: ReadonlySet<string>;
+
+  /**
+   * @param kept keys of subtasks carried over from an approved plan: an amend must not change them (approval
+   *   keeps their stored spec anyway), so their warnings never cause a rewrite.
+   */
+  constructor(kept: ReadonlySet<string> = new Set()) {
+    this.kept = kept;
+  }
+
+  /** The correction for the next attempt when `planned` should be rewritten; undefined to accept it. */
+  check(planned: Planned, round: number): string | undefined {
+    const briefs = planned.warnings.briefs.filter((b) => !this.kept.has(b.key));
+    if (briefs.length === 0 || this.retried || round >= MAX_PLAN_ATTEMPTS - 1) return undefined;
+    this.retried = true;
+    this.fallback = planned;
+    return buildBriefCorrectionPrompt(briefs, planned.plan);
+  }
+}
+
 /**
  * Turns a `draft` task into a saved, validated plan (spec sections 7 and 8): runs the planner agent
  * read-only in a throwaway worktree at the task's base commit and asks again, in a new run each time,
@@ -101,16 +157,20 @@ export class Planner {
     let planned: Planned | undefined;
     let lastErrors: string[] = [];
     let attempts = 0;
+    const briefGate = new BriefGate();
     try {
       worktree = await this.options.workspace.createWorktree(worktreeInput);
-      let feedback: string[] | undefined;
+      let correction: string | undefined;
       for (let round = 0; round < MAX_PLAN_ATTEMPTS && !planned && this.isPlanning(taskId); round++) {
         attempts++;
-        const attempt = await this.attempt(task, agentId, worktree, round, feedback);
-        if (attempt.ok) planned = attempt;
-        else {
+        const attempt = await this.attempt(task, agentId, worktree, round, correction);
+        if (attempt.ok) {
+          correction = briefGate.check(attempt, round);
+          if (correction === undefined) planned = attempt;
+          else this.logVagueBriefs(taskId, round, attempt);
+        } else {
           lastErrors = attempt.errors;
-          feedback = attempt.answered ? attempt.errors : undefined;
+          correction = attempt.answered ? buildCorrectionPrompt(attempt.errors, 'plan.v1') : undefined;
           this.options.logger?.warn('plan attempt failed', { taskId, round, errors: attempt.errors });
         }
       }
@@ -119,6 +179,7 @@ export class Planner {
     } finally {
       await this.cleanup(worktree, worktreeInput.branch);
     }
+    planned ??= briefGate.fallback;
 
     if (!this.isPlanning(taskId)) {
       // Cancelled, paused or failed by someone else while the agent worked: that decision stands.
@@ -180,10 +241,11 @@ export class Planner {
     let planned: Planned | undefined;
     let lastErrors: string[] = [];
     let attempts = 0;
+    const briefGate = new BriefGate(new Set(latestPlan.body.subtasks.map((s) => s.key)));
 
     try {
       worktree = await this.options.workspace.createWorktree(worktreeInput);
-      let correction: string[] | undefined;
+      let correction: string | undefined;
       for (
         let round = 0;
         round < MAX_PLAN_ATTEMPTS && !planned && taskService.getTask(taskId).task.state === 'running';
@@ -199,10 +261,13 @@ export class Planner {
           round,
           correction,
         );
-        if (attempt.ok) planned = attempt;
-        else {
+        if (attempt.ok) {
+          correction = briefGate.check(attempt, round);
+          if (correction === undefined) planned = attempt;
+          else this.logVagueBriefs(taskId, round, attempt);
+        } else {
           lastErrors = attempt.errors;
-          correction = attempt.answered ? attempt.errors : undefined;
+          correction = attempt.answered ? buildCorrectionPrompt(attempt.errors, 'plan.v1') : undefined;
           this.options.logger?.warn('plan amend attempt failed', { taskId, round, errors: attempt.errors });
         }
       }
@@ -211,6 +276,7 @@ export class Planner {
     } finally {
       await this.cleanup(worktree, worktreeInput.branch);
     }
+    planned ??= briefGate.fallback;
 
     if (taskService.getTask(taskId).task.state !== 'running') {
       return taskService.getTask(taskId).task;
@@ -237,7 +303,7 @@ export class Planner {
     agentId: string,
     worktree: string,
     round: number,
-    correction: string[] | undefined,
+    correction: string | undefined,
   ): Promise<Attempt> {
     const { contextBuilder } = this.options;
     rmSync(path.join(worktree, RESULT_FILE), { force: true });
@@ -255,10 +321,14 @@ export class Planner {
     const prompt = [
       buildPrompt('plan'),
       `The user requested changes on the previous plan with the following feedback:\n${userFeedback}\n\nProduce an updated plan adhering to orchestra/plan.v1. Retain the existing subtasks (especially those already completed or in progress) and add new subtasks or dependencies necessary to address the feedback.`,
-      ...(correction ? [buildCorrectionPrompt(correction, 'plan.v1')] : []),
+      ...(correction ? [correction] : []),
     ];
     const ran = await this.runPlanner(task, agentId, worktree, prompt.join('\n\n'));
     return ran.ok ? this.readPlan(worktree, ran.outcome) : ran;
+  }
+
+  private logVagueBriefs(taskId: string, round: number, planned: Planned): void {
+    this.options.logger?.warn('plan brief vague', { taskId, round, briefs: planned.warnings.briefs });
   }
 
   /** One planner run followed by extraction and validation of what it produced. */
@@ -267,7 +337,7 @@ export class Planner {
     agentId: string,
     worktree: string,
     round: number,
-    feedback: string[] | undefined,
+    correction: string | undefined,
   ): Promise<Attempt> {
     const { contextBuilder } = this.options;
     // A result left behind by a failed run must not be mistaken for this run's answer.
@@ -282,7 +352,7 @@ export class Planner {
         round,
       }),
     );
-    const prompt = [buildPrompt('plan'), ...(feedback ? [buildCorrectionPrompt(feedback, 'plan.v1')] : [])];
+    const prompt = [buildPrompt('plan'), ...(correction ? [correction] : [])];
     const ran = await this.runPlanner(task, agentId, worktree, prompt.join('\n\n'));
     return ran.ok ? this.readPlan(worktree, ran.outcome) : ran;
   }

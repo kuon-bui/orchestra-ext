@@ -169,6 +169,7 @@ describe('Planner', () => {
         warnings: {
           overlaps: [{ a: 'S1', b: 'S2', paths: ['src/lib/**', 'src/lib/helper.ts'] }],
           models: [],
+          briefs: [],
         },
       },
     ]);
@@ -618,5 +619,153 @@ describe('Planner', () => {
       expect(selector.consumeSwitch(key)).toBe(true);
       expect(selector.consumeSwitch(key)).toBe(false);
     });
+  });
+});
+
+describe('Planner brief check', () => {
+  const brief = (acceptance: string[]) => ({
+    summary: 's',
+    subtasks: [
+      {
+        key: 'S1',
+        title: 'Greeting',
+        description: 'Add src/greeting.txt.',
+        paths: ['src/greeting.txt'],
+        acceptance,
+        dependsOn: [],
+      },
+    ],
+  });
+  const VAGUE = [{ result: brief(['It works correctly']) }];
+  const SHARP = [{ result: brief(['src/greeting.txt contains "hello"']) }];
+  const BAD = [{ result: { summary: 42 } }];
+  const VAGUE_BRIEFS = [
+    { key: 'S1', field: 'acceptance', reason: 'vague_criterion', text: 'It works correctly' },
+  ];
+  const BRIEF_HEADER = 'Your plan is valid, but some subtask briefs are too vague';
+
+  /** An amended plan: the concrete S1 of SHARP kept, plus a new S2. */
+  const withS2 = (s2Acceptance: string[], s1Acceptance = ['src/greeting.txt contains "hello"']) => {
+    const plan = brief(s1Acceptance);
+    plan.subtasks.push({
+      key: 'S2',
+      title: 'Docs',
+      description: 'Add docs/greeting.md.',
+      paths: ['docs/greeting.md'],
+      acceptance: s2Acceptance,
+      dependsOn: [],
+    });
+    return [{ result: plan }];
+  };
+
+  const savedAcceptance = (taskId: string, version = 1, index = 0) =>
+    service.getTask(taskId).plans.find((p) => p.version === version)?.body.subtasks[index]?.acceptance;
+  const briefWarnings = (taskId: string) =>
+    (eventsOf(taskId, 'plan.proposed').at(-1)?.payload as { warnings: { briefs: unknown } }).warnings.briefs;
+
+  it('asks the planner once to sharpen a vague brief and keeps the sharpened plan', async () => {
+    const { planner } = harness({ prompts: [VAGUE, SHARP] });
+    const task = await newTask();
+
+    expect((await planner.plan(task.id)).state).toBe('awaiting_plan_approval');
+
+    const [first, second] = runs(task.id);
+    expect(runs(task.id)).toHaveLength(2);
+    expect(promptOf(first?.id as string)).not.toContain(BRIEF_HEADER);
+    expect(promptOf(second?.id as string)).toContain(BRIEF_HEADER);
+    expect(promptOf(second?.id as string)).toContain('S1 acceptance: "It works correctly"');
+    // A new session sees nothing of the first answer, so the prompt carries the plan to rewrite.
+    expect(promptOf(second?.id as string)).toContain('Your plan was:');
+    expect(promptOf(second?.id as string)).toContain('"title": "Greeting"');
+    expect(savedAcceptance(task.id)).toEqual(['src/greeting.txt contains "hello"']);
+    expect(briefWarnings(task.id)).toEqual([]);
+  });
+
+  it('saves a plan that stays vague after one rewrite, with the brief warnings', async () => {
+    const { planner } = harness({ prompts: [VAGUE] });
+    const task = await newTask();
+
+    expect((await planner.plan(task.id)).state).toBe('awaiting_plan_approval');
+
+    expect(runs(task.id)).toHaveLength(2);
+    expect(briefWarnings(task.id)).toEqual(VAGUE_BRIEFS);
+  });
+
+  it('falls back to the vague plan when the rewrite never yields a valid plan', async () => {
+    const { planner } = harness({ prompts: [VAGUE, BAD, BAD] });
+    const task = await newTask();
+
+    expect((await planner.plan(task.id)).state).toBe('awaiting_plan_approval');
+
+    expect(runs(task.id)).toHaveLength(MAX_PLAN_ATTEMPTS);
+    expect(promptOf(runs(task.id)[2]?.id as string)).toContain('does not conform');
+    expect(savedAcceptance(task.id)).toEqual(['It works correctly']);
+    expect(briefWarnings(task.id)).toEqual(VAGUE_BRIEFS);
+  });
+
+  it('saves a vague plan from the last attempt without another run', async () => {
+    const { planner } = harness({ prompts: [BAD, BAD, VAGUE] });
+    const task = await newTask();
+
+    expect((await planner.plan(task.id)).state).toBe('awaiting_plan_approval');
+
+    expect(runs(task.id)).toHaveLength(MAX_PLAN_ATTEMPTS);
+    expect(briefWarnings(task.id)).toEqual(VAGUE_BRIEFS);
+  });
+
+  it('sharpens a vague brief before auto-approving', async () => {
+    const { planner } = harness({ prompts: [VAGUE, SHARP] });
+    const task = await newTask({ mode: 'auto' });
+
+    await planner.plan(task.id);
+
+    expect(runs(task.id)).toHaveLength(2);
+    expect(service.getTask(task.id).plans[0]?.status).toBe('approved');
+    expect(savedAcceptance(task.id)).toEqual(['src/greeting.txt contains "hello"']);
+  });
+
+  it('amend asks once to sharpen a vague new subtask', async () => {
+    const { planner } = harness({
+      prompts: [SHARP, withS2(['It works correctly']), withS2(['docs/greeting.md exists'])],
+    });
+    const task = await newTask({ mode: 'auto' });
+    await planner.plan(task.id);
+    expect(service.getTask(task.id).task.state).toBe('running');
+
+    await planner.amend(task.id, 'please add docs');
+
+    const amendRuns = runs(task.id).slice(1);
+    expect(amendRuns).toHaveLength(2);
+    expect(promptOf(amendRuns[1]?.id as string)).toContain(BRIEF_HEADER);
+    expect(promptOf(amendRuns[1]?.id as string)).toContain('S2 acceptance: "It works correctly"');
+    expect(service.getTask(task.id).plans.find((p) => p.version === 2)?.status).toBe('approved');
+    expect(savedAcceptance(task.id, 2, 1)).toEqual(['docs/greeting.md exists']);
+  });
+
+  it('amend falls back to the vague plan when the rewrite never yields a valid plan', async () => {
+    const { planner } = harness({ prompts: [SHARP, withS2(['It works correctly']), BAD, BAD] });
+    const task = await newTask({ mode: 'auto' });
+    await planner.plan(task.id);
+
+    await planner.amend(task.id, 'please add docs');
+
+    expect(runs(task.id).slice(1)).toHaveLength(MAX_PLAN_ATTEMPTS);
+    expect(service.getTask(task.id).plans.find((p) => p.version === 2)?.status).toBe('approved');
+    expect(savedAcceptance(task.id, 2, 1)).toEqual(['It works correctly']);
+  });
+
+  it('amend does not re-ask about vague subtasks carried over from the approved plan', async () => {
+    // v1 stays vague after its one rewrite and is auto-approved; the amend keeps that S1 and adds a concrete S2.
+    const { planner } = harness({
+      prompts: [VAGUE, VAGUE, withS2(['docs/greeting.md mentions `greeting.txt`'], ['It works correctly'])],
+    });
+    const task = await newTask({ mode: 'auto' });
+    await planner.plan(task.id);
+    expect(runs(task.id)).toHaveLength(2);
+
+    await planner.amend(task.id, 'please add docs');
+
+    expect(runs(task.id)).toHaveLength(3);
+    expect(service.getTask(task.id).plans.find((p) => p.version === 2)?.status).toBe('approved');
   });
 });
