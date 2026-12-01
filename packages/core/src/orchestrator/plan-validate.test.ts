@@ -164,3 +164,12 @@ describe('validatePlanSemantics preferredModel', () => {
     expect(cleaned.subtasks[0]?.preferredModel).toBe('zz/nope');
   });
 });
+
+describe('validatePlanSemantics brief warnings', () => {
+  it('reports vague briefs of the cleaned plan', () => {
+    expect(validatePlanSemantics(plan({ S1: { paths: ['a.ts'] } })).warnings.briefs).toEqual([]);
+    expect(validatePlanSemantics(plan({ S1: [] })).warnings.briefs).toEqual([
+      { key: 'S1', field: 'paths', reason: 'no_paths' },
+    ]);
+  });
+});

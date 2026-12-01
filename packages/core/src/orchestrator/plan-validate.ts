@@ -1,4 +1,5 @@
-import type { PlanV1 } from '@orchestra/protocol';
+import { findVagueBriefs } from '@orchestra/protocol';
+import type { BriefWarning, PlanV1 } from '@orchestra/protocol';
 
 /** Two subtasks with no dependency path between them whose `paths` globs may touch the same files. */
 export type PlanOverlap = {
@@ -14,7 +15,7 @@ export type PlanSemantics = {
   /** Make the plan unusable: duplicate or unknown keys, self dependencies, cycles. */
   errors: string[];
   /** Advice only; the plan stays valid. */
-  warnings: { overlaps: PlanOverlap[]; models: PlanModelWarning[] };
+  warnings: { overlaps: PlanOverlap[]; models: PlanModelWarning[]; briefs: BriefWarning[] };
   /** The input plan without the `preferredModel` values that were warned about (the same object if none). */
   plan: PlanV1;
 };
@@ -140,8 +141,9 @@ function dropUnknownModels(
 
 /**
  * Checks what the JSON schema cannot: the dependency graph (duplicate keys, unknown and self dependencies,
- * cycles) and, as warnings, subtasks that could run in parallel yet declare overlapping paths. A
- * `preferredModel` outside `knownModels` is removed from the returned plan and reported as a warning.
+ * cycles) and, as warnings, subtasks that could run in parallel yet declare overlapping paths and vague
+ * subtask briefs (`findVagueBriefs`). A `preferredModel` outside `knownModels` is removed from the returned
+ * plan and reported as a warning.
  */
 export function validatePlanSemantics(plan: PlanV1, opts: PlanValidationOptions = {}): PlanSemantics {
   const errors: string[] = [];
@@ -165,7 +167,11 @@ export function validatePlanSemantics(plan: PlanV1, opts: PlanValidationOptions 
   const cleaned = dropUnknownModels(plan, opts.knownModels);
   return {
     errors,
-    warnings: { overlaps: findOverlaps(plan, deps), models: cleaned.warnings },
+    warnings: {
+      overlaps: findOverlaps(plan, deps),
+      models: cleaned.warnings,
+      briefs: findVagueBriefs(cleaned.plan),
+    },
     plan: cleaned.plan,
   };
 }
