@@ -639,7 +639,9 @@ describe('Planner brief check', () => {
   const VAGUE = [{ result: brief(['It works correctly']) }];
   const SHARP = [{ result: brief(['src/greeting.txt contains "hello"']) }];
   const BAD = [{ result: { summary: 42 } }];
-  const VAGUE_BRIEFS = [{ key: 'S1', field: 'acceptance', reason: 'vague_criterion', text: 'It works correctly' }];
+  const VAGUE_BRIEFS = [
+    { key: 'S1', field: 'acceptance', reason: 'vague_criterion', text: 'It works correctly' },
+  ];
   const BRIEF_HEADER = 'Your plan is valid, but some subtask briefs are too vague';
 
   const savedAcceptance = (taskId: string, version = 1) =>

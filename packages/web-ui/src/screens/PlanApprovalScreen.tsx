@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import type { ModelSource, PlanForecast, PlanSubtaskV1, PlanV1, TaskRecord } from '@orchestra/protocol';
+import { findVagueBriefs } from '@orchestra/protocol/brief';
+import type { BriefWarningReason } from '@orchestra/protocol/brief';
 import { Badge } from '../components/Badge.tsx';
 import { Button } from '../components/Button.tsx';
 import { TESTIDS } from '../testids.ts';
@@ -55,6 +57,12 @@ const SOURCE_LABEL = {
   auto: 'forecastSourceAuto',
   default: 'forecastSourceDefault',
 } as const satisfies Record<ModelSource, keyof TranslationDict>;
+
+const BRIEF_REASON_LABEL = {
+  empty_description: 'briefReasonEmptyDescription',
+  no_paths: 'briefReasonNoPaths',
+  vague_criterion: 'briefReasonVagueCriterion',
+} as const satisfies Record<BriefWarningReason, keyof TranslationDict>;
 
 /** One row per subtask: the complexity the core read, the tier it maps to, the model it expects and why. */
 function ForecastList({ rows, t }: { rows: PlanForecast[]; t: TranslationDict }): React.ReactElement {
@@ -119,6 +127,7 @@ export function PlanApprovalScreen({
   const [err, setErr] = useState<string | null>(null);
 
   const overlaps = checkFileScopeOverlap(plan.subtasks);
+  const vagueBriefs = findVagueBriefs(plan);
 
   const handleApprove = async () => {
     setApproving(true);
@@ -177,6 +186,34 @@ export function PlanApprovalScreen({
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {vagueBriefs.length > 0 && (
+        <div
+          data-testid={TESTIDS.planBriefWarnings}
+          className="p-4 bg-amber-950/40 border border-amber-800 rounded-lg space-y-2"
+        >
+          <div className="flex items-center gap-2 text-amber-300 text-xs font-semibold">
+            <span>⚠️</span>
+            <span>{t.briefWarning}</span>
+          </div>
+          <p className="text-xs text-amber-200/80">{t.briefDesc}</p>
+          <ul className="space-y-1">
+            {vagueBriefs.map((w, i) => (
+              <li
+                key={`${w.key}-${w.field}-${i}`}
+                className="min-w-0 text-xs text-amber-300 flex flex-wrap items-baseline gap-x-2"
+              >
+                <span className="font-mono font-bold">[{w.key}]</span>
+                <span className="font-mono">{w.field}</span>
+                {w.text !== undefined && (
+                  <span className="min-w-0 [overflow-wrap:anywhere]">&quot;{w.text}&quot;</span>
+                )}
+                <span className="text-amber-200/80">— {t[BRIEF_REASON_LABEL[w.reason]]}</span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

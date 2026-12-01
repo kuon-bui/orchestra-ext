@@ -30,6 +30,7 @@ export const TESTIDS = {
   taskIdRow: 'taskIdRow',
   taskBranch: 'taskBranch',
   planTable: 'planTable',
+  planBriefWarnings: 'planBriefWarnings',
   resultFileRow: (path: string) => `resultFileRow-${path}`,
   resultIssue: (key: string, idx: number) => `resultIssue-${key}-${idx}`,
   taskStepBar: (taskId: string) => `taskStepBar-${taskId}`,

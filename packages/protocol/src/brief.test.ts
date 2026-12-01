@@ -37,7 +37,9 @@ describe('findVagueBriefs', () => {
   });
 
   it('keeps subtask order', () => {
-    const found = findVagueBriefs({ subtasks: [sub({ key: 'S2', paths: [] }), sub({ key: 'S1', paths: [] })] });
+    const found = findVagueBriefs({
+      subtasks: [sub({ key: 'S2', paths: [] }), sub({ key: 'S1', paths: [] })],
+    });
     expect(found.map((w) => w.key)).toEqual(['S2', 'S1']);
   });
 
